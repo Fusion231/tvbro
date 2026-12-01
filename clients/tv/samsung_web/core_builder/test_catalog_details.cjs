@@ -13,6 +13,7 @@ const config = {id:'details-fixture',kind:'xtream',label:'Details fixture',field
 }};
 const requests = [];
 let movieRevision = 0;
+let episodeCount = 1;
 let largePlot = null;
 function sourceRequestCount() {
   return requests.filter(value=>new URL(value).hostname==='fixture.invalid').length;
@@ -28,7 +29,10 @@ function route(url) {
   if(action==='get_series')return [{series_id:900,name:'Series',category_id:'series'}];
   if(action==='get_vod_info')return {info:{plot:largePlot??`Movie provider detail ${movieRevision}`}};
   if(action==='get_series_info')return {info:{plot:largePlot??'Series provider detail'},
-    seasons:[{season_number:1,name:'Season 1'}],episodes:{'1':[{id:901,title:'Pilot',episode_num:1}]}};
+    seasons:[{season_number:1,name:'Season 1'}],episodes:{'1':[
+      {id:901,title:'Pilot',episode_num:1},
+      ...(episodeCount === 2 ? [{id:902,title:'New episode',episode_num:2}] : [])
+    ]}};
   throw Error('Unexpected fixture action '+action);
 }
 function source(offline=false) {
@@ -78,7 +82,7 @@ function storedPart(value) {
 }
 
 async function main() {
-  const original=source(),restored=source(true),invalidTarget=source(true);
+  const original=source(),restored=source(true),invalidTarget=source(true),offlineAfterRefresh=source(true);
   try {
     await original.invoke('metadata.configure',{config:{},language:'eng'});
     await Promise.all(['live','movie','series'].map(kind=>original.invoke('prepareCatalog',{
@@ -90,10 +94,12 @@ async function main() {
     assert.equal((await original.invoke('metadata.details',{item:series})).description,'Series provider detail');
     const seasons=await original.invoke('mediaItems',{kind:'season',parent:series});
     assert.equal(seasons[0].title,'Season 1');
+    assert.equal((await original.invoke('mediaItems',{kind:'episode',parent:seasons[0]}))[0].title,'Pilot');
     const page=await original.invoke('mediaItemsPage',{kind:'episode',parent:seasons[0],page:1});
     assert.equal(page.items[0].title,'Pilot');
 
     movieRevision=1;
+    episodeCount=2;
     await Promise.all(['live','movie','series'].map(kind=>original.invoke('prepareCatalog',{
       kind,refreshKey:'details-updated',forceRefresh:true
     })));
@@ -102,10 +108,22 @@ async function main() {
     assert.equal((await original.invoke('metadata.details',{item:updatedMovie})).description,'Movie provider detail 1',
       'a changed root row must not reuse stale provider details with the same ID');
     const updatedSeries=(await original.invoke('allMediaItems',{kind:'series'}))[0];
+    const refreshedSnapshot=await exportParts(original);
+    await importParts(offlineAfterRefresh,refreshedSnapshot);
+    const offlineSeries=(await offlineAfterRefresh.invoke('allMediaItems',{kind:'series'}))[0];
+    const offlineDetails=await offlineAfterRefresh.invoke('mediaDetails',{item:offlineSeries});
+    assert.equal(offlineDetails.description,'Series provider detail');
+    const offlineSeasons=await offlineAfterRefresh.invoke('mediaItems',{kind:'season',parent:offlineDetails});
+    const offlinePage=await offlineAfterRefresh.invoke('mediaItemsPage',{kind:'episode',parent:offlineSeasons[0],page:1});
+    assert.deepEqual(offlinePage.items.map(item=>item.title),['Pilot']);
+    const offlineEpisodes=await offlineAfterRefresh.invoke('mediaItems',{kind:'episode',parent:offlineSeasons[0]});
+    assert.deepEqual(offlineEpisodes.map(item=>item.title),['Pilot']);
+    const offlineQueue=await offlineAfterRefresh.invoke('playbackEpisodes',{item:offlineEpisodes[0]});
+    assert.deepEqual(offlineQueue.items.map(item=>item.title),['Pilot']);
     await original.invoke('metadata.details',{item:updatedSeries});
     const updatedSeasons=await original.invoke('mediaItems',{kind:'season',parent:updatedSeries});
     const updatedPage=await original.invoke('mediaItemsPage',{kind:'episode',parent:updatedSeasons[0],page:1});
-    assert.equal(updatedPage.items[0].title,'Pilot');
+    assert.deepEqual(updatedPage.items.map(item=>item.title),['Pilot','New episode']);
 
     const saved=await exportParts(original),before=sourceRequestCount();
     const invalid={manifest:JSON.parse(JSON.stringify(saved.manifest)),parts:saved.parts.map(part=>({...part,
@@ -152,6 +170,7 @@ async function main() {
     await original.engine.dispose();
     await restored.engine.dispose();
     await invalidTarget.engine.dispose();
+    await offlineAfterRefresh.engine.dispose();
   }
   largePlot='漢'.repeat(350_000);
   const oversized=source(),oversizedRestored=source(true);

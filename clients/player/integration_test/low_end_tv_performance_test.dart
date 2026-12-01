@@ -29,6 +29,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/data/source_identity_migration.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/epg_grid_screen.dart';
@@ -103,6 +104,11 @@ void main() {
         await source.dispose();
         await db.close();
       });
+      await db.migrateSourceCacheIdentity(
+        source.id,
+        source.name,
+        sourceCacheIdentityForSource(source)!,
+      );
 
       final now = DateTime.now().toUtc();
       final anchor = DateTime.utc(
@@ -465,9 +471,14 @@ class _ObservedRepository extends LibraryRepository {
   int maximumWindowIds = 0;
   @override
   Future<LibrarySnapshot> load({bool forceRefresh = false}) async {
-    final snapshot = await super.load(forceRefresh: forceRefresh);
-    if (!firstLoad.isCompleted) firstLoad.complete();
-    return snapshot;
+    try {
+      final snapshot = await super.load(forceRefresh: forceRefresh);
+      if (!firstLoad.isCompleted) firstLoad.complete();
+      return snapshot;
+    } catch (error, stack) {
+      if (!firstLoad.isCompleted) firstLoad.completeError(error, stack);
+      rethrow;
+    }
   }
 
   @override

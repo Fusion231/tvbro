@@ -18,6 +18,7 @@ class LibraryPreloadProgress extends StatelessWidget {
   final String? error;
   final VoidCallback? onEditSource;
   final VoidCallback? onRetry;
+  final VoidCallback? onReloadProfile;
 
   const LibraryPreloadProgress({
     super.key,
@@ -31,6 +32,7 @@ class LibraryPreloadProgress extends StatelessWidget {
     this.error,
     this.onEditSource,
     this.onRetry,
+    this.onReloadProfile,
   });
 
   static const _kinds = [
@@ -178,14 +180,39 @@ class LibraryPreloadProgress extends StatelessWidget {
                 ],
                 const SizedBox(height: 20),
                 if (error != null) ...[
-                  if (onEditSource != null)
+                  if (onReloadProfile != null) ...[
+                    Text(
+                      tr(
+                        'Changed the source in the panel? Download the updated profile and try again.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.textLo),
+                    ),
+                    const SizedBox(height: 8),
                     _scrollOnFocus(
                       FilledButton.icon(
                         autofocus: true,
-                        onPressed: onEditSource,
-                        icon: const Icon(Icons.edit_outlined),
-                        label: Text(tr('Back and edit source')),
+                        onPressed: onReloadProfile,
+                        icon: const Icon(Icons.cloud_download_outlined),
+                        label: Text(tr('Download again from panel')),
                       ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (onEditSource != null)
+                    _scrollOnFocus(
+                      onReloadProfile == null
+                          ? FilledButton.icon(
+                              autofocus: true,
+                              onPressed: onEditSource,
+                              icon: const Icon(Icons.edit_outlined),
+                              label: Text(tr('Back and edit source')),
+                            )
+                          : OutlinedButton.icon(
+                              onPressed: onEditSource,
+                              icon: const Icon(Icons.edit_outlined),
+                              label: Text(tr('Back and edit source')),
+                            ),
                     ),
                   if (onRetry != null) ...[
                     const SizedBox(height: 8),

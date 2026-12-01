@@ -51,9 +51,11 @@ mixing files from different builds through HTTP caching.
 
 The hosted client is subject to CORS and mixed content policies. The API server
 and playlist, EPG and metadata providers must allow the app's origin, and their
-HTTP URLs may be blocked from HTTPS. We do not automatically enable a proxy or
-send provider data through another server. The existing relay still requires
-separate configuration and explicit activation.
+HTTP URLs may be blocked from HTTPS. When the TVBro API is configured, the Titan
+build requests its authenticated Stalker JSON relay. It can contact a Stalker
+portal over HTTP or HTTPS. Playback opens the provider's HTTPS media URL
+directly with the TV's browser User-Agent. Portals that require MAG headers for
+media or return HTTP-only streams need a compatible provider endpoint.
 
 Add the test URL in Titan Partner Portal/DevView. Store publication requires a
 separate submission and QA. This local build is neither an installation nor a
@@ -63,10 +65,8 @@ publication. Vendor instructions: [HTML5 and URLs](https://docs.titanos.tv/intro
 
 Direct HTTP source, EPG and playback URLs are rejected locally before a request.
 This also applies to saved sources and movie/channel URLs returned by an HTTPS
-API. Help in Settings explains this limitation. If a provider supports only HTTP,
-this hosted Titan version cannot connect without a separately deployed, trusted
-transport solution; the app does not enable one itself. Native Android, Windows,
-Samsung and LG paths retain their own HTTP handling.
+API. The Stalker relay handles JSON only and carries no video. Native Android,
+Windows, Samsung and LG paths retain their own HTTP handling.
 
 ## Behaviour and qualification
 

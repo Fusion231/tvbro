@@ -127,6 +127,7 @@ void main() {
   ) async {
     await store.setAll([_localSource]);
     await openTransfer(tester);
+    expect(find.text('Supporter in Google Play'), findsNothing);
     expect(find.byKey(const ValueKey('sync-download')), findsOneWidget);
     expect(find.byKey(const ValueKey('sync-upload')), findsOneWidget);
     expect(find.byKey(const ValueKey('cloud-profile-cloud-a')), findsNothing);

@@ -1185,7 +1185,13 @@ class _SourceKindFieldFrameState extends State<_SourceKindFieldFrame> {
 class EditSourceScreen extends StatefulWidget {
   final SourceStore store;
   final SourceConfig? existing;
-  const EditSourceScreen({super.key, required this.store, this.existing});
+  final bool focusProviderAddress;
+  const EditSourceScreen({
+    super.key,
+    required this.store,
+    this.existing,
+    this.focusProviderAddress = false,
+  });
 
   @override
   State<EditSourceScreen> createState() => _EditSourceScreenState();
@@ -1358,8 +1364,8 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
   Widget _buildScreen(BuildContext context) {
     // New source: the Type selector picks the field set below it, so it
     // should be the first stop — otherwise a TV user has to go Up from Label,
-    // cycle Type, then come back down past Label again. Editing an existing
-    // source keeps no autofocus, matching the previous behaviour.
+    // cycle Type, then come back down past Label again. Recovery from a failed
+    // connection starts at the provider address.
     final isNew = widget.existing == null;
     return Scaffold(
       appBar: AppBar(title: Text(isNew ? tr('Add source') : tr('Edit source'))),
@@ -1447,6 +1453,11 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
                     hintText: s.hint ?? '',
                     obscureText: s.obscure,
                     textInputAction: TextInputAction.next,
+                    keyboardType: _urlFieldKeys.contains(s.key)
+                        ? TextInputType.url
+                        : null,
+                    autofocus: widget.focusProviderAddress &&
+                        _urlFieldKeys.contains(s.key),
                     errorText: _fieldErrors[s.key],
                     onChanged: _fieldErrors.containsKey(s.key)
                         ? (_) => setState(

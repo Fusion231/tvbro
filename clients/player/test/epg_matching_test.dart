@@ -2,11 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/sources/epg_matching.dart';
 import 'package:iptvs/sources/source.dart';
 
-Channel _ch(String id, String name, {String? tvgId}) => Channel(
-  id: id,
-  name: name,
-  extra: tvgId == null ? const {} : {'tvgId': tvgId},
-);
+Channel _ch(String id, String name, {String? tvgId, String? categoryId}) =>
+    Channel(
+      id: id,
+      name: name,
+      categoryId: categoryId,
+      extra: tvgId == null ? const {} : {'tvgId': tvgId},
+    );
 
 void main() {
   group('normalizeChannelName', () {
@@ -33,6 +35,7 @@ void main() {
         normalizeChannelName('Film Now FHD'),
         normalizeChannelName('Film Now SD'),
       );
+      expect(normalizeChannelName('Film Now Full HD'), 'filmnow');
       // "hd" inside a name is part of the name.
       expect(normalizeChannelName('HDNet'), 'hdnet');
       expect(normalizeChannelName('Sharjah'), 'sharjah');
@@ -58,6 +61,44 @@ void main() {
       expect(normalizeChannelName('---'), '');
       expect(normalizeChannelName('HD'), '');
       expect(normalizeChannelName(''), '');
+    });
+  });
+
+  group('buildTvgIdIndex variant matching', () {
+    test(
+      'preserves independent IDs and skips ambiguous variants',
+      () {
+        final index = buildTvgIdIndex([
+          _ch('hd', 'PL: Sport 1 HD', tvgId: 'sport.pl'),
+          _ch('fhd', 'PL: Sport 1 FHD'),
+          _ch('4k', 'PL: Sport 1 4K', tvgId: 'sport.4k'),
+        ]);
+
+        expect(index, {
+          'sport.pl': ['hd'],
+          'sport.4k': ['4k'],
+        });
+      },
+    );
+
+    test('does not use a same-name stream from another region or group', () {
+      final index = buildTvgIdIndex([
+        _ch('hd', 'PL: Sport 1 HD', tvgId: 'sport.pl', categoryId: 'sports'),
+        _ch('fhd', 'PL: Sport 1 FHD', categoryId: 'sports'),
+        _ch('uk', 'UK: Sport 1 FHD', categoryId: 'sports'),
+        _ch('other', 'PL: Sport 1 FHD', categoryId: 'other'),
+      ]);
+
+      expect(index, {'sport.pl': ['hd', 'fhd']});
+    });
+
+    test('preserves explicit guide IDs and fills whitespace-only IDs', () {
+      final index = buildTvgIdIndex([
+        _ch('hd', 'News HD', tvgId: ' guide '),
+        _ch('fhd', 'News Full HD', tvgId: ' '),
+      ]);
+
+      expect(index, {' guide ': ['hd', 'fhd']});
     });
   });
 

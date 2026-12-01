@@ -44,6 +44,74 @@ void main() {
     ]);
   });
 
+  for (final (kind, path, titleField, dateField, yearFilter) in [
+    (ContentKind.movie, 'movie', 'title', 'release_date', 'year'),
+    (ContentKind.series, 'tv', 'name', 'first_air_date', 'first_air_date_year'),
+  ]) {
+    test('TMDB $path search accepts an IPTV release date as a year', () async {
+      final row = {
+        'id': 42,
+        titleField: 'Provider title',
+        dateField: '2021-06-07',
+        'overview': 'Matched synopsis',
+      };
+      final http = _TmdbHttpClient([
+        _Reply({
+          'results': [row],
+        }),
+        _Reply(row),
+      ]);
+      final client = TmdbClient(apiKey: 'api-key', http: http);
+      addTearDown(client.close);
+
+      final metadata = await client.search(
+        MediaItem(
+          id: 'source',
+          title: 'Provider title',
+          kind: kind,
+          year: '2021-06-07',
+        ),
+      );
+
+      expect(http.urls.first.path, '/3/search/$path');
+      expect(http.urls.first.queryParameters[yearFilter], '2021');
+      expect(metadata?.overview, 'Matched synopsis');
+    });
+  }
+
+  test('TMDB identifies titles independently of a matched TVDB ID', () async {
+    final http = _TmdbHttpClient([
+      const _Reply({
+        'results': [
+          {'id': 42, 'title': 'Provider title'},
+        ],
+      }),
+      const _Reply({'id': 42, 'overview': 'Matching movie synopsis'}),
+    ]);
+    final client = TmdbClient(apiKey: 'api-key', http: http);
+    addTearDown(client.close);
+
+    final metadata = await client.search(
+      const MediaItem(
+        id: 'source',
+        title: 'Provider title',
+        kind: ContentKind.movie,
+        providerId: '23',
+        extra: {
+          'metadata': {
+            'tvdb': {'tvdb_id': '23'},
+          },
+        },
+      ),
+    );
+
+    expect(http.urls.map((url) => url.path), [
+      '/3/search/movie',
+      '/3/movie/42',
+    ]);
+    expect(metadata?.overview, 'Matching movie synopsis');
+  });
+
   test(
     'matches the original title when TMDB returns a translated title',
     () async {

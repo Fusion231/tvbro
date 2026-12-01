@@ -284,6 +284,19 @@ test('a held channel key advances the selection but resolves only its settled ch
   assert.equal(kit.view.chrome, false);
 });
 
+for (const kind of ['m3u', 'xtream']) {
+  test(kind + ' commits a channel change after 350 ms and coalesces repeated keys', async () => {
+    const kit = harness();
+    kit.view.source.kind = kind;
+    kit.press(427);
+    kit.press(427, true);
+    assert.equal(kit.plays().length, 0);
+    await kit.expire(350);
+    assert.equal(kit.plays().length, 1);
+    assert.equal(kit.plays()[0][1].channel.id, 'provider-2');
+  });
+}
+
 test('live startup and later buffering keep controls hidden so consecutive arrows still zap', async () => {
   const kit = harness(); let finishFirst;
   kit.env.openPlayback = args => {

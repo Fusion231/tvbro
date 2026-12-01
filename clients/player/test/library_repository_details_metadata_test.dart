@@ -8,6 +8,7 @@ import 'package:iptvs/data/metadata_provider.dart';
 import 'package:iptvs/data/source_identity_migration.dart';
 import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/source.dart';
+import 'package:iptvs/sources/xtream_source.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,6 +60,55 @@ void main() {
       );
 
   for (final kind in [ContentKind.movie, ContentKind.series]) {
+    test(
+      'Xtream searches for a ${kind.name} synopsis after its detail request fails',
+      () async {
+        final action = kind == ContentKind.movie
+            ? 'get_vod_info'
+            : 'get_series_info';
+        var failDetails = true;
+        final source = XtreamSource(
+          sourceId: 'metadata-recovery',
+          host: 'https://xtream-metadata-recovery.test',
+          username: 'test',
+          password: 'test',
+          debugApi: (params) async {
+            if (params.isEmpty) return {'user_info': {'auth': 1}};
+            expect(params['action'], action);
+            if (failDetails) {
+              if (kind == ContentKind.series) {
+                throw const FormatException('Invalid JSON');
+              }
+              throw StateError('HTTP 404 from local fixture');
+            }
+            return {'info': {'plot': 'Xtream synopsis after recovery'}};
+          },
+        );
+        addTearDown(source.dispose);
+        await db.migrateSourceCacheIdentity(
+          source.id,
+          source.name,
+          sourceCacheIdentityForSource(source)!,
+        );
+        final repository = LibraryRepository(
+          source: source,
+          db: db,
+          metadataProvider: provider,
+        );
+        final item = MediaItem(id: '42', title: 'Catalog title', kind: kind);
+        await db.replaceMediaLibrary(source.id, kind, const [], [item]);
+
+        final details = await repository.mediaDetails(item);
+        expect(details.description, 'Detailed synopsis');
+        expect(provider.searched, ['42']);
+        expect(details.extra, isNot(contains('details')));
+
+        failDetails = false;
+        final recovered = await repository.prepareMediaDetails(item);
+        expect(recovered.item.description, 'Xtream synopsis after recovery');
+      },
+    );
+
     test(
       'opening ${kind.name} details upgrades an old TMDB cache once',
       () async {
@@ -249,6 +299,45 @@ void main() {
     );
     expect(free.searched, ['free-series']);
   });
+
+  test(
+    'TVmaze fills a missing series synopsis while keeping configured artwork',
+    () async {
+      const item = MediaItem(
+        id: 'series-with-artwork',
+        title: 'Provider series',
+        kind: ContentKind.series,
+      );
+      await db.cacheExternalMetadata(
+        'demo',
+        item,
+        ExternalMetadata(
+          provider: 'tmdb',
+          providerKey: '950',
+          title: 'Matched series',
+          poster: 'https://images.test/configured.jpg',
+          payload: {
+            'id': 950,
+            'credits': {'cast': []},
+          },
+          refreshedAt: DateTime(2026),
+        ),
+      );
+      final freeRepo = LibraryRepository(
+        source: DemoSource(),
+        db: db,
+        metadataProviders: [provider, _TmdbProvider(name: 'tvmaze')],
+      );
+
+      final details = await freeRepo.mediaDetails(item);
+
+      expect(details.description, 'Detailed synopsis');
+      expect(details.title, 'Matched series');
+      expect(details.poster, 'https://images.test/configured.jpg');
+      expect(details.providerId, '950');
+      expect(details.extra['metadata']['tvmaze']['id'], 42);
+    },
+  );
 
   test(
     'TVmaze does not overwrite configured or cached visual metadata',

@@ -164,6 +164,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
           List<_CellLayout> layouts,
         })
       >{};
+  final _rowWidgets = <String, (Object, DateTime, DateTime?, _ChannelRow)>{};
   final Set<String> _requested = {};
   final Set<String> _pendingBatch = {};
   Set<String>? _retainedChannelIds;
@@ -239,6 +240,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
       unawaited(_guideLanded?.cancel());
       _programmes.clear();
       _rowLayouts.clear();
+      _rowWidgets.clear();
       _requested.clear();
       _pendingBatch.clear();
       _retentionKey = null;
@@ -314,6 +316,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
     _retainedChannelIds = retained;
     _programmes.removeWhere((id, _) => !retained.contains(id));
     _rowLayouts.removeWhere((id, _) => !retained.contains(id));
+    _rowWidgets.removeWhere((id, _) => !retained.contains(id));
     _requested.removeWhere((id) => !retained.contains(id));
     _pendingBatch.removeWhere((id) => !retained.contains(id));
   }
@@ -899,50 +902,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
                                         const ScrollCacheExtent.pixels(250),
                                     itemExtent: _rowHeight,
                                     itemCount: widget.channels.length,
-                                    itemBuilder: (context, i) {
-                                      final channel = widget.channels[i];
-                                      _ensureLoaded(channel.id);
-                                      final programmes =
-                                          _programmes[channel.id] ??
-                                          const <Programme>[];
-                                      return _ChannelRow(
-                                        channel: channel,
-                                        programmes: programmes,
-                                        layouts: _layoutsFor(
-                                          channel,
-                                          programmes,
-                                        ),
-                                        isSelectedRow: i == _selectedRow,
-                                        playing:
-                                            widget.isPlayingChannel?.call(
-                                              channel,
-                                            ) ??
-                                            false,
-                                        selectedIndex: i == _selectedRow
-                                            ? _selectedCol
-                                            : -1,
-                                        focused: _gridFocus.hasPrimaryFocus,
-                                        fontSize: widget.embedded ? 14 : 12,
-                                        timelineWidth: _timelineWidth,
-                                        channelColumnWidth: _channelColumnWidth,
-                                        hOffset: _hOffset,
-                                        clock: widget.now,
-                                        onTapChannel: () {
-                                          setState(() {
-                                            _selectedRow = i;
-                                            _followNow = true;
-                                            _cursorTime = widget.now();
-                                            _selectedCol = _resolveColForRow(i);
-                                          });
-                                          _gridFocus.requestFocus();
-                                          _publishSelection();
-                                          _scheduleProgrammeBoundary();
-                                          widget.onPlayChannel(channel);
-                                        },
-                                        onTapProgramme: (programme) =>
-                                            _selectAndActivate(i, programme),
-                                      );
-                                    },
+                                    itemBuilder: (_, i) => _buildChannelRow(i),
                                   ),
                           ),
                         ],
@@ -954,7 +914,13 @@ class _EpgGridScreenState extends State<EpgGridScreen>
                             child: _CurrentTimeIndicator(
                               key: ValueKey(_windowStart),
                               now: widget.now,
-                              onClockChanged: _refreshLiveSelection,
+                              onClockChanged: () {
+                                if (_followNow) {
+                                  _refreshLiveSelection();
+                                } else {
+                                  setState(() {});
+                                }
+                              },
                               offsetForTime: _offsetForTime,
                               hOffset: _hOffset,
                             ),
@@ -1123,6 +1089,82 @@ class _EpgGridScreenState extends State<EpgGridScreen>
         ],
       ),
     );
+  }
+
+  Widget _buildChannelRow(int index) {
+    final channel = widget.channels[index];
+    _ensureLoaded(channel.id);
+    final programmes = _programmes[channel.id] ?? const <Programme>[];
+    final layouts = _layoutsFor(channel, programmes);
+    final selected = index == _selectedRow;
+    final focused = selected && _gridFocus.hasPrimaryFocus;
+    final selectedIndex = selected ? _selectedCol : -1;
+    final playing = widget.isPlayingChannel?.call(channel) ?? false;
+    final key = (
+      index,
+      channel,
+      layouts,
+      selected,
+      focused,
+      selectedIndex,
+      playing,
+      widget.embedded,
+      _timelineWidth,
+      _channelColumnWidth,
+      widget.now,
+    );
+    final now = widget.now();
+    if (_rowWidgets[channel.id] case (
+      final oldKey,
+      final builtAt,
+      final next,
+      final row,
+    )
+        when oldKey == key &&
+            !now.isBefore(builtAt) &&
+            (next == null || now.isBefore(next))) {
+      return row;
+    }
+
+    DateTime? nextChange;
+    for (final programme in programmes) {
+      final change = programme.start.isAfter(now)
+          ? programme.start
+          : programme.stop;
+      if (change.isAfter(now) &&
+          (nextChange == null || change.isBefore(nextChange))) {
+        nextChange = change;
+      }
+    }
+    final row = _ChannelRow(
+      channel: channel,
+      programmes: programmes,
+      layouts: layouts,
+      isSelectedRow: selected,
+      playing: playing,
+      selectedIndex: selectedIndex,
+      focused: focused,
+      fontSize: widget.embedded ? 14 : 12,
+      timelineWidth: _timelineWidth,
+      channelColumnWidth: _channelColumnWidth,
+      hOffset: _hOffset,
+      clock: widget.now,
+      onTapChannel: () {
+        setState(() {
+          _selectedRow = index;
+          _followNow = true;
+          _cursorTime = widget.now();
+          _selectedCol = _resolveColForRow(index);
+        });
+        _gridFocus.requestFocus();
+        _publishSelection();
+        _scheduleProgrammeBoundary();
+        widget.onPlayChannel(channel);
+      },
+      onTapProgramme: (programme) => _selectAndActivate(index, programme),
+    );
+    _rowWidgets[channel.id] = (key, now, nextChange, row);
+    return row;
   }
 
   Widget _buildHourHeader() {
@@ -1426,6 +1468,8 @@ class _ChannelRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    var previousCells = <int, _ProgrammeCell>{};
+    Widget? emptyCell;
     // A full-row lift plus an accent bar in the channel column marks the active
     // channel across the whole width — so it's clear *which* row the cursor is on
     // even when the selected cell sits far along the timeline. A ColoredBox (no
@@ -1529,7 +1573,7 @@ class _ChannelRow extends StatelessWidget {
                 valueListenable: hOffset,
                 builder: (context, offset, _) {
                   if (programmes.isEmpty) {
-                    return Semantics(
+                    return emptyCell ??= Semantics(
                       label: tr(
                         '{channel}, no programme information, play live',
                         {'channel': channel.name},
@@ -1578,6 +1622,7 @@ class _ChannelRow extends StatelessWidget {
                   // and it makes currentness consistent across the whole row.
                   final now = clock();
                   final cells = <Widget>[];
+                  final visibleCells = <int, _ProgrammeCell>{};
                   // The selected cell is appended last so it paints above any
                   // residual overlap (e.g. the 24px minimum width).
                   Widget? selectedCell;
@@ -1587,25 +1632,38 @@ class _ChannelRow extends StatelessWidget {
                     final width = layout.width;
                     if (left + width < from || left > to) continue;
                     final p = layout.programme;
+                    final inset = (offset - left).clamp(
+                      0.0,
+                      (width - 24).clamp(0.0, double.infinity),
+                    );
+                    final isPast = !p.stop.isAfter(now);
+                    final isCurrent = !isPast && !p.start.isAfter(now);
+                    final previous = previousCells[i];
+                    // Pan usually changes only the cell's position.
+                    final content = previous != null &&
+                            previous.contentInset == inset &&
+                            previous.isCurrent == isCurrent &&
+                            previous.isPast == isPast
+                        ? previous
+                        : _ProgrammeCell(
+                            programme: p,
+                            contentInset: inset,
+                            semanticsLabel: layout.semanticsLabel,
+                            selected: i == selectedIndex,
+                            focused: focused,
+                            fontSize: fontSize,
+                            isCurrent: isCurrent,
+                            isPast: isPast,
+                            onTap: () => onTapProgramme(p),
+                          );
+                    visibleCells[i] = content;
                     final cell = Positioned(
+                      key: ValueKey(i),
                       left: left - offset,
                       width: width,
                       top: 2,
                       bottom: 2,
-                      child: _ProgrammeCell(
-                        programme: p,
-                        contentInset: (offset - left).clamp(
-                          0.0,
-                          (width - 24).clamp(0.0, double.infinity),
-                        ),
-                        semanticsLabel: layout.semanticsLabel,
-                        selected: i == selectedIndex,
-                        focused: focused,
-                        fontSize: fontSize,
-                        isCurrent: !p.start.isAfter(now) && p.stop.isAfter(now),
-                        isPast: !p.stop.isAfter(now),
-                        onTap: () => onTapProgramme(p),
-                      ),
+                      child: content,
                     );
                     if (i == selectedIndex) {
                       selectedCell = cell;
@@ -1614,6 +1672,7 @@ class _ChannelRow extends StatelessWidget {
                     }
                   }
                   if (selectedCell != null) cells.add(selectedCell);
+                  previousCells = visibleCells;
                   return Stack(clipBehavior: Clip.hardEdge, children: cells);
                 },
               ),

@@ -20,8 +20,10 @@ String? providerSourceTitle(MediaItem item) {
   return text;
 }
 
+final _parsedSourceHints = Expando<List<SourceHint>>();
+
 List<String> sourceHintLabels(MediaItem item, {bool includeWeak = false}) =>
-    sourceHints(item)
+    (_parsedSourceHints[item] ??= sourceHints(item))
         .where(
           (hint) =>
               includeWeak || hint.confidence == SourceHintConfidence.strong,
@@ -29,12 +31,7 @@ List<String> sourceHintLabels(MediaItem item, {bool includeWeak = false}) =>
         .map((hint) => hint.label)
         .toList();
 
-// Hot-path statics. `sourceHints` runs once per media tile per build — a grid
-// fling builds 30–60 tiles — so every `RegExp` it used to compile inline, and
-// the alias-owner index it used to rebuild over the ~60-language table, is
-// hoisted here. Top-level `final`s are lazily initialised, so nothing is paid
-// on a run that never parses a hint. All of these are read-only after
-// construction; `RegExp` carries no per-call state, so sharing them is safe.
+// Reuse the compiled patterns when parsing newly displayed items.
 final _markerBracketPattern = RegExp(r'[\[(]([^\])]+)[\])]');
 final _multiPattern = RegExp(r'\b(MULTI|MULTIAUDIO|MULTI-AUDIO)\b');
 final _dualPattern = RegExp(r'\b(DUAL|DUALAUDIO|DUAL-AUDIO)\b');

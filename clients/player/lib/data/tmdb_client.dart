@@ -67,10 +67,11 @@ class TmdbClient implements MetadataProvider {
 
     final title = _cleanTitle(item.title);
     if (title.isEmpty) return null;
+    final year = _year(item.year);
     final results = await _get('/search/$type', {
       'query': title,
-      if (item.year != null && item.year!.length >= 4)
-        type == 'movie' ? 'year' : 'first_air_date_year': item.year!,
+      if (year != null)
+        type == 'movie' ? 'year' : 'first_air_date_year': '$year',
     });
     final list = results is Map && results['results'] is List
         ? results['results'] as List
@@ -101,7 +102,7 @@ class TmdbClient implements MetadataProvider {
     final seriesId = _tmdbId(series);
     final seasonNumber = season.seasonNumber;
     if (seriesId == null || seasonNumber == null) return null;
-    final details = await _get('/tv/$seriesId/season/$seasonNumber');
+    final details = await _getChild('/tv/$seriesId/season/$seasonNumber');
     if (details is! Map) return null;
     return _mapSeasonDetails(
       Map<String, dynamic>.from(details),
@@ -133,7 +134,7 @@ class TmdbClient implements MetadataProvider {
     if (cached != null) {
       return _mapEpisodeDetails(cached, season, episode, seriesId);
     }
-    final details = await _get(
+    final details = await _getChild(
       '/tv/$seriesId/season/$seasonNumber/episode/$episodeNumber',
     );
     if (details is! Map) return null;
@@ -182,6 +183,15 @@ class TmdbClient implements MetadataProvider {
       return null;
     }
     return Map<String, dynamic>.from(row);
+  }
+
+  Future<dynamic> _getChild(String path) async {
+    try {
+      return await _get(path);
+    } on _TmdbHttpError catch (error) {
+      if (error.statusCode != HttpStatus.notFound) rethrow;
+      return null;
+    }
   }
 
   Future<dynamic> _get(String path, [Map<String, String> query = const {}]) {
@@ -357,12 +367,13 @@ class TmdbClient implements MetadataProvider {
   }
 
   String? _tmdbId(MediaItem item) {
-    final direct = item.providerId;
-    if (direct != null && RegExp(r'^\d+$').hasMatch(direct)) return direct;
+    final metadata = item.extra['metadata'];
+    final own = metadata is Map ? metadata[providerKey] : null;
     final details = item.extra['details'];
     // Some providers supply the TMDB ID only in the on-demand details, not
     // in their catalog. Use that ID before falling back to title matching.
     for (final fields in [
+      if (own is Map) {'tmdb_id': own['id']},
       item.extra,
       if (details is Map) ...[
         if (details['info'] is Map) details['info'] as Map,
@@ -374,7 +385,10 @@ class TmdbClient implements MetadataProvider {
         if (value != null && RegExp(r'^\d+$').hasMatch(value)) return value;
       }
     }
-    return null;
+    // The shared metadata merge can leave a TVDB ID in the generic field.
+    if (metadata is Map && metadata['tvdb'] is Map) return null;
+    final direct = item.providerId;
+    return direct != null && RegExp(r'^\d+$').hasMatch(direct) ? direct : null;
   }
 
   String? _seriesTmdbId(MediaItem season) {
@@ -419,7 +433,8 @@ class TmdbClient implements MetadataProvider {
 
   int? _year(String? value) {
     if (value == null || value.length < 4) return null;
-    return int.tryParse(value.substring(0, 4));
+    final year = int.tryParse(value.substring(0, 4));
+    return year != null && year >= 1000 ? year : null;
   }
 
   String? _firstString(Map<dynamic, dynamic> map, List<String> keys) {

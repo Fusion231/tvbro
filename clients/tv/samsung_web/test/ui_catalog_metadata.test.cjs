@@ -64,6 +64,30 @@ test('a remounted visible card receives its pending metadata result',async()=>{
   assert.equal(remounted.children[0]?.url,'https://images.test/poster.jpg');
 });
 
+test('artwork-only enrichment leaves the layout of a large series catalogue cached',async()=>{
+  const h=harness(), window={};let scheduled=0;
+  h.item.year=2025;
+  h.env.seriesList={layout:{count:10000},window};
+  h.env.scheduleSeriesScroll=()=>scheduled++;
+  h.env.enrichMediaCards([{item:h.item,node:h.node,seriesIndex:9001}]);
+  h.finish([{id:h.item.id,kind:h.item.kind,poster:'https://images.test/poster.jpg'}]);await h.settle();
+  assert.equal(h.env.seriesList.layout.count,10000);
+  assert.equal(h.env.seriesList.window,window);
+  assert.equal(scheduled,0);
+  assert.equal(h.item.year,2025);
+});
+
+test('new year or rating only invalidates series layout from the earliest changed card',async()=>{
+  const h=harness(), other={...h.item,id:'other'};let scheduled=0;
+  h.env.seriesList={layout:{count:10000},window:{}};
+  h.env.scheduleSeriesScroll=()=>scheduled++;
+  h.env.enrichMediaCards([{item:h.item,node:h.node,seriesIndex:9011},{item:other,node:h.node,seriesIndex:9001}]);
+  h.finish([{...h.item,year:2026},{...other,rating:8}]);await h.settle();
+  assert.equal(h.env.seriesList.layout.count,9001);
+  assert.equal(h.env.seriesList.window,null);
+  assert.equal(scheduled,1);
+});
+
 test('remote navigation remains usable between enrichment and the next layout paint',async()=>{
   const h=harness(), target={};let rendered=false,focused;
   Object.assign(h.env,{dialogs:[],seriesCurrent:()=>true,scheduleSeriesScroll(){},

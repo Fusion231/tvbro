@@ -537,11 +537,15 @@ test('cookies require an authorized Stalker relay; ordinary M3U and video never 
 
   const opted = createTransport(noOptIn.value, {relay});
   const relayed = JSON.parse(await opted.request({
-    workload:'stalker-json', url:'https://provider.test/portal.php', headers:{Cookie:'mac=fixture'}
+    workload:'stalker-json', url:'https://provider.test/portal.php', headers:{Cookie:'mac=fixture'},
+    maximumBodyBytes:600, maximumDecodedBytes:1200, pauseOnAuthenticationFailure:true
   }));
   assert.equal(relayed.status, 200);
   assert.equal(relayCalls.length, 1);
   assert.equal(relayCalls[0].workload, 'stalker-json');
+  assert.equal(relayCalls[0].maximumDecodedBytes, 600);
+  assert.equal('maximumBodyBytes' in relayCalls[0], false);
+  assert.equal('pauseOnAuthenticationFailure' in relayCalls[0], false);
   assert.equal(opted.capabilities().cookies, true);
 
   const m3u = JSON.parse(await opted.request({

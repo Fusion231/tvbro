@@ -36,6 +36,7 @@ class TvTextField extends StatefulWidget {
   final bool obscureText;
   final bool autofocus;
   final TextInputAction? textInputAction;
+  final TextInputType? keyboardType;
   final double? height;
   final FocusNode? cellFocusNode;
 
@@ -70,6 +71,7 @@ class TvTextField extends StatefulWidget {
     this.obscureText = false,
     this.autofocus = false,
     this.textInputAction,
+    this.keyboardType,
     this.height,
     this.label,
     this.cellFocusNode,
@@ -387,6 +389,13 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
                       obscureText: _obscured,
                       onChanged: widget.onChanged,
                       textInputAction: widget.textInputAction,
+                      keyboardType: widget.keyboardType,
+                      autocorrect: widget.keyboardType != TextInputType.url,
+                      enableSuggestions:
+                          widget.keyboardType != TextInputType.url,
+                      textDirection: widget.keyboardType == TextInputType.url
+                          ? TextDirection.ltr
+                          : null,
                       onSubmitted: (value) {
                         _exitEdit();
                         widget.onSubmitted?.call(value);

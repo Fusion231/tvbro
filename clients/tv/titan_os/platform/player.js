@@ -16,7 +16,18 @@
       var settings = {};
       Object.keys(options || {}).forEach(function (key) { settings[key] = options[key]; });
       settings.platformName = 'Titan OS';
-      return shared.create(settings);
+      var player = shared.create(settings), open = player.open;
+      player.open = function (url, request) {
+        if (request && request.headerPolicy === 'stalker-browser' && /^https:\/\//i.test(url) && request.headers) {
+          var names = Object.keys(request.headers);
+          // The portal uses the MAG agent, while direct HTML5 playback uses the TV's agent.
+          if (names.length === 1 && names[0].toLowerCase() === 'user-agent') {
+            request = Object.assign({}, request, {headers:{}});
+          }
+        }
+        return open(url, request);
+      };
+      return player;
     }
   };
 }));

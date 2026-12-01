@@ -18,6 +18,16 @@ import 'package:iptvs/sources/stalker_source.dart';
 import 'package:iptvs/sources/xtream_source.dart';
 import 'package:iptvs/sources/xmltv.dart';
 
+class _CountedProviderTitle {
+  int reads = 0;
+
+  @override
+  String toString() {
+    reads++;
+    return 'AR | Clean Movie Title';
+  }
+}
+
 void main() {
   group('DemoSource', () {
     test('exposes its built-in channels and categories', () async {
@@ -813,6 +823,25 @@ void main() {
   });
 
   group('source hint parsing', () {
+    test('reuses parsed source hints on repeated tile builds', () {
+      final providerTitle = _CountedProviderTitle();
+      final item = MediaItem(
+        id: 'movie-1',
+        title: 'Clean Movie Title',
+        kind: ContentKind.movie,
+        extra: {'providerTitle': providerTitle},
+      );
+
+      for (var build = 0; build < 30; build++) {
+        expect(sourceHintLabels(item), contains('Arabic'));
+      }
+      expect(providerTitle.reads, 1);
+      expect(
+        sourceHintLabels(item.copyWith(extra: {'providerTitle': '[IR] Film'})),
+        contains('Persian'),
+      );
+    });
+
     test('does not mark Arabic AR sources as Spanish', () {
       const item = MediaItem(
         id: 'movie-1',

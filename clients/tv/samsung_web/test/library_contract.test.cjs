@@ -735,6 +735,7 @@ test('warm Samsung navigation reuses provider metadata across sequential and con
   const categories={kind:'movie'},details={item:kit.movie};
   await kit.api.query('catalog.categories',categories);
   await kit.api.query('media.details',details);
+  await kit.api.query('guide',{channels:kit.loaded.channels});
   const before=kit.calls.requests.length;
   for(let i=0;i<20;i++) {
     await kit.api.query('catalog.categories',categories);

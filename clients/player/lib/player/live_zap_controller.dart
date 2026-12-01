@@ -33,6 +33,7 @@ import 'zap_quick_list.dart';
 /// difference between zapping and a token storm. The banner updates
 /// immediately on every press regardless; only playback waits.
 const Duration kZapSettleDelay = Duration(milliseconds: 600);
+const Duration _directZapSettleDelay = Duration(milliseconds: 350);
 
 /// How long a transient banner note ("No channel 123", a failed zap) stays up.
 const Duration kZapMessageDuration = Duration(milliseconds: 1500);
@@ -210,7 +211,7 @@ class LiveZapController extends ChangeNotifier {
     String rangeCategoryId = '',
     String rangeLabel = 'Channels',
     ZapRecall? recall,
-    this.settleDelay = kZapSettleDelay,
+    Duration? settleDelay,
     this.digitCommitDelay = kDigitEntryCommitDelay,
     this.messageDuration = kZapMessageDuration,
   }) : // Stored by reference, not copied: a zap range is the whole catalog on
@@ -218,6 +219,7 @@ class LiveZapController extends ChangeNotifier {
        // precisely so a 250k-channel launch doesn't materialise 250k objects
        // before the first frame. Callers pass a snapshot they never mutate.
        _entries = entries,
+       _settleDelay = settleDelay,
        assert(entries.isNotEmpty),
        assert(initialIndex >= 0 && initialIndex < entries.length),
        _index = initialIndex,
@@ -247,7 +249,7 @@ class LiveZapController extends ChangeNotifier {
   }
 
   final ZapCatalog catalog;
-  final Duration settleDelay;
+  final Duration? _settleDelay;
 
   /// Idle time before a typed channel number commits itself. Defaults to the
   /// value the live tab's own digit entry uses — they must agree — and is
@@ -1103,7 +1105,13 @@ class LiveZapController extends ChangeNotifier {
       _settleTimer.cancel();
       unawaited(_settle());
     } else {
-      _settleTimer.schedule(settleDelay, () => unawaited(_settle()));
+      final delay =
+          _settleDelay ??
+          switch (_entries[target].config.kind) {
+            SourceKind.m3u || SourceKind.xtream => _directZapSettleDelay,
+            _ => kZapSettleDelay,
+          };
+      _settleTimer.schedule(delay, () => unawaited(_settle()));
     }
   }
 

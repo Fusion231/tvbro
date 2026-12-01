@@ -24,6 +24,11 @@
     "Could not refresh details.": "Nie udało się odświeżyć szczegółów.",
     "Details from your provider and saved metadata.": "Dane od dostawcy i zapisane metadane.",
     "Profile PIN": "PIN profilu",
+    "Enter a 4-digit PIN.": "Wpisz 4 cyfry PIN-u.",
+    "Enter the profile PIN to download playlists and settings.": "Wpisz PIN profilu, aby pobrać playlisty i ustawienia.",
+    "Enter PIN and download": "Wpisz PIN i pobierz",
+    "Download the selected profile to open its playlists.": "Pobierz wybrany profil, aby otworzyć jego playlisty.",
+    "Download profile": "Pobierz profil",
     "Confirm": "Potwierdź",
     "Exit TVBro?": "Wyjść z TVBro?",
     "Do you want to close TVBro?": "Czy chcesz zamknąć TVBro?",
@@ -82,6 +87,9 @@
     "No items": "Brak pozycji",
     "Unavailable": "Niedostępne",
     "Back and edit source": "Wróć i popraw źródło",
+    "Download again from panel": "Pobierz ponownie z panelu",
+    "Could not download the profile.": "Nie udało się pobrać profilu.",
+    "Changed the source in the panel? Download the updated profile and try again.": "Źródło zostało poprawione w panelu? Pobierz zaktualizowany profil i spróbuj ponownie.",
     "Preparing your profile…": "Przygotowywanie profilu…",
     "Saving your profile…": "Zapisywanie profilu…",
     "Connecting to source…": "Łączenie ze źródłem…",
@@ -309,7 +317,7 @@
   var previewIdleTimer = null;
   var exitPending = null;
   var playerZapTimer = null, playerZapFeedbackTimer = null, playerZapPending = null, playerZapDigits = '', previousPlayer = null, readyPlayer = null;
-  var guideScrollTimer = null, guidePaintScheduled = false, guideRenderState = null, channelNowNextTimer = null;
+  var guideScrollTimer = null, guideClockTimer = null, guidePaintScheduled = false, guideRenderState = null, channelNowNextTimer = null;
   var previewStart = null, playerStart = null, playerContent = null, nowNextStart = null, mediaStart = null, detailsStart = null;
   var seekIntent = null, seekTimer = null, seekFlight = null, seekHold = null, scrub = null;
   var episodeNavigation = null, completedEpisodeRequest = null;
@@ -470,6 +478,10 @@
     byId('setup-progress-stages').hidden = !!load.error;
     byId('setup-load-retry').hidden = !load.error;
     byId('setup-load-edit').hidden = !load.error || !!(load.config && load.config.kind === 'demo');
+    var canRefresh = load.error && load.config && load.config.kind !== 'demo' && view.profile && view.profile.source === 'cloud' && cap('pairing');
+    byId('setup-load-refresh').hidden = !canRefresh;
+    byId('setup-refresh-hint').hidden = !canRefresh;
+    byId('setup-load-edit').className = canRefresh ? 'button' : 'button button-primary';
     ['live','movie','series','epg'].forEach(function (kind) {
       var value = sections[kind] && sections[kind].status;
       var row = byId('setup-progress-' + kind);
@@ -676,13 +688,33 @@
     dialogButton(record, t('Back'), function () { window.clearTimeout(timer); closeDialog(true, record); });
     record.repaint(); focus(input); return record;
   }
+  function pinInput(parent, label) {
+    var input = editableInput(parent, label, 'password', '', 4);
+    input.setAttribute('inputmode', 'numeric');
+    input.addEventListener('click', function () { if (input.readOnly) beginEditing(input); });
+    return input;
+  }
   function pinPrompt(description) {
     return new Promise(function (resolve, reject) {
       var record = dialog(t("Profile PIN"), false, function () { reject(cancelled()); });
       record.body.appendChild(element('p', 'muted', description || t("Enter the PIN for this profile.")));
-      var input = editableInput(record.body, 'PIN', 'password', '', 4); input.setAttribute('inputmode', 'numeric');
-      dialogButton(record, t("Continue"), function () { var pin = input.value; closeDialog(false); resolve(pin); }, true);
-      dialogButton(record, t("Cancel"), function () { closeDialog(true); }); focus(input);
+      var input = pinInput(record.body, 'PIN');
+      record.error.setAttribute('role', 'alert');
+      function submit() {
+        var pin = input.value;
+        if (!/^[0-9]{4}$/.test(pin)) { text(record.error, t('Enter a 4-digit PIN.')); beginEditing(input); return; }
+        closeDialog(false, record); resolve(pin);
+      }
+      input.addEventListener('keydown', function (event) {
+        var key = event.keyCode || event.which;
+        if (key !== 13 && key !== 65376 && key !== 27) return;
+        event.preventDefault(); event.stopPropagation();
+        if (event.repeat) return;
+        if (key === 27) closeDialog(true, record); else submit();
+      });
+      dialogButton(record, t("Continue"), submit, true);
+      dialogButton(record, t("Cancel"), function () { closeDialog(true, record); });
+      beginEditing(input);
     });
   }
   function confirmAction(title, description, action) {
@@ -838,7 +870,7 @@
   function profileForm(profile) {
     var record = dialog(profile ? t("Rename profile") : t("Add profile"));
     var name = editableInput(record.body, t("Profile name"), 'text', profile && profile.name, 80);
-    var pin = profile ? null : editableInput(record.body, t("PIN (optional)"), 'password', '', 4); if (pin) pin.setAttribute('inputmode', 'numeric');
+    var pin = profile ? null : pinInput(record.body, t("PIN (optional)"));
     dialogButton(record, t("Save"), function () {
       var args = { name: name.value }; if (profile) args.id = profile.id; else args.pin = pin.value;
       query(profile ? 'profiles.rename' : 'profiles.create', args).then(function (data) { closeDialog(false, record); if (profile) { applyBootstrap(data); renderProfiles(); } else afterProfile(data); }).catch(function (error) { text(record.error, message(error, t("Could not save the profile."))); });
@@ -850,8 +882,8 @@
     list.appendChild(button(t("Rename"), 'button', function () { closeDialog(false); profileForm(profile); }));
     list.appendChild(button(profile.pinSet ? t("Change or remove PIN") : t("Set a PIN"), 'button', function () {
       closeDialog(false); var form = dialog(t("Profile PIN"));
-      var current = profile.pinSet ? editableInput(form.body, t("Current PIN"), 'password', '', 4) : null;
-      var next = editableInput(form.body, t("New PIN (leave blank to remove)"), 'password', '', 4); next.setAttribute('inputmode', 'numeric'); if (current) current.setAttribute('inputmode', 'numeric');
+      var current = profile.pinSet ? pinInput(form.body, t("Current PIN")) : null;
+      var next = pinInput(form.body, t("New PIN (leave blank to remove)"));
       dialogButton(form, t("Save"), function () { query('profiles.pin', { id: profile.id, currentPin: current ? current.value : '', pin: next.value }, true).then(function (data) { closeDialog(false, form); applyBootstrap(data); renderProfiles(); }).catch(function (error) { text(form.error, message(error, t("Could not change the PIN."))); }); }, true);
       dialogButton(form, t("Cancel"), function () { closeDialog(true); }); focus(current || next);
     }));
@@ -868,15 +900,19 @@
       input.id = 'source-field-' + field.key; input.type = field.password ? 'password' : 'text'; input.readOnly = true;
       input.required = !!field.required; input.maxLength = field.maxLength; input.autocomplete = 'off';
       input.setAttribute('autocapitalize', 'off'); input.setAttribute('spellcheck', 'false'); input.setAttribute('data-nav', ''); input.setAttribute('data-editable', '');
+      if (field.key === 'playlistUrl' || field.key === 'host' || field.key === 'portal') {
+        input.setAttribute('data-provider-url', ''); input.setAttribute('inputmode', 'url'); input.dir = 'ltr';
+      }
       label.htmlFor = input.id; input.value = config && config.fields && config.fields[field.key] || '';
       parent.appendChild(label); parent.appendChild(input); fieldInputs[field.key] = input;
     });
     ['m3u', 'xtream', 'stalker'].forEach(function (kind) { byId('kind-' + kind).className = 'source-tab' + (kind === view.kind ? ' is-active' : ''); byId('kind-' + kind).setAttribute('aria-pressed', kind === view.kind ? 'true' : 'false'); });
   }
   function cancelSourceEdit() { view.editSource = null; byId('source-form').reset(); renderFields(); text(byId('source-form-title'), t("Add source")); text(byId('connect-source'), t("Connect and load channels")); byId('cancel-source-edit').hidden = true; }
-  function editSource(config) {
+  function editSource(config, focusProvider) {
     view.editSource = config; view.kind = config.kind; renderFields(config); byId('source-label').value = config.label || '';
-    text(byId('source-form-title'), t("Edit source")); text(byId('connect-source'), t("Save and open")); byId('cancel-source-edit').hidden = false; focus(byId('source-label'));
+    text(byId('source-form-title'), t("Edit source")); text(byId('connect-source'), t("Save and open")); byId('cancel-source-edit').hidden = false;
+    focus(focusProvider && byId('source-fields').querySelector('[data-provider-url]') || byId('source-label'));
   }
   function renderSources() {
     var parent = byId('saved-sources'); clear(parent);
@@ -1194,11 +1230,13 @@
   function loadSource(config) {
     cancelPlayerZap();
     if (view.busy) return Promise.resolve();
-    if (view.caps.requiresHttpsProvider === true && hostedHttpSource(config)) {
-      status(t('This provider uses HTTP. This TV version needs HTTPS. Ask your provider for an HTTPS address or use TVBro on Android, Windows or Samsung.'), true); return Promise.resolve();
-    }
-    var request = ++view.request, screen = view.screen;
+    var screen = view.screen;
     if (!view.source && (screen === 'sources' || screen === 'setup' || screen === 'home')) view.setupLoad = {config:config};
+    if (view.caps.requiresHttpsProvider === true && hostedHttpSource(config)) {
+      status(t('This provider uses HTTP. This TV version needs HTTPS. Ask your provider for an HTTPS address or use TVBro on Android, Windows or Samsung.'), true);
+      focusSetupRecovery(); return Promise.resolve();
+    }
+    var request = ++view.request;
     busy(true); status(t("Loading source…") + ' ' + sourceName(config));
     return afterLoadingPaint().then(function () {
       if (request !== view.request) throw cancelled();
@@ -1216,7 +1254,33 @@
     }).catch(function (error) {
       if (request !== view.request) return;
       busy(false); report(error, t("Could not load the source."));
-      if (view.setupLoad) focus(view.setupLoad.config.kind === 'demo' ? byId('setup-load-retry') : byId('setup-load-edit'));
+      focusSetupRecovery();
+    });
+  }
+  function focusSetupRecovery() {
+    if (!view.setupLoad) return;
+    focus(byId(!byId('setup-load-refresh').hidden ? 'setup-load-refresh' : !byId('setup-load-edit').hidden ? 'setup-load-edit' : 'setup-load-retry'));
+  }
+  function reloadSetupProfile() {
+    var load = view.setupLoad, profile = view.profile;
+    if (!load || !load.error || view.busy || !profile || profile.source !== 'cloud') return Promise.resolve();
+    var previousError = load.message;
+    ++view.request;
+    load.reloading = true; busy(true); status(t('Downloading your profile…'));
+    return afterLoadingPaint().then(function () {
+      return query('pairing.download', {profileId:profile.id});
+    }).then(function (data) {
+      if (view.setupLoad !== load) return;
+      if (!data || data.onboardingReady !== true || !array(data.sources).length) throw new Error(t('This profile has no usable playlists.'));
+      applyBootstrap(data); busy(false);
+      var config = view.sources.filter(function (row) { return row.id === view.activeSourceId; })[0] || view.sources[0];
+      return loadSource(config);
+    }).catch(function (error) {
+      if (view.setupLoad !== load) return;
+      load.reloading = false; busy(false);
+      if (error.code === 'ui_cancelled') status(previousError, true);
+      else report(error, t('Could not download the profile.'));
+      focusSetupRecovery();
     });
   }
   function hostedHttpSource(config) {
@@ -1240,12 +1304,12 @@
     text(byId('source-title'), sourceName(view.source)); text(byId('home-source'), sourceName(view.source));
     byId('preview-panel').hidden = !cap('preview'); byId('show-guide').hidden = !cap('guide');
   }
-  function showHome() {
+  function showHome(focusId) {
     if (!view.source) { showSources(); return; }
     showScreen('home'); text(byId('home-source'), sourceName(view.source));
     renderHistory(byId('home-history-list'), view.history); byId('home-history').hidden = !view.history.length;
     query('history.list').then(function (data) { view.history = array(data); if (view.screen === 'home') { renderHistory(byId('home-history-list'), view.history); byId('home-history').hidden = !view.history.length; } }).catch(report);
-    focus(byId('home-live'));
+    focus(byId(focusId || 'home-live'));
   }
   function showLive() {
     if (!view.source || view.screen === 'catalog') return;
@@ -1637,7 +1701,8 @@
     if (index < 0 || channels.length < 2) return;
     playerZapDigits = ''; playerZapPending = channels[(index + delta + channels.length) % channels.length];
     showPlayerZap((channelIndex(all, playerZapPending) + 1) + ' · ' + playerZapPending.name);
-    window.clearTimeout(playerZapTimer); playerZapTimer = window.setTimeout(commitZap, 600);
+    var directSource = view.source.kind === 'm3u' || view.source.kind === 'xtream';
+    window.clearTimeout(playerZapTimer); playerZapTimer = window.setTimeout(commitZap, directSource ? 350 : 600);
   }
   function zapDigit(digit) {
     var channels = playerChannels(); if (!channels.length) return;
@@ -1852,16 +1917,19 @@
       var batch = targets.splice(0,4);
       query('media.enrich', {items:batch.map(function (card) { return card.item; })}).then(function (items) {
         if (!current()) return;
-        var updated = Object.create(null);
+        var updated = Object.create(null), layout = seriesList && seriesList.layout;
+        var firstChanged = layout ? layout.count : 0;
         array(items).forEach(function (item) { updated[JSON.stringify([item.kind,item.id])] = item; });
         batch.forEach(function (card) {
           var key = JSON.stringify([card.item.kind,card.item.id]), mounted = mediaMetadata[key], value = updated[key]; mediaMetadata[key] = true;
           if (!value) return;
-          var repaint = ['poster','title','year','rating'].some(function (field) { return value[field] !== mounted.item[field]; });
+          var hadMeta = !!(mounted.item.year || mounted.item.rating);
+          var repaint = ['poster','title','year','rating'].some(function (field) { return Object.prototype.hasOwnProperty.call(value,field) && value[field] !== mounted.item[field]; });
           Object.keys(value).forEach(function (field) { card.item[field] = value[field]; mounted.item[field] = value[field]; });
+          if (mounted.seriesIndex < firstChanged && hadMeta !== !!(mounted.item.year || mounted.item.rating)) firstChanged = mounted.seriesIndex;
           if (repaint && mounted.node.parentNode) renderMediaCard(mounted.node, mounted.item);
         });
-        if (seriesList && seriesList.layout) { seriesList.layout.count = 0; seriesList.window = null; scheduleSeriesScroll(); }
+        if (layout && firstChanged < layout.count) { layout.count = firstChanged; seriesList.window = null; scheduleSeriesScroll(); }
         if (targets.length) nextBatch();
       }).catch(function () {
         if (current()) batch.concat(targets).forEach(function (card) { mediaMetadata[JSON.stringify([card.item.kind,card.item.id])] = true; });
@@ -1997,7 +2065,7 @@
       if (nextRow >= end && nextRow !== pinnedRow) { if (pinnedRow >= nextRow) { nextRow = pinnedRow; continue; } break; }
       if (nextRow > previous) { var gap = element('div', 'series-spacer'); gap.setAttribute('aria-hidden', 'true'); gap.style.height = (offsets[nextRow] - offsets[previous]) + 'px'; desired.push(gap); }
       for (var index = nextRow * layout.columns; index < Math.min(list.items.length, (nextRow + 1) * layout.columns); index++) {
-        var node = seriesNode(index) || mediaCard(list.items[index]); node.setAttribute('data-series-index', String(index)); retained[index] = true; desired.push(node); cards.push({item:list.items[index],node:node});
+        var node = seriesNode(index) || mediaCard(list.items[index]); node.setAttribute('data-series-index', String(index)); retained[index] = true; desired.push(node); cards.push({item:list.items[index],node:node,seriesIndex:index});
       }
       previous = ++nextRow;
     }
@@ -2187,7 +2255,7 @@
     query('media.metadataStatus').then(function (data) {
       if (!detailsCurrent(record)) return;
       var savedMetadata = item.extra && item.extra.metadata;
-      text(metadataStatus, t(savedMetadata && (savedMetadata.tmdb || savedMetadata.tvdb || savedMetadata.tvmaze) ? 'Details from your provider and saved metadata.' : 'Details from your provider.'));
+      text(metadataStatus, t(savedMetadata && (savedMetadata.tmdb || savedMetadata.tvdb || savedMetadata.tvmaze || savedMetadata.wikimedia) ? 'Details from your provider and saved metadata.' : 'Details from your provider.'));
     }).catch(function () { if (detailsCurrent(record)) text(metadataStatus, t('Details from your provider.')); });
     focus(primary); return record;
   }
@@ -2242,13 +2310,40 @@
         node.appendChild(element('span', 'details-person-name', person.name)); if (person.role) node.appendChild(element('span', 'details-person-role', person.role)); cast.appendChild(node);
       }); castSection.appendChild(cast); parent.appendChild(castSection);
     }
-    var metadata = item.extra && item.extra.metadata, tvmaze = metadata && metadata.tvmaze;
+    var metadata = item.extra && item.extra.metadata, tvmaze = metadata && metadata.tvmaze, wiki = metadata && metadata.wikimedia;
+    var credits = [], shareAlike = ['CC BY-SA 4.0', 'https://creativecommons.org/licenses/by-sa/4.0/'];
+    function commonsCredit(credit, label) {
+      if (!credit || !/^https:\/\/commons\.wikimedia\.org\/wiki\//.test(credit.commons_url)) return;
+      credits.push([label + (credit.commons_artist ? ' · ' + credit.commons_artist : ''), credit.commons_url]);
+      if (credit.commons_license) credits.push([credit.commons_license,
+        /^https:\/\/creativecommons\.org\//.test(credit.commons_license_url) ? credit.commons_license_url : null]);
+    }
     if (tvmaze) {
-      var attribution = element('p', 'muted details-attribution'), credit = element('a', '', t('TVmaze metadata (formatting adapted)')), license = element('a', '', 'CC BY-SA 4.0');
       var id = Number(tvmaze.id);
-      credit.setAttribute('href', 'https://www.tvmaze.com' + (id > 0 && Math.floor(id) === id ? '/shows/' + id : ''));
-      license.setAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
-      [credit,license].forEach(function (link, index) { if (index) attribution.appendChild(element('span', '', ' · ')); link.setAttribute('target', '_blank'); link.setAttribute('rel', 'noopener noreferrer'); attribution.appendChild(link); });
+      credits.push([t('TVmaze metadata (formatting adapted)'), 'https://www.tvmaze.com' + (id > 0 && Math.floor(id) === id ? '/shows/' + id : '')], shareAlike);
+    }
+    if (wiki) {
+      if (/^Q[1-9]\d*$/.test(wiki.id)) credits.push([t('Wikidata'), 'https://www.wikidata.org/wiki/' + wiki.id]);
+      if (/^https:\/\/(?:en|pl)\.wikipedia\.org\/wiki\//.test(wiki.wikipedia_url)) credits.push([t('Wikipedia (excerpt)'), wiki.wikipedia_url], shareAlike);
+      commonsCredit(wiki, 'Wikimedia Commons');
+      (info.cast || []).forEach(function (person) {
+        var photo = wiki.cast_photos && wiki.cast_photos[person.name.toLowerCase()];
+        if (photo && person.photoUrl && photo.photo_url === person.photoUrl) commonsCredit(photo, person.name);
+      });
+    }
+    if (credits.length) {
+      var attribution = element('p', 'muted details-attribution');
+      credits.forEach(function (pair, index) {
+        if (index) attribution.appendChild(element('span', '', ' · '));
+        var link = element(pair[1] ? 'a' : 'span', '', pair[0]);
+        if (pair[1]) {
+          link.setAttribute('href', pair[1]);
+          link.setAttribute('target', '_blank');
+          link.setAttribute('rel', 'noopener noreferrer');
+          link.setAttribute('data-nav', '');
+        }
+        attribution.appendChild(link);
+      });
       parent.appendChild(attribution);
     }
   }
@@ -2443,11 +2538,6 @@
     }
     return view.filtered.slice(view.guideStartIndex, view.guideStartIndex + guideWindowSize);
   }
-  function cachedGuideProgrammes(channels) {
-    var programmes = [];
-    channels.forEach(function (channel) { if (view.guideData[channel.id]) programmes = programmes.concat(view.guideData[channel.id]); });
-    return programmes;
-  }
   function rememberGuideProgrammes(channels, programmes) {
     var grouped = groupGuideProgrammes(programmes);
     channels.forEach(function (channel) {
@@ -2477,7 +2567,7 @@
         guidePaintScheduled = false;
         if (view.screen !== 'catalog' || !usesLiveGuide()) return;
         var previousStart = view.guideStartIndex, channels = guideWindowChannels();
-        if (previousStart !== view.guideStartIndex) renderGuide(channels, cachedGuideProgrammes(channels), view.guideFrom, view.guideFrom + 2 * 3600000);
+        if (previousStart !== view.guideStartIndex) renderGuide(channels, view.guideFrom, view.guideFrom + 2 * 3600000);
       };
       if (window.requestAnimationFrame) window.requestAnimationFrame(paint); else window.setTimeout(paint, 16);
     }
@@ -2489,7 +2579,7 @@
     var source = view.source, selected = guideWindowChannels(), from = view.guideFrom, to = from + 2 * 3600000;
     var range = JSON.stringify([view.request, source && source.id, from, to]);
     if (range !== view.guideDataRange) { view.guideDataRange = range; view.guideData = Object.create(null); view.guideDataOrder = []; }
-    renderGuide(selected, cachedGuideProgrammes(selected), from, to);
+    renderGuide(selected, from, to);
     // Fetch programmes for visible rows only; DOM overscan must not trigger
     // per-channel provider requests for forty off-screen guide rows.
     var firstVisible = Math.floor(byId('guide-grid').scrollTop / guideRowHeight);
@@ -2508,14 +2598,15 @@
       view.nowNext = Object.assign({}, view.nowNext);
       selected.forEach(function (channel) { delete view.nowNext[channel.id]; });
       Object.assign(view.nowNext, data.nowNext || {});
-      var current = guideWindowChannels(); renderGuide(current, cachedGuideProgrammes(current), from, to); renderNowNext(); status('');
+      renderGuide(guideWindowChannels(), from, to); renderNowNext(); status('');
     }).catch(function (error) { if (request === view.guideRequest && view.screen === 'catalog' && usesLiveGuide()) report(error, t('Could not load TV guide.')); }).then(function () { if (guideStart === start) guideStart = null; });
     return start.promise;
   }
-  function renderGuide(channels, programmes, from, to) {
+  function renderGuide(channels, from, to) {
     var grid = byId('guide-grid'), active = document.activeElement, retained = grid.contains(active) && active.getAttribute('data-channel-id'), retainedStart = retained && active.getAttribute('data-programme-start');
     var rows = byId('guide-rows'); if (!rows) { rows = element('div', 'guide-rows'); rows.id = 'guide-rows'; grid.appendChild(rows); }
-    rows.style.height = view.filtered.length * guideRowHeight + 'px';
+    var height = view.filtered.length * guideRowHeight + 'px';
+    if (rows.style.height !== height) rows.style.height = height;
     var owner = JSON.stringify([view.request, view.source && view.source.id, view.guideFilter, from, to, uiLanguage]);
     if (!guideRenderState || guideRenderState.rows !== rows || guideRenderState.owner !== owner) {
       clear(rows); clear(byId('guide-times'));
@@ -2525,7 +2616,16 @@
       for (var tickTime = from; tickTime < to; tickTime += 1800000) { var tick = element('span', 'guide-tick', clock(tickTime)); tick.style.left = (tickTime - from) / (to - from) * 100 + '%'; header.appendChild(tick); }
       ticks.appendChild(header); byId('guide-times').appendChild(ticks);
     }
-    var grouped = groupGuideProgrammes(programmes), records = Object.create(null), now = Date.now(), wanted = Object.create(null);
+    var records = Object.create(null), now = Date.now(), wanted = Object.create(null);
+    if (guideClockTimer === null) {
+      guideClockTimer = window.setTimeout(function () {
+        guideClockTimer = null;
+        if (view.screen !== 'catalog' || !usesLiveGuide() || !view.guideFrom) return;
+        renderGuide(guideWindowChannels(), view.guideFrom, view.guideFrom + 2 * 3600000);
+      }, 60000 - now % 60000);
+    }
+    var playingId = view.preview && view.channel ? String(view.channel.id) : null;
+    var nowLeft = now >= from && now < to ? Math.floor((now - from) / (to - from) * 10000) / 100 + '%' : null;
     channels.forEach(function (channel) { wanted[String(channel.id)] = true; });
     // Remove departing rows first. Moving a retained ancestor with insertBefore
     // blurs its focused button on Chromium, even though that node stays mounted.
@@ -2533,20 +2633,25 @@
       var old = guideRenderState.records[key]; if (!wanted[key] && old.row.parentNode === rows) rows.removeChild(old.row);
     });
     channels.forEach(function (channel, index) {
-      var key = String(channel.id), channelIndex = view.guideStartIndex + index, matches = grouped[key] || [];
+      var key = String(channel.id), channelIndex = view.guideStartIndex + index, matches = view.guideData[key] || [];
       var record = guideRenderState.records[key];
       if (!record || record.channel !== channel || record.index !== channelIndex || !sameGuideProgrammes(record.programmes, matches)) {
         if (record && record.row.parentNode === rows) rows.removeChild(record.row);
         record = createGuideRow(channel, channelIndex, matches, from, to);
       }
       records[key] = record;
-      record.programmeNodes.forEach(function (entry) { entry.node.classList.toggle('is-current', entry.start <= now && entry.end > now); });
-      if (now >= from && now < to) {
+      var label = record.row.firstChild, playing = key === playingId;
+      if (label.classList.contains('is-playing') !== playing) label.classList.toggle('is-playing', playing);
+      record.programmeNodes.forEach(function (entry) {
+        var current = entry.start <= now && entry.end > now;
+        if (entry.current !== current) entry.node.classList.toggle('is-current', entry.current = current);
+      });
+      if (nowLeft !== null) {
         if (!record.line) { record.line = element('span', 'guide-now-line'); record.timeline.appendChild(record.line); }
-        record.line.style.left = (now - from) / (to - from) * 100 + '%';
+        if (record.line.style.left !== nowLeft) record.line.style.left = nowLeft;
       } else if (record.line) { record.timeline.removeChild(record.line); record.line = null; }
       if (rows.children[index] !== record.row) rows.insertBefore(record.row, rows.children[index] || null);
-    }); byId('guide-empty').hidden = !!view.filtered.length; refreshChannelRows();
+    }); byId('guide-empty').hidden = !!view.filtered.length;
     guideRenderState.records = records;
     if (retained && (!grid.contains(active) || document.activeElement !== active)) {
       var candidates = grid.querySelectorAll('[data-channel-id]'), target = null;
@@ -2558,6 +2663,7 @@
     }
   }
   function sameGuideProgrammes(previous, current) {
+    if (previous === current) return true;
     if (previous.length !== current.length) return false;
     for (var i = 0; i < previous.length; i++) if (previous[i] !== current[i]) return false;
     return true;
@@ -2609,7 +2715,7 @@
       if (!current() || view.settingsRead !== read) return;
       var record = dialog(t("Parental controls")), lockSettings = !!data.lockSettings;
       record.body.appendChild(element('p', 'muted', data.enabled ? t("Protection is enabled. Enter the current PIN to make changes.") : t("Set a four-digit PIN to protect selected channels and categories.")));
-      var input = editableInput(record.body, t("New PIN"), 'password', '', 4); input.setAttribute('inputmode', 'numeric');
+      var input = pinInput(record.body, t("New PIN"));
       var protect = button('', 'setting-row', function () { lockSettings = !lockSettings; showProtectionChoice(); });
       function showProtectionChoice() {
         text(protect, t("Protect settings: {value}", { value: lockSettings ? t("Yes") : t("No") }));
@@ -2624,6 +2730,7 @@
     }).catch(report);
   }
   function openSettings() {
+    if (view.setupLoad && view.setupLoad.reloading) return;
     view.settingsOrigin = {screen:view.screen, trigger:byId('show-settings')};
     view.settingsAdvanced = false;
     view.settingsLastRow = null;
@@ -2638,6 +2745,7 @@
     if (origin) focus(origin.trigger);
   }
   function openProfiles(fromSettings) {
+    if (view.setupLoad && view.setupLoad.reloading) return;
     var screen = view.screen, request = view.request;
     query('profiles.list').then(function (data) {
       if (view.screen !== screen || view.request !== request) return;
@@ -2871,7 +2979,8 @@
       if (request !== view.pairingRequest || view.screen !== 'pairing') return;
       view.pairingBusy = false; view.pairingDownloading = false;
       view.pairingRetryAt = Number(error.retryAt) || Date.now() + 5000;
-      renderPairing(view.pairingState || {}); report(error);
+      renderPairing(view.pairingState || {});
+      if (error.code === 'ui_cancelled') status(''); else report(error);
     });
   }
   function renderPairing(data) {
@@ -2879,13 +2988,20 @@
     if (typeof data.paired === 'boolean') view.pairingPaired = data.paired;
     else if (data.code || data.state === 'waiting') view.pairingPaired = false;
     var linked = view.pairingPaired, onboarding = view.pairingOnboarding;
+    var selected = linked && onboarding && view.cloudProfile, protectedProfile = selected && selected.pinSet;
     if (data.code) view.pairingCode = data.code;
     if (data.expiresAt) { var expiry = Date.parse(data.expiresAt); view.pairingExpiresAt = isNaN(expiry) ? 0 : expiry; }
     if (data.panelLink || data.panelUrl || data.url) view.pairingUrl = data.panelLink || data.panelUrl || data.url;
     if (linked) { view.pairingCode = null; view.pairingExpiresAt = 0; view.pairingUrl = ''; }
     var pairingStatus = byId('pairing-status');
     pairingStatus.className = 'muted' + (view.pairingBusy ? ' pairing-loading' : ''); pairingStatus.setAttribute('aria-busy', view.pairingBusy ? 'true' : 'false');
-    text(pairingStatus, view.pairingBusy ? view.pairingStage : view.pairingReady ? t("Your profile, playlists and settings are downloaded. Continue to open your library.") : data.message ? uiLabel(data.message) : (linked ? onboarding ? t("Choose the profile you want to download.") : t("This device is paired") : view.pairingCode ? t("Enter this code in the TVBro panel, then check the connection.") : t("Pair this device")));
+    text(pairingStatus, view.pairingBusy ? view.pairingStage
+      : view.pairingReady ? t("Your profile, playlists and settings are downloaded. Continue to open your library.")
+      : selected ? t(protectedProfile ? "Enter the profile PIN to download playlists and settings." : "Download the selected profile to open its playlists.")
+      : data.message ? uiLabel(data.message)
+      : linked ? t(onboarding ? "Choose the profile you want to download." : "This device is paired")
+      : t(view.pairingCode ? "Enter this code in the TVBro panel, then check the connection." : "Pair this device"));
+    byId('pairing-intro').hidden = linked || !view.pairingCode;
     text(byId('pairing-code'), view.pairingCode || ''); text(byId('pairing-url'), view.pairingUrl || '');
     if (view.pairingCode && view.pairingUrl && view.pairingQrLink !== view.pairingUrl) {
       view.pairingQrLink = view.pairingUrl; view.pairingQrData = '';
@@ -2898,8 +3014,12 @@
     qr.hidden = !qrData;
     if (qrData) { if (qr.getAttribute('src') !== qrData) qr.src = qrData; } else qr.removeAttribute('src');
     byId('pairing-start').hidden = linked; text(byId('pairing-start'), view.pairingCode ? t("New pairing code") : t("Generate pairing code"));
-    byId('pairing-check').hidden = view.pairingReady; byId('pairing-choose-profile').hidden = !linked || view.pairingReady;
-    byId('pairing-pull').hidden = !linked || view.pairingReady || onboarding && !view.cloudProfile;
+    byId('pairing-check').hidden = view.pairingReady || onboarding && linked;
+    byId('pairing-choose-profile').hidden = !linked || view.pairingReady;
+    var pull = byId('pairing-pull');
+    pull.hidden = !linked || view.pairingReady || onboarding && !selected;
+    pull.className = 'button' + (selected ? ' button-primary' : '');
+    text(pull, t(onboarding ? protectedProfile ? "Enter PIN and download" : "Download profile" : "Download from panel"));
     byId('pairing-continue').hidden = !onboarding || !view.pairingReady;
     byId('pairing-push').hidden = !linked || onboarding; byId('pairing-unpair').hidden = !linked || onboarding;
     var controls = byId('pairing-view').querySelectorAll('button');
@@ -2927,6 +3047,7 @@
       view.pairingBusy = false;
       var config = view.sources.filter(function (row) { return row.id === view.activeSourceId; })[0] || view.sources[0];
       if (!config) throw new Error(t("This profile has no usable playlists."));
+      view.source = null;
       view.pairingOnboarding = false; view.pairingReady = false; showSources(); return loadSource(config);
     }).catch(function (error) {
       if (request !== view.pairingRequest || view.screen !== 'pairing') return;
@@ -2938,7 +3059,7 @@
     if (moveSeries(key, active)) return;
     if (moveDetails(key, active)) return;
     if (moveGuideRow(key, active)) return;
-    var root = dialogs.length ? dialogs[dialogs.length - 1].node : view.player ? byId('player-chrome') : view.screen === 'settings' ? byId('settings-view') : byId('app-shell');
+    var root = dialogs.length ? dialogs[dialogs.length - 1].node : view.player ? byId('player-chrome') : view.setupLoad ? byId('setup-progress') : view.screen === 'settings' ? byId('settings-view') : byId('app-shell');
     var nodes = root.querySelectorAll('[data-nav]');
     if (!dialogs.length && view.screen === 'settings') {
       var rows = Array.prototype.filter.call(nodes, visible), index = rows.indexOf(active);
@@ -2983,7 +3104,7 @@
     if (!record || record.index !== index) {
       view.guideStartIndex = Math.max(0, Math.min(Math.max(0, view.filtered.length - guideWindowSize), index - 6));
       var channels = view.filtered.slice(view.guideStartIndex, view.guideStartIndex + guideWindowSize);
-      renderGuide(channels, cachedGuideProgrammes(channels), view.guideFrom, view.guideFrom + 2 * 3600000);
+      renderGuide(channels, view.guideFrom, view.guideFrom + 2 * 3600000);
       record = guideRenderState.records[String(channel.id)];
     }
     var target = record.row.firstChild;
@@ -2997,6 +3118,10 @@
     }
     focus(target); return true;
   }
+  function beginEditing(input) {
+    if (input.readOnly) { input.blur(); input.readOnly = false; input.classList.add('is-editing'); }
+    focus(input);
+  }
   function endEditing(input) { input.readOnly = true; input.classList.remove('is-editing'); input.blur(); focus(input); }
   function clearMediaSearch() { window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null; byId('media-search').value = ''; view.mediaPage = 1; view.mediaSlice = 0; if (view.mediaKind === 'favorites') renderFavoriteItems(); else fetchMedia(); focus(byId('media-search')); }
   function back() {
@@ -3004,6 +3129,7 @@
     if (dialogs.length) { closeDialog(true); return; }
     if (view.screen === 'language') { leaveLanguage(); return; }
     if (view.screen === 'pairing') { leavePairing(); return; }
+    if (view.setupLoad && view.setupLoad.reloading) return;
     if (view.profileSelecting) {
       ++view.request; profileSelectionBusy(false); status('');
       var cancelledRequest = view.request;
@@ -3022,7 +3148,7 @@
     if (view.player) { if (playerZapPending || playerZapDigits) cancelPlayerZap(); else if (!view.playerReady) returnFromPlayer(); else if (view.chrome) showChrome(false); else returnFromPlayer(); return; }
     if (view.screen === 'catalog' && byId('channel-search').value) { window.clearTimeout(searchTimer); searchTimer = null; byId('channel-search').value = ''; view.page = 0; renderChannels(); focus(byId('channel-search')); return; }
     if (view.screen === 'media' && byId('media-search').value) { clearMediaSearch(); return; }
-    if (view.screen === 'catalog' || view.screen === 'media') { showHome(); return; }
+    if (view.screen === 'catalog' || view.screen === 'media') { showHome(view.screen === 'media' ? 'home-' + view.mediaKind : 'home-live'); return; }
     if (view.screen === 'settings') { leaveSettings(); return; }
     if (view.screen === 'sources' && view.editSource) { cancelSourceEdit(); focus(byId('kind-' + view.kind)); return; }
     if (view.screen === 'sources' && view.sourceSetup) { showSetup(); return; }
@@ -3032,14 +3158,28 @@
     requestExit();
   }
   function onKey(event) {
-    var key = event.keyCode || event.which, active = document.activeElement;
+    var rawKey = event.keyCode || event.which, key = rawKey, active = document.activeElement;
+    var editable = active && active.hasAttribute && active.hasAttribute('data-editable');
     if (typeof window !== 'undefined' && window.TVBroPlatformAdapters && typeof window.TVBroPlatformAdapters.normalizeKey === 'function') key = window.TVBroPlatformAdapters.normalizeKey(key);
+    // Philips shares code 8 with Backspace. An empty field can leave edit mode.
+    if (rawKey === 8 && editable && !active.readOnly && (key === 8 || active.value)) return;
     if (seekHold && seekHold.key !== key) stopSeekHold();
-    var editable = active && active.hasAttribute && active.hasAttribute('data-editable'), isBack = key === 10009 || key === 27 || key === 8;
-    if (view.screen === 'settings' && event.repeat && (key === 13 || key === 65376 || isBack && !(key === 8 && editable && !active.readOnly))) {
+    var isBack = key === 10009 || key === 27 || key === 8 || key === 65385 && editable && !active.readOnly;
+    if (event.repeat && (isBack || view.screen === 'settings' && (key === 13 || key === 65376))) {
       event.preventDefault(); return;
     }
-    if (editable && !active.readOnly && !(view.screen === 'settings' && key === 9)) { if (key === 13 || key === 65376 || isBack && key !== 8) { event.preventDefault(); endEditing(active); } return; }
+    if (editable && !active.readOnly && !(view.screen === 'settings' && key === 9)) {
+      if (key === 13 || key === 65376 || isBack && key !== 8) { event.preventDefault(); endEditing(active); }
+      // A TV browser can apply spatial navigation even inside an editable URL.
+      if ((key === 37 || key === 39) && active.hasAttribute('data-provider-url') &&
+          !event.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        var start = active.selectionStart, end = active.selectionEnd;
+        var offset = start === end ? 1 : 0;
+        var caret = Math.max(0, Math.min(active.value.length, key === 37 ? start - offset : end + offset));
+        event.preventDefault(); active.setSelectionRange(caret, caret);
+      }
+      return;
+    }
     if (isBack) {
       event.preventDefault();
       if (!dialogs.length && view.player && scrub) { cancelScrub(); return; }
@@ -3080,7 +3220,7 @@
       if (!dialogs.length && view.player && view.chrome && visible(active) && (active === byId('seek-back') || active === byId('seek-forward'))) {
         if (!event.repeat) startSeekHold(key, active === byId('seek-back') ? -10 : 10); return;
       }
-      if (editable) { active.blur(); active.readOnly = false; active.classList.add('is-editing'); active.focus(); return; }
+      if (editable) { beginEditing(active); return; }
       if (visible(active) && active.click) active.click(); return;
     }
     if (key >= 37 && key <= 40) {
@@ -3125,7 +3265,7 @@
   window.addEventListener('online', refreshProfileListing);
   window.addEventListener('pagehide', function () { stopPairingWatch(); cancelPreviewIdleTimer(); cancelPlayerZap(); window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null; });
   document.addEventListener('blur', function (event) { if (event.target.hasAttribute && event.target.hasAttribute('data-editable')) { event.target.readOnly = true; event.target.classList.remove('is-editing'); } }, true);
-  bind('show-home', showHome); bind('show-sources', showSources); bind('show-settings', openSettings); bind('settings-back', leaveSettings);
+  bind('show-home', function () { showHome(); }); bind('show-sources', showSources); bind('show-settings', openSettings); bind('settings-back', leaveSettings);
   bind('language-continue', function () { saveLanguage(uiLanguage); }); bind('language-back', leaveLanguage);
   bind('show-profiles', openProfiles);
   bind('add-profile', function () { profileForm(null); }); bind('manage-profiles', function () { view.manageProfiles = !view.manageProfiles; renderProfiles(); focus(byId('profile-list').querySelector('button')); });
@@ -3134,8 +3274,9 @@
   bind('setup-load-edit', function () {
     if (!view.setupLoad || view.busy) return;
     var config = view.setupLoad.config;
-    showSources(true); editSource(config);
+    showSources(true); editSource(config, true);
   });
+  bind('setup-load-refresh', reloadSetupProfile);
   bind('setup-load-retry', function () { if (view.setupLoad && !view.busy) loadSource(view.setupLoad.config); });
   bind('setup-demo', useDemo); bind('setup-back', showProfiles);
   bind('skip-profile', function () { if (view.profile) selectExistingProfile(view.profile); });

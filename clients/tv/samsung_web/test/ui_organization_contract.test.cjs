@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const names = ['pagedEditor','organizationCopy','editOrganizedChannel','saveOrganization','sourceSettings',
   'epgMapping','searchProgrammes','playerSettings','editorContext','openCategoryVisibility',
   'chooseBackupPath','backupFlow','confirmBackupImport','renderSettings','settingRow','settingsGroup',
-  'focusSetting','move','connectionHelp','loadSource','hostedHttpSource'];
+  'focusSetting','move','connectionHelp','loadSource','hostedHttpSource','focusSetupRecovery'];
 const handlers = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body
   .filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
@@ -144,10 +144,12 @@ test('Settings returns from the Back button to the same row on LTR and RTL remot
 
 test('Titan source form gives a local HTTP warning before sending the source-load query',async()=>{
   const kit=harness();kit.view.caps.requiresHttpsProvider=true;
+  kit.view.screen='sources';kit.view.source=null;
   const config={id:'http-source',kind:'m3u',label:'HTTP',fields:{playlistUrl:'http://provider.fixture/list.m3u'}};
   await kit.env.loadSource(config);
   assert.equal(kit.calls.some(call=>call[0]==='sources.load'),false);
   assert.ok(kit.calls.some(call=>call[0]==='status'&&/needs HTTPS/i.test(call[1])));
+  assert.equal(kit.view.setupLoad.config, config);
   assert.equal(kit.env.hostedHttpSource({kind:'xtream',fields:{host:'provider.fixture'}}),true);
   assert.equal(kit.env.hostedHttpSource({kind:'xtream',fields:{host:'https://provider.fixture'}}),false);
 });

@@ -29,6 +29,7 @@ function build() {
     output: path.join(tvRoot, 'output/titan-os'),
     core: path.join(tvRoot, 'output/samsung-web/core'),
     chrome: '47',
+    providerRelay: true,
     status: 'titan_os_payload_staged',
     target: 'Titan OS hosted HTML5; physical TV qualification pending',
     inputFiles: [__filename],

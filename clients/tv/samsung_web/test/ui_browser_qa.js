@@ -79,6 +79,10 @@ async (page) => {
     phases.push('Android TV Home/Live geometry and directional remote navigation at 1280×720 and 1920×1080');
   }
   function modal() { return page.locator('.dialog:not([hidden])'); }
+  async function submitPin(value) {
+    const pin = modal().getByLabel('PIN', {exact:true});
+    await pin.fill(value); await pin.press('Enter');
+  }
   async function action(name) { await activate(modal().getByRole('button',{name,exact:true})); }
   async function calls(name) { return page.evaluate(name => window.__samsungFixture.calls.filter(row => row[0] === name).length,name); }
   async function playing() { await page.waitForFunction(() => window.TVBroSamsungPlatform.getState().playing && (document.querySelector('#player-view').hidden || document.querySelector('#player-view').getAttribute('aria-busy') === 'false')); }
@@ -395,7 +399,7 @@ async (page) => {
   await page.evaluate(() => { window.__uiQaPhase = 'parental.disable'; });
   await activate(page.getByRole('button',{name:/Kontrola rodzicielska/})); await action('Wyłącz ochronę');
   await modal().getByRole('heading',{name:'PIN profilu',exact:true}).waitFor();
-  await edit(modal().locator('input').first(),'4321'); await action('Dalej');
+  await submitPin('4321');
   await page.locator('#modal-layer').waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Kontrola rodzicielska Wyłączone',exact:true}).waitFor();
   await page.waitForFunction(async () => !(await window.TVBroSamsungPlatform.query('parental.get')).enabled);
@@ -413,9 +417,9 @@ async (page) => {
   await check(await page.locator('#saved-sources .source-row').count() === 2,'Original profile sources were not restored');
   await activate('#show-profiles'); await activate(page.getByRole('button',{name:/Drugi QA/}));
   await page.evaluate(() => { window.__uiQaPhase = 'profiles.badPin'; });
-  await edit(modal().locator('input').first(),'0000'); await action('Dalej');
+  await submitPin('0000');
   await page.waitForFunction(() => document.querySelector('#app-status').textContent.indexOf('PIN') >= 0);
-  await activate(page.getByRole('button',{name:/Drugi QA/})); await edit(modal().locator('input').first(),'1234'); await action('Dalej'); await shown('#setup-view'); await activate('#setup-source'); await shown('#sources-view');
+  await activate(page.getByRole('button',{name:/Drugi QA/})); await submitPin('1234'); await shown('#setup-view'); await activate('#setup-source'); await shown('#sources-view');
   await check(await page.locator('#saved-sources .source-row').count() === 0,'PIN selection leaked another profile source state');
   await activate('#kind-m3u'); await edit('#source-label','Slow source QA'); await edit('#source-field-playlistUrl',origin+'/fixture/slow.m3u');
   const slowRequest = page.waitForRequest(request => request.url() === origin+'/fixture/slow.m3u');

@@ -138,6 +138,7 @@ const defaults = originalConfiguration.enabled && originalConfiguration.configur
   ? { apiUrl: originalConfiguration.apiUrl, panelUrl: originalConfiguration.panelUrl, anonKey: originalConfiguration.anonKey }
   : { enabled: false };
 const configuration = fs.existsSync(configurationFile) ? JSON.parse(fs.readFileSync(configurationFile, 'utf8')) : defaults;
+if (options.providerRelay === true && configuration.apiUrl && configuration.providerRelay === undefined) configuration.providerRelay = true;
 if (Object.keys(configuration).some((key) => !['enabled', 'apiUrl', 'panelUrl', 'anonKey', 'providerRelay'].includes(key))) throw new Error('Unknown publisher configuration field.');
 for (const key of ['apiUrl', 'panelUrl']) {
   if (!configuration[key]) continue;

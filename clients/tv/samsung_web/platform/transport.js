@@ -335,7 +335,12 @@
     } else if (!streamPlaylist && privileged && typeof privileged.request === 'function') {
       operation = delegated(function (descriptor) { return privileged.request(JSON.stringify(descriptor)); });
     } else if ((forbidden || (agent && !(setting && typeof setting.setUserAgentString === 'function'))) && relay && relay.relayConfigured && input.workload === 'stalker-json') {
-      operation = delegated(function (descriptor) { return relay.relayProvider(descriptor); });
+      operation = delegated(function (descriptor) {
+        var maximumBytes = descriptor.maximumDecodedBytes;
+        if (descriptor.maximumBodyBytes) maximumBytes = Math.min(maximumBytes || descriptor.maximumBodyBytes, descriptor.maximumBodyBytes);
+        return relay.relayProvider({workload:descriptor.workload, url:descriptor.url, headers:descriptor.headers,
+          maximumDecodedBytes:maximumBytes, totalTimeoutMs:descriptor.totalTimeoutMs, idleTimeoutMs:descriptor.idleTimeoutMs});
+      });
     } else if (forbidden) {
       operation = Promise.resolve(result('capability', 'Portal wymaga transportu nagłówków niedostępnego w przeglądarce TV.'));
     } else {

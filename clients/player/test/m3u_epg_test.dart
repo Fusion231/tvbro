@@ -53,6 +53,30 @@ void main() {
     expect(server.guideRequests, 1);
   });
 
+  test(
+    'a provider guide serves HD and Full HD variants from one tvg-id',
+    () async {
+      server.playlistVariants =
+          '#EXTINF:-1 catchup-days="3" '
+          'catchup-source="https://archive.example.invalid/{start}",Guide One Full HD\n'
+          'http://stream.example.invalid/two.ts\n';
+      final source = M3uSource(
+        sourceId: 'variants',
+        playlistUrl: server.playlistUrl,
+      );
+      addTearDown(source.dispose);
+      final channels = await source.channels();
+
+      final programmes = await source.epg(channels);
+
+      expect(programmes.map((p) => p.channelId), channels.map((c) => c.id));
+      expect(programmes.map((p) => p.title), ['First guide', 'First guide']);
+      expect(channels.map((c) => c.archiveDays), [0, 3]);
+      expect(server.playlistRequests, 1);
+      expect(server.guideRequests, 1);
+    },
+  );
+
   for (final exactId in [true, false]) {
     test('header guide lists fetch separate deduplicated bounded URLs '
         'with ${exactId ? 'matching' : 'unmatched'} tvg-ids', () async {
@@ -376,6 +400,7 @@ class _GuideServer {
   Uri? playlistRedirect;
   bool failPlaylist = false;
   String playlistTvgId = 'guide-one';
+  String playlistVariants = '';
   String programmeTitle = 'First guide';
   int playlistRequests = 0;
   int guideRequests = 0;
@@ -421,7 +446,8 @@ class _GuideServer {
           request.response.write(
             '#EXTM3U ${playlistHeader ?? (headerGuide ? 'url-tvg="$guideUrl"' : '')}\n'
             '#EXTINF:-1 tvg-id="$playlistTvgId",Guide One HD\n'
-            'http://stream.example.invalid/one.ts\n',
+            'http://stream.example.invalid/one.ts\n'
+            '$playlistVariants',
           );
         case '/guide.xml':
         case '/xmltv.php':

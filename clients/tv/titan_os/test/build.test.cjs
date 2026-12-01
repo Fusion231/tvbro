@@ -50,6 +50,12 @@ test('Titan stages current Samsung UI/core with portable HTML5 bindings and no v
   const hosting = JSON.parse(fs.readFileSync(path.join(result.payload, 'hosting.json'), 'utf8'));
   assert.equal(hosting.delivery, 'hosted-html5');
   assert.equal(hosting.entryPoint, 'index.html');
+  const publisher = {window:{}};
+  vm.runInNewContext(fs.readFileSync(path.join(result.payload, 'publisher-config.js'), 'utf8'), publisher);
+  const config = publisher.window.TVBroSamsungConfig;
+  const configPath = path.join(tvRoot, 'samsung_web/publisher.config.local.json');
+  const localConfig = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+  assert.equal(config.providerRelay === true, Boolean(config.apiUrl) && localConfig.providerRelay !== false);
 });
 
 test('hosted canonical core and source worker use the same original parsers without a TV SDK', async (t) => {

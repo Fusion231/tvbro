@@ -472,7 +472,8 @@ body.dialog-open .app-shell { visibility: hidden; pointer-events: none; }
 .setup-progress dd { margin: 0; color: #a9b0bd; }
 .setup-progress dd[data-state="ready"] { color: #8ae3a9; }
 .setup-progress dd[data-state="failed"] { color: #ff8790; }
-.setup-progress .dialog-actions { margin-top: 8px; }
+.setup-progress .dialog-actions { display: block; margin-top: 8px; }
+.setup-progress .dialog-actions .button { width: 100%; margin: 0 0 8px; }
 .setup-progress .button:focus { outline-color: #fff; background-color: #392333; }
 .app-shell[data-setup-progress="true"] > .app-status { display: none; }
 .source-card { background-image: linear-gradient(145deg, #212e43, #151e2e 65%); }

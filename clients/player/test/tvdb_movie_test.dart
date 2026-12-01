@@ -45,6 +45,16 @@ const details = {
 };
 
 void main() {
+  test('TVDB search uses the year from an IPTV release date', () async {
+    final http = MetadataHttp((_) => const MetadataReply({'data': []}));
+    final client = TvdbClient(apiKey: 'key', http: http);
+    addTearDown(client.close);
+
+    await client.search(movie.copyWith(year: '2024-01-02'));
+
+    expect(http.urls.single.queryParameters['year'], '2024');
+  });
+
   test(
     'movies use the full endpoint and Polish translations after matching',
     () async {

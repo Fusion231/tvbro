@@ -109,7 +109,7 @@ async function main() {
   assert.equal((await restored.invoke('playbackEpisodes', {item:episode})).parent.id, season.id);
   assert.equal((await restored.invoke('capabilities')).epg, 'supported');
   assert.equal(requests.length, 1);
-  activeBody = Buffer.from('invalid, truncated input');
+  activeBody = Buffer.from('#EXTM3U\n#EXTINF:-1,Dangling entry\n');
   await assert.rejects(restored.invoke('prepareCatalog', { kind: 'movie', refreshKey: 'bad', forceRefresh: true }));
   assert.equal((await restored.invoke('mediaItemsPage', {kind:'movie', page:1})).items[0].title, 'Żuraw');
   await restored.source.dispose();

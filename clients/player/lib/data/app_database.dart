@@ -2532,10 +2532,12 @@ class AppDatabase {
           previousDetails[row['id'] as String] = row;
         }
       }
-      if (completeCatalog && kind == ContentKind.series && refreshSeriesChildren) {
-        // Replace the subtree when this download includes it. API sources can
-        // append episodes without changing the root row, so refresh their
-        // children on the next open. Progress and favorites are separate.
+      final retainSeriesChildren =
+          completeCatalog &&
+          kind == ContentKind.series &&
+          refreshSeriesChildren &&
+          seriesChildren == null;
+      if (seriesChildren != null) {
         previousDetails.clear();
         for (final childKind in [ContentKind.season, ContentKind.episode]) {
           for (final table in ['media_items', 'media_page_state', 'media_sync']) {
@@ -2622,8 +2624,10 @@ class AppDatabase {
             protectedExtra: protectedExtras[i],
           ),
           previousDetails[item.id],
+          staleSeriesDetails: retainSeriesChildren,
         );
         if (kind == ContentKind.series &&
+            !retainSeriesChildren &&
             previousDetails.containsKey(item.id) &&
             _decodeExtra(row['extra'])['details'] is! Map) {
           // A changed series revision can contain new episodes. Its old child
@@ -2653,6 +2657,36 @@ class AppDatabase {
         'total_pages': totalPages < loadedPages ? loadedPages : totalPages,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await batch.commit(noResult: true);
+      if (retainSeriesChildren) {
+        // Keep the last good pages for all titles still in the new catalog.
+        const remainingSeries =
+            "SELECT id FROM media_items WHERE source_id = ? AND kind = 'series'";
+        const removedSeasons =
+            "SELECT id FROM media_items WHERE source_id = ? "
+            "AND kind = 'season' AND parent_id NOT IN ($remainingSeries)";
+        for (final table in ['media_page_state', 'media_items']) {
+          await txn.delete(
+            table,
+            where:
+                "source_id = ? AND kind = 'episode' AND parent_id IN ($removedSeasons)",
+            whereArgs: [sourceId, sourceId, sourceId],
+          );
+        }
+        for (final table in ['media_page_state', 'media_items']) {
+          await txn.delete(
+            table,
+            where:
+                "source_id = ? AND kind = 'season' AND parent_id NOT IN ($remainingSeries)",
+            whereArgs: [sourceId, sourceId],
+          );
+        }
+        await txn.update(
+          'media_page_state',
+          {'synced_at': 0},
+          where: "source_id = ? AND kind IN ('season', 'episode')",
+          whereArgs: [sourceId],
+        );
+      }
       if (seriesChildren != null) {
         var childBatch = txn.batch();
         final episodeIds = <String>{};
@@ -2896,8 +2930,9 @@ class AppDatabase {
 
   Map<String, Object?> _retainMediaDetails(
     Map<String, Object?> current,
-    Map<String, Object?>? previous,
-  ) {
+    Map<String, Object?>? previous, {
+    bool staleSeriesDetails = false,
+  }) {
     if (previous == null) return current;
     final oldExtra = _decodeExtra(previous['extra']);
     final newExtra = _decodeExtra(current['extra']);
@@ -2922,6 +2957,7 @@ class AppDatabase {
       for (final entry in extra.entries)
         if (!const {
           'details',
+          'seriesDetailsStale',
           'metadata',
           'providerTitle',
           'num', // List position changes do not change a title's details.
@@ -2945,7 +2981,11 @@ class AppDatabase {
         field: current[field] ?? previous[field],
       // Never copy the old sealed playback locator or external metadata over
       // the freshly imported provider data.
-      'extra': jsonEncode({...newExtra, 'details': oldExtra['details']}),
+      'extra': jsonEncode({
+        ...newExtra,
+        'details': oldExtra['details'],
+        if (staleSeriesDetails) 'seriesDetailsStale': true,
+      }),
     };
   }
 
@@ -4064,6 +4104,19 @@ class AppDatabase {
       'SELECT channel_id, title, MIN(start) AS start, stop, description '
       'FROM programmes INDEXED BY idx_prog_lookup '
       'WHERE source_id = ? AND start > ? GROUP BY channel_id';
+
+  Future<bool> hasCurrentOrUpcomingEpg(String sourceId, DateTime at) async {
+    final t = at.millisecondsSinceEpoch;
+    final result = await _db.rawQuery(
+      'SELECT CASE WHEN EXISTS('
+      'SELECT 1 FROM programmes WHERE source_id = ? AND start > ?'
+      ') THEN 1 ELSE EXISTS('
+      'SELECT 1 FROM programmes WHERE source_id = ? AND start <= ? AND stop > ?'
+      ') END AS available',
+      [sourceId, t, sourceId, t, t],
+    );
+    return result.single['available'] == 1;
+  }
 
   /// Current and next programme per channel at time [at].
   Future<({Map<String, Programme> now, Map<String, Programme> next})> nowNext(

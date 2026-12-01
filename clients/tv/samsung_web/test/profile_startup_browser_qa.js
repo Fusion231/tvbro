@@ -46,8 +46,7 @@ async (page) => {
   }
   async function enterPin(value) {
     const input = modal().locator('input').first();
-    await activate(input); await input.fill(value); await input.press('Escape');
-    await activate(modal().getByRole('button',{name:'Continue',exact:true}));
+    await input.fill(value); await input.press('Enter');
   }
   async function profileCard(name) {
     await activate('#show-profiles'); await shown('#profiles-view');

@@ -215,7 +215,7 @@ class _GuideExtractor {
         final stop = start == null
             ? null
             : parseXmltvTime(_attribute(event, 'stop'));
-        if (stop == null) {
+        if (start == null || stop == null || !stop.isAfter(start)) {
           // Not one of ours, or unusable: skip the subtree unread.
           if (!event.isSelfClosing) {
             _skipping = true;

@@ -13,10 +13,8 @@ import 'package:iptvs/widgets/supporter_gate.dart';
 
 void main() {
   final consumptionOnly = DistributionConfig.channel.isConsumptionOnly;
-  final googlePlay = DistributionConfig.channel == DistributionChannel.googlePlay && CloudConfig.isConfigured;
-  final storePrompt = googlePlay
-      ? 'Buy Supporter with Google Play or use an existing Supporter place.'
-      : 'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.';
+  const storePrompt =
+      'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.';
 
   setUpAll(() async {
     final loader = FontLoader('Inter');
@@ -88,7 +86,7 @@ void main() {
           find.text(storePrompt),
           findsOneWidget,
         );
-        expect(find.text('Buy with Google Play'), googlePlay ? findsOneWidget : findsNothing);
+        expect(find.text('Buy with Google Play'), findsNothing);
         expect(find.text('Refresh access'), findsOneWidget);
         expect(find.text('Manage existing access'), findsOneWidget);
         await tester.tap(find.text('Watch from beginning'));

@@ -176,6 +176,18 @@ void main() {
     });
   }
 
+  test('a refused optional detail request retains the host cooldown', () async {
+    statuses = [HttpStatus.tooManyRequests];
+    const movie = MediaItem(id: '12', title: 'Movie', kind: ContentKind.movie);
+
+    expect(await source.mediaDetails(movie), same(movie));
+    await expectLater(
+      source.mediaCategories(ContentKind.movie),
+      throwsA(isA<ProviderRequestBlocked>()),
+    );
+    expect(requests, hasLength(1));
+  });
+
   test('retries a response interrupted while reading its body', () async {
     interruptedResponses = 1;
 

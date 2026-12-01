@@ -348,6 +348,7 @@ class _WebMetadata {
   String _configuration = '';
   int _generation = 0;
   bool _closed = false;
+  DateTime _now() => DateTime.now();
 
   _WebMetadata(this.source, this.transport);
 
@@ -382,6 +383,7 @@ class _WebMetadata {
     final signature = jsonEncode([next.toJson(), code]);
     if (_configuration != signature) {
       _generation++;
+      _childMetadataMisses.clear();
       for (final provider in metadataProviders) {
         try { provider.close(); } catch (_) {}
       }
@@ -409,7 +411,9 @@ class _WebMetadata {
       await source.connect();
       value = await source.mediaDetails(value);
     }
-    return _applyExternalMetadata(value, action: 'details', includeDetails: true);
+    return _fillMovieDetailsFromWikimedia(
+      await _applyExternalMetadata(value, action: 'details', includeDetails: true),
+    );
   }
 
   Future<MediaItem> refresh(MediaItem item, {bool sourceDetailsLoaded = false}) async {
@@ -419,7 +423,7 @@ class _WebMetadata {
       value = await source.mediaDetails(value);
     }
     await refreshExternalMetadata(value);
-    return (await _mergeCachedMetadata([value])).first;
+    return _fillMovieDetailsFromWikimedia((await _mergeCachedMetadata([value])).first);
   }
 
   Future<List<MediaItem>> children(MediaItem parent, List<MediaItem> items, {int limit = 40}) async {

@@ -37,7 +37,12 @@ async function transport(raw) {
     return response(request, { results: [{ id: 101, title: 'Cache Film', release_date: '2020-01-02', poster_path: '/poster.jpg' }] });
   }
   if (url.hostname === 'api.themoviedb.org' && url.pathname === '/3/movie/101') {
-    return response(request, { id: 101, title: 'Cache Film', release_date: '2020-01-02', overview: 'Fixture overview', poster_path: '/poster.jpg', credits: { cast: [] } });
+    return response(request, { id: 101, title: 'Cache Film', release_date: '2020-01-02', overview: 'Fixture overview', poster_path: '/poster.jpg', runtime: 98, genres: [{name:'Drama'}], credits: {
+      cast: [{name:'Actor',profile_path:'/actor.jpg'}], crew: [{name:'Director',job:'Director'}],
+    } });
+  }
+  if (url.hostname === 'api.themoviedb.org' && url.pathname.startsWith('/3/tv/101/season/1/episode/')) {
+    return response(request, {}, url.pathname.endsWith('/1') ? 404 : 503);
   }
   throw new Error('Unexpected local fixture request: ' + request.url);
 }
@@ -75,6 +80,16 @@ async function main() {
   const refreshed = await invoke(source, 'metadata.refresh', { item: base, sourceDetailsLoaded: true });
   assert.equal(refreshed.poster, first.poster);
   assert.equal(calls.length, 3, 'explicit metadata refresh re-queries providers');
+
+  const season = { id:'s', kind:'season', title:'Season', seasonNumber:1, extra:{tmdb_id:'101'} };
+  const episodes = [1,2].map(n => ({id:'ep'+n, kind:'episode', title:'Episode '+n, episodeNumber:n, extra:{}}));
+  for (let attempt=0;attempt<2;attempt++) {
+    const result = await invoke(source, 'metadata.children', {parent:season,items:episodes});
+    assert.deepEqual(result.map(item=>item.id),episodes.map(item=>item.id));
+  }
+  const childCalls = calls.splice(3).map(request=>new URL(request.url).pathname);
+  assert.equal(childCalls.filter(path=>path.endsWith('/episode/1')).length,1,'404 is a cacheable miss');
+  assert.equal(childCalls.filter(path=>path.endsWith('/episode/2')).length,2,'503 remains immediately retryable');
 
   const key = await invoke(source, 'metadata.cacheKey', { scope: 'profile-source-scope' });
   assert.match(key, /^[a-f0-9]{64}$/);
@@ -126,6 +141,10 @@ async function main() {
     _embedded:{cast:[{person:{name:'Actor',image:{medium:'https://images.test/actor.jpg'}},character:{name:'Lead'}}]}};
   const publicSource = core.createSource(sourceConfig, async raw => {
     const request=JSON.parse(raw), url=new URL(request.url);publicCalls.push(request);
+    if (url.hostname === 'api.themoviedb.org') {
+      assert.equal(url.pathname, '/3/tv/950');
+      return response(request, {id:950,name:'VisionQuest',poster_path:'/configured.jpg',credits:{cast:[]}});
+    }
     assert.equal(url.hostname,'api.tvmaze.com');
     return response(request,url.pathname==='/search/shows'?[{show:publicShow}]:publicShow);
   });
@@ -140,7 +159,47 @@ async function main() {
   assert.equal(publicDetails.info.durationSeconds,2700);
   assert.equal(publicCalls.length,2,'details reuse the automatically enriched public metadata');
   assert.ok(publicCalls.every(request=>!Object.keys(request.headers || {}).some(name=>name.toLowerCase()==='authorization')));
+  await invoke(publicSource,'metadata.configure',{config:settings,language:'eng'});
+  const seriesWithArtwork = await invoke(publicSource,'metadata.details',{
+    item:{...publicItem,id:'series-with-artwork',providerId:'950'},
+  });
+  assert.equal(seriesWithArtwork.description, 'Series synopsis');
+  assert.equal(seriesWithArtwork.poster, 'https://image.tmdb.org/t/p/w500/configured.jpg');
+  assert.equal(seriesWithArtwork.providerId, '950');
+  assert.equal(seriesWithArtwork.extra.metadata.tvmaze.id, 64950);
   await publicSource.dispose();
+
+  const wikiCalls = [];
+  const claim = value => ({mainsnak:{datavalue:{value}}});
+  const wikiSource = core.createSource(sourceConfig, async raw => {
+    const request = JSON.parse(raw), url = new URL(request.url);
+    wikiCalls.push(url);
+    if (url.searchParams.get('action') === 'wbsearchentities') {
+      return response(request, {search:[{id:'Q42'}]});
+    }
+    if (url.searchParams.get('action') === 'wbgetentities') {
+      return response(request, {entities:{Q42:{labels:{en:{value:'Fixture Film'}}, claims:{
+        P31:[claim({id:'Q11424'})], P577:[claim({time:'+2020-01-03T00:00:00Z',precision:11})],
+        P2047:[claim({amount:'+96',unit:'http://www.wikidata.org/entity/Q7727'})],
+      },sitelinks:{enwiki:{title:'Fixture Film'}}}}});
+    }
+    return response(request, {query:{pages:[{title:'Fixture Film',extract:'Public film synopsis'}]}});
+  });
+  await invoke(wikiSource, 'metadata.configure', {config:{},language:'en'});
+  const wikiItem = {id:'public-movie',kind:'movie',title:'Fixture Film (2020)',poster:'https://images.test/provider.jpg',extra:{}};
+  const wikiDetails = await invoke(wikiSource, 'metadata.details', {item:wikiItem});
+  assert.equal(wikiDetails.description, 'Public film synopsis');
+  assert.equal(wikiDetails.poster, wikiItem.poster);
+  assert.equal(wikiDetails.info.durationSeconds, 5760);
+  assert.equal(wikiDetails.extra.metadata.wikimedia.wikipedia_url, 'https://en.wikipedia.org/wiki/Fixture_Film');
+  assert.deepEqual(wikiCalls.map(url => [url.hostname, url.searchParams.get('origin')]),
+    [['www.wikidata.org','*'],['www.wikidata.org','*'],['en.wikipedia.org','*']]);
+  const repeatedWikiDetails = await invoke(wikiSource, 'metadata.details', {item:wikiItem});
+  assert.equal(repeatedWikiDetails.description, wikiDetails.description);
+  const refreshedWikiDetails = await invoke(wikiSource, 'metadata.refresh', {item:wikiItem});
+  assert.equal(refreshedWikiDetails.description, wikiDetails.description);
+  assert.equal(wikiCalls.length, 3, 'reopening and refreshing details reuse the Wikimedia match');
+  await wikiSource.dispose();
 
   const redirects = [];
   const redirectSource = core.createSource(sourceConfig, async raw => {
@@ -162,6 +221,46 @@ async function main() {
   assert.equal(Object.keys(redirects[1].headers || {}).some(name => name.toLowerCase() === 'authorization'), false,
     'cross-host redirects strip authorization headers');
   await redirectSource.dispose();
-  console.log('metadata configure, detail cache, and credential-free restart cache passed');
+  for (const kind of ['movie', 'series']) {
+    const action = kind === 'movie' ? 'get_vod_info' : 'get_series_info';
+    const host = `xtream-metadata-${kind}.test`;
+    const config = JSON.stringify({id:kind, kind:'xtream',
+      fields:{host:`https://${host}`,username:'test',password:'test'}, settings:{}});
+    let panelAvailable = false;
+    let recoveredDetails = 0;
+    const xtream = core.createSource(config, async raw => {
+      const request = JSON.parse(raw), url = new URL(request.url);
+      if (url.hostname !== host) {
+        if (url.pathname === '/3/tv/42') {
+          return response(request, {id:42,name:'Cache Series',overview:'Series overview',credits:{cast:[]}});
+        }
+        return transport(raw);
+      }
+      assert.equal(url.pathname, '/player_api.php');
+      const requestAction = url.searchParams.get('action');
+      if (requestAction) assert.equal(requestAction, action);
+      if (requestAction && panelAvailable) recoveredDetails++;
+      const status = requestAction && !panelAvailable && kind === 'movie' ? 404 : 200;
+      const body = !requestAction ? '{"user_info":{"auth":1}}' :
+        panelAvailable ? '{"info":{"plot":"Xtream synopsis after recovery"}}' : 'Invalid JSON';
+      return JSON.stringify({status,body,headers:{},url:request.url,decoded:true});
+    });
+    try {
+      await invoke(xtream, 'metadata.configure', {config:settings,language:'eng'});
+      const item = {id:'42',kind,title:kind === 'movie' ? 'Cache Film' : 'Cache Series',
+        year:'2020',providerId:kind === 'series' ? '42' : null,extra:{}};
+      const details = await invoke(xtream, 'metadata.details', {item});
+      assert.equal(details.description, kind === 'movie' ? 'Fixture overview' : 'Series overview');
+      assert.equal(details.extra.details, undefined);
+      panelAvailable = true;
+      const recovered = await invoke(xtream, 'metadata.details', {item});
+      assert.equal(recoveredDetails, 1, 'a failed Xtream detail request stays retryable');
+      assert.equal(recovered.extra.details.info.plot, 'Xtream synopsis after recovery');
+    } finally {
+      await xtream.dispose();
+    }
+  }
+
+  console.log('metadata configuration, Xtream fallback, and restart cache passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

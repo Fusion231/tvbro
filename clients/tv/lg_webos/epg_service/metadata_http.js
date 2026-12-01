@@ -32,6 +32,9 @@ function allowed(parsed, method) {
   if (host === 'api.tvmaze.com') {
     return method === 'GET' && /^\/(?:search\/shows|shows\/[0-9]+)$/.test(path);
   }
+  if (['www.wikidata.org', 'en.wikipedia.org', 'pl.wikipedia.org', 'commons.wikimedia.org'].indexOf(host) >= 0) {
+    return method === 'GET' && path === '/w/api.php';
+  }
   return false;
 }
 

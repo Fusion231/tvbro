@@ -125,6 +125,7 @@ void main() {
   Future<void> pumpGrid(
     WidgetTester tester, {
     List<Channel> gridChannels = channels,
+    DateTime Function()? clock,
   }) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -142,7 +143,7 @@ void main() {
         theme: ThemeData.dark(useMaterial3: true)
             .copyWith(textButtonTheme: AppTheme.textButtonTheme),
         home: EpgGridScreen(
-          now: () => now,
+          now: clock ?? () => now,
           repo: repo,
           channels: gridChannels,
           onPlayChannel: (_) {},
@@ -195,6 +196,26 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets(
+    'a small timeline pan moves cells without rebuilding their labels',
+    (tester) async {
+      await pumpGrid(tester);
+      final title = cellTitle('A-next');
+      final label = tester.widget<Text>(title);
+      final left = tester.getTopLeft(title).dx;
+
+      final drag = await tester.startGesture(tester.getCenter(title));
+      await drag.moveBy(const Offset(-35, 0));
+      await drag.moveBy(const Offset(-12, 0));
+      await drag.up();
+      await tester.pump();
+
+      expect(tester.getTopLeft(title).dx, lessThan(left));
+      expect(tester.widget<Text>(title), same(label));
+      await unmount(tester);
+    },
+  );
+
   testWidgets('ArrowRight steps to the next programme on the row', (
     tester,
   ) async {
@@ -213,6 +234,46 @@ void main() {
     );
     expect(detailTitle('A-now'), findsNothing);
 
+    await unmount(tester);
+  });
+
+  testWidgets('ArrowDown leaves programme labels in unaffected rows mounted', (
+    tester,
+  ) async {
+    var clock = now;
+    await pumpGrid(tester, clock: () => clock);
+    final title = cellTitle('C-2');
+    final label = tester.widget<Text>(title);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+
+    expect(detailTitle('B1'), findsOneWidget);
+    expect(tester.widget<Text>(title), same(label));
+
+    clock = at(35);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
+    await unmount(tester);
+  });
+
+  testWidgets('the clock updates airing badges while browsing future programmes', (
+    tester,
+  ) async {
+    var clock = at(14);
+    await pumpGrid(tester, clock: () => clock);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(detailTitle('A-next'), findsOneWidget);
+
+    final title = cellTitle('B2');
+    expect(tester.widget<Text>(title).style?.fontWeight, isNot(FontWeight.w600));
+    clock = at(15);
+    await tester.pump(const Duration(minutes: 1));
+
+    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
+    expect(detailTitle('A-next'), findsOneWidget);
     await unmount(tester);
   });
 

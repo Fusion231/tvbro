@@ -1401,6 +1401,30 @@ void main() {
   });
 
   group('AppDatabase EPG index', () {
+    test(
+      'checks for current or upcoming programmes only in the given source',
+      () async {
+        final db = await AppDatabase.openAt(dbPath());
+        addTearDown(db.close);
+        final start = DateTime.utc(2026, 1, 1, 10);
+        final stop = DateTime.utc(2026, 1, 1, 11);
+        await db.replaceEpg('guide', [
+          Programme(channelId: 'live', start: start, stop: stop, title: 'News'),
+        ]);
+
+        expect(await db.hasCurrentOrUpcomingEpg('other', start), isFalse);
+        expect(
+          await db.hasCurrentOrUpcomingEpg(
+            'guide',
+            start.subtract(const Duration(minutes: 1)),
+          ),
+          isTrue,
+        );
+        expect(await db.hasCurrentOrUpcomingEpg('guide', start), isTrue);
+        expect(await db.hasCurrentOrUpcomingEpg('guide', stop), isFalse);
+      },
+    );
+
     Future<Set<String>> programmeIndexes(String path) async {
       // A fresh connection to inspect sqlite_master. `openDatabase` here is
       // singleInstance by default, so it must run *after* the AppDatabase

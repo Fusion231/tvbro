@@ -134,6 +134,11 @@ const Map<String, String> _foldings = {
 /// portal carries 250k of them — building this pattern inside the function
 /// allocated and compiled a `RegExp` per channel, on the main isolate.
 final RegExp _nameSeparators = RegExp(r'[^a-z0-9]+');
+final RegExp _fullHd = RegExp(r'\bfull[\s_-]+hd\b');
+final RegExp _resolutionSuffix = RegExp(
+  r'\s+(?:full[\s_-]+hd|fhd|hdtv|hd|sd|uhd|4k|8k|720p|1080p|2160p)$',
+  caseSensitive: false,
+);
 
 /// A leading country/language tag: `RO: Digi Sport`, `UK | Sky Sports`,
 /// `|FR| TF1`. Ubiquitous in IPTV playlists, absent from every real guide, so
@@ -153,7 +158,7 @@ final RegExp _leadingCountryTag = RegExp(r'^\s*\|?\s*([a-z]{2,3})\s*[:|]\s*');
 /// schedule.
 String normalizeChannelName(String raw) {
   var s = raw.toLowerCase().trim();
-  s = s.replaceFirst(_leadingCountryTag, '');
+  s = s.replaceFirst(_leadingCountryTag, '').replaceAll(_fullHd, 'fhd');
   final folded = StringBuffer();
   for (final rune in s.runes) {
     final ch = String.fromCharCode(rune);
@@ -228,15 +233,43 @@ Map<String, List<String>> epgNameIndexFor(
   required int extraCount,
 }) => extraCount <= 0 ? const {} : buildChannelNameIndex(channels);
 
-/// Our channels' `tvg-id`s, for the exact-match pass. A guide id belongs to
-/// every stream variant carrying it, including RAW feeds whose display names
-/// deliberately stay distinct. Shared by every source that parses XMLTV.
+/// Resolve explicit guide IDs and fill missing IDs within a resolution family.
+/// Family keys retain the category, region prefix and remaining channel name.
+/// Variants with their own ID always keep it.
 Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
   final map = <String, List<String>>{};
+  final missing = <(String?, String), List<String>>{};
+
+  (String?, String)? family(Channel channel) {
+    final name = channel.name.trimRight();
+    final suffix = _resolutionSuffix.firstMatch(name);
+    if (suffix == null || suffix.start == 0) return null;
+    return (channel.categoryId, name.substring(0, suffix.start).toLowerCase());
+  }
+
   for (final c in channels) {
-    final tvg = c.extra['tvgId']?.toString();
-    if (tvg != null && tvg.isNotEmpty) {
+    final tvg = c.extra['tvgId']?.toString() ?? '';
+    if (tvg.trim().isNotEmpty) {
       (map[tvg] ??= <String>[]).add(c.id);
+    } else {
+      final key = family(c);
+      if (key != null) (missing[key] ??= []).add(c.id);
+    }
+  }
+  if (missing.isEmpty) return map;
+
+  final anchors = <(String?, String), String?>{};
+  for (final c in channels) {
+    final tvg = c.extra['tvgId']?.toString() ?? '';
+    if (tvg.trim().isEmpty) continue;
+    final key = family(c);
+    if (key == null || !missing.containsKey(key)) continue;
+    if (anchors.putIfAbsent(key, () => tvg) != tvg) anchors[key] = null;
+  }
+  for (final entry in missing.entries) {
+    final tvg = anchors[entry.key];
+    if (tvg != null && entry.value.length <= kMaxNameMatchGroup) {
+      map[tvg]!.addAll(entry.value);
     }
   }
   return map;

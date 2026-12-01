@@ -219,9 +219,11 @@ void main() {
         await repo.synchronizeMediaCatalog(kind, forceRefresh: true);
         var stored = (await db.readMediaItems(panel.source.id, kind)).single;
         if (kind == ContentKind.series) {
-          expect(stored.extra, isNot(contains('details')));
+          expect(stored.extra['seriesDetailsStale'], isTrue);
+          expect(stored.extra['details'], isA<Map>());
           await repo.mediaDetails(stored);
           stored = (await db.readMediaItems(panel.source.id, kind)).single;
+          expect(stored.extra, isNot(contains('seriesDetailsStale')));
         }
         expect(stored.extra['details'], isA<Map>());
         expect(stored.extra['num'], 2);

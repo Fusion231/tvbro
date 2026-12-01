@@ -53,10 +53,11 @@ class TvdbClient implements MetadataProvider {
     final title = _cleanTitle(item.title);
     if (title.isEmpty) return null;
     final type = item.kind == ContentKind.movie ? 'movie' : 'series';
+    final year = _year(item.year);
     final results = await _get('/search', {
       'query': title,
       'type': type,
-      if (item.year != null && item.year!.length >= 4) 'year': item.year!,
+      'year': ?year,
       'limit': '5',
     });
     final list = results is Map && results['data'] is List
@@ -323,6 +324,7 @@ class TvdbClient implements MetadataProvider {
     MediaItem item,
   ) {
     final target = _normalizeTitle(_cleanTitle(item.title));
+    final targetYear = _year(item.year);
     var bestScore = 0.0;
     Map<String, dynamic>? best;
     for (final entry in results.whereType<Map>()) {
@@ -341,9 +343,9 @@ class TvdbClient implements MetadataProvider {
         final translatedScore = _titleScore(target, _normalizeTitle(name));
         if (translatedScore > score) score = translatedScore;
       }
-      final year = _firstString(row, ['year', 'first_air_time']);
-      if (item.year != null && year != null && year.length >= 4) {
-        score += item.year == year.substring(0, 4) ? 0.2 : -0.1;
+      final year = _year(_firstString(row, ['year', 'first_air_time']));
+      if (targetYear != null && year != null) {
+        score += targetYear == year ? 0.2 : -0.1;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -352,6 +354,9 @@ class TvdbClient implements MetadataProvider {
     }
     return bestScore >= 0.62 ? best : null;
   }
+
+  String? _year(String? value) =>
+      RegExp(r'^[1-9]\d{3}').stringMatch(value ?? '');
 
   ExternalMetadata _mapSearchResult(Map<String, dynamic> data, MediaItem item) {
     final id = _firstString(data, ['tvdb_id', 'id', 'objectID']) ?? '';

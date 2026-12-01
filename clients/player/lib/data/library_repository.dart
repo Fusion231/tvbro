@@ -97,6 +97,8 @@ class LibraryRepository {
   final Map<ContentKind, LoadToken> _catalogTokens = {};
   final Set<ContentKind> _forcedCatalogSyncs = {};
   final Map<Object, Future<dynamic>> _sharedReads = {};
+  final _childMetadataMisses =
+      <(MetadataProvider, String, ContentKind, String), DateTime>{};
   LoadToken? _catalogBatchToken;
   Future<void>? _m3uCatalogSync;
   Object? _m3uBackfillError;
@@ -1070,6 +1072,7 @@ class LibraryRepository {
     if (forceRefresh && source is RefreshableSource) {
       (source as RefreshableSource).invalidate();
     }
+    Future<MediaLibrarySnapshot> Function()? readStale;
     if (!forceRefresh) {
       Future<({DateTime syncedAt, int loadedPages, int totalPages})?>
       readSync() => db.mediaSyncState(
@@ -1084,6 +1087,7 @@ class LibraryRepository {
         categoryId: categoryId,
         parentId: parentId,
       );
+      var sync = await readSync();
       Future<({DateTime? syncedAt})?> readVersion() async =>
           source is M3uSource &&
               parent != null &&
@@ -1091,7 +1095,6 @@ class LibraryRepository {
               metadataProviders.isNotEmpty
           ? (syncedAt: await db.lastCatalogSynced(source.id, ContentKind.series))
           : null;
-      var sync = await readSync();
       var version = sync == null ? null : await readVersion();
       var items = sync == null ? const <MediaItem>[] : await readItems();
       final missing = sync == null ||
@@ -1108,29 +1111,38 @@ class LibraryRepository {
         if (items.isNotEmpty ||
             sync == null ||
             sync.loadedPages >= sync.totalPages) {
-          var mergedItems = await _mergeCachedMetadata(items);
-          if (parent != null && enrichChildren) {
-            mergedItems = await _applyChildExternalMetadata(
-              parent,
-              mergedItems,
-              action: 'cache-child',
-              persistChanges: true,
-              seriesCatalogVersion: version,
+          Future<MediaLibrarySnapshot> readCached({
+            required bool enrich,
+          }) async {
+            var mergedItems = await _mergeCachedMetadata(items);
+            if (parent != null && enrich) {
+              mergedItems = await _applyChildExternalMetadata(
+                parent,
+                mergedItems,
+                action: 'cache-child',
+                persistChanges: true,
+                seriesCatalogVersion: version,
+              );
+            }
+            final categories = await db.readMediaCategories(source.id, kind);
+            await _ensureCacheIdentityCurrent(expectedCacheIdentity);
+            return MediaLibrarySnapshot(
+              kind: kind,
+              categoryId: categoryId,
+              parentId: parentId,
+              categories: categories,
+              items: mergedItems,
+              fromCache: true,
+              syncedAt: sync?.syncedAt,
+              loadedPages: sync?.loadedPages ?? 1,
+              totalPages: sync?.totalPages ?? 1,
             );
           }
-          final categories = await db.readMediaCategories(source.id, kind);
-          await _ensureCacheIdentityCurrent(expectedCacheIdentity);
-          return MediaLibrarySnapshot(
-            kind: kind,
-            categoryId: categoryId,
-            parentId: parentId,
-            categories: categories,
-            items: mergedItems,
-            fromCache: true,
-            syncedAt: sync?.syncedAt,
-            loadedPages: sync?.loadedPages ?? 1,
-            totalPages: sync?.totalPages ?? 1,
-          );
+
+          if (sync?.syncedAt.millisecondsSinceEpoch != 0) {
+            return readCached(enrich: enrichChildren);
+          }
+          readStale = () => readCached(enrich: false);
         }
       }
     }
@@ -1139,50 +1151,81 @@ class LibraryRepository {
         kind == ContentKind.season || kind == ContentKind.episode
         ? (syncedAt: await db.lastCatalogSynced(source.id, ContentKind.series))
         : null;
-    if (parent?.kind == ContentKind.series) {
-      // An open details sheet may still hold the pre-refresh episode tree.
-      // Only a child-cache miss needs this read; warm browsing stays unchanged.
-      final current = await db.readMediaItemsByIds(
-        source.id,
-        ContentKind.series,
-        [parent!.id],
-      );
-      if (current.isNotEmpty) parent = await db.revealMediaItem(current.single);
-    } else if (parent?.kind == ContentKind.season &&
-        seriesCatalogVersion?.syncedAt != null) {
-      // A sheet can also retain an old season whose embedded episode list was
-      // invalidated. Rebuild that season from the current series on demand.
-      var current = await db.readMediaItemsByIds(
-        source.id,
-        ContentKind.season,
-        [parent!.id],
-      );
-      if (current.isEmpty && parent.parentId != null) {
-        final roots = await db.readMediaItemsByIds(
+    final List<MediaCategory> categories;
+    final ({List<MediaItem> items, int loadedPages, int totalPages}) fetched;
+    try {
+      if (parent?.kind == ContentKind.series) {
+        final current = await db.readMediaItemsByIds(
           source.id,
           ContentKind.series,
-          [parent.parentId!],
+          [parent!.id],
         );
-        if (roots.isNotEmpty) {
-          final seasons = await loadMedia(
-            ContentKind.season,
-            parent: roots.single,
-            enrichChildren: false,
-          );
-          current = seasons.items.where((item) => item.id == parent!.id).toList();
+        if (current.isEmpty && seriesCatalogVersion?.syncedAt != null) {
+          throw const LoadCancelledException();
         }
+        if (current.isNotEmpty) {
+          parent = await db.revealMediaItem(current.single);
+        }
+        if (parent.extra['seriesDetailsStale'] == true) {
+          parent = parent.copyWith(
+            extra: {...parent.extra}
+              ..remove('details')
+              ..remove('seriesDetailsStale'),
+          );
+        }
+      } else if (parent?.kind == ContentKind.season &&
+          seriesCatalogVersion?.syncedAt != null) {
+        var current = await db.readMediaItemsByIds(
+          source.id,
+          ContentKind.season,
+          [parent!.id],
+        );
+        final rootId = parent.parentId;
+        if (rootId != null &&
+            (current.isEmpty ||
+                (await db.mediaSyncState(
+                      source.id,
+                      ContentKind.season,
+                      parentId: rootId,
+                    ))?.syncedAt.millisecondsSinceEpoch ==
+                    0)) {
+          final roots = await db.readMediaItemsByIds(
+            source.id,
+            ContentKind.series,
+            [rootId],
+          );
+          if (roots.isNotEmpty) {
+            final seasons = await loadMedia(
+              ContentKind.season,
+              parent: roots.single,
+              enrichChildren: false,
+            );
+            if (seasons.syncedAt?.millisecondsSinceEpoch == 0 &&
+                readStale != null) {
+              return await readStale();
+            }
+            current = seasons.items
+                .where((item) => item.id == parentId)
+                .toList();
+          }
+        }
+        if (current.isEmpty) throw const LoadCancelledException();
+        parent = await db.revealMediaItem(current.single);
       }
-      if (current.isEmpty) throw const LoadCancelledException();
-      parent = await db.revealMediaItem(current.single);
+      await source.connect();
+      categories = await source.mediaCategories(kind);
+      fetched = await _fetchMediaItems(
+        kind,
+        categories,
+        categoryId: categoryId,
+        parent: parent,
+      );
+    } on LoadCancelledException {
+      rethrow;
+    } catch (_) {
+      if (readStale == null) rethrow;
+      return readStale();
     }
-    await source.connect();
-    final categories = await source.mediaCategories(kind);
-    final fetched = await _fetchMediaItems(
-      kind,
-      categories,
-      categoryId: categoryId,
-      parent: parent,
-    );
     final fetchedItems = parent == null || !enrichChildren
         ? fetched.items
         : await _applyChildExternalMetadata(
@@ -1361,8 +1404,7 @@ class LibraryRepository {
     if (parent != null) parent = await db.revealMediaItem(parent);
     final parentId = parent?.id;
     final seriesCatalogVersion =
-        source is M3uSource &&
-            (kind == ContentKind.season || kind == ContentKind.episode)
+        kind == ContentKind.season || kind == ContentKind.episode
         ? (syncedAt: await db.lastCatalogSynced(source.id, ContentKind.series))
         : null;
     final sync = await db.mediaSyncState(
@@ -1371,6 +1413,17 @@ class LibraryRepository {
       categoryId: categoryId,
       parentId: parentId,
     );
+    if (sync?.syncedAt.millisecondsSinceEpoch == 0 &&
+        token?.isCancelled != true) {
+      return _loadMedia(
+        kind,
+        categoryId: categoryId,
+        parent: parent,
+        forceRefresh: false,
+        enrichChildren: enrichChildren,
+        token: token,
+      );
+    }
     if (sync == null ||
         sync.loadedPages >= sync.totalPages ||
         (token?.isCancelled ?? false)) {
@@ -1568,12 +1621,38 @@ class LibraryRepository {
       item.id,
     ]);
     var details = cached.isEmpty ? item : cached.single;
-    final needsProviderDetails = details.extra['details'] is! Map;
+    final stale = details.extra['seriesDetailsStale'] == true;
+    final needsProviderDetails = stale || details.extra['details'] is! Map;
+    var fetchedProviderDetails = false;
     if (needsProviderDetails) {
-      await source.connect();
-      // Reveal locators only when crossing into the source. Cache hits can
-      // retain their sealed locators through metadata merging and persistence.
-      details = await source.mediaDetails(await db.revealMediaItem(details));
+      try {
+        await source.connect();
+        final request = stale
+            ? details.copyWith(
+                extra: {...details.extra}
+                  ..remove('details')
+                  ..remove('seriesDetailsStale'),
+              )
+            : details;
+        final fresh = await source.mediaDetails(
+          await db.revealMediaItem(request),
+        );
+        if (!stale || fresh.extra['details'] is Map) details = fresh;
+        fetchedProviderDetails = fresh.extra['details'] is Map;
+      } on LoadCancelledException {
+        rethrow;
+      } catch (_) {
+        if (!stale &&
+            !(item.kind == ContentKind.series &&
+                (await db.mediaSyncState(
+                      source.id,
+                      ContentKind.season,
+                      parentId: item.id,
+                    ))?.syncedAt.millisecondsSinceEpoch ==
+                    0)) {
+          rethrow;
+        }
+      }
     }
     Future<void> persist(MediaItem value) => db.updateMediaDisplayFields(
       source.id,
@@ -1584,24 +1663,21 @@ class LibraryRepository {
 
     return (
       item: details,
-      enrich: () => _shareRead(
-        ('detailsEnrichment', item.kind, item.id),
-        () async {
-          // A second open can reuse provider details during a slow lookup.
-          final cacheProviderDetails =
-              needsProviderDetails && details.extra['details'] is Map;
-          if (cacheProviderDetails) await persist(details);
-          final merged = await _applyExternalMetadata(
-            details,
-            action: 'details',
-            includeDetails: true,
-          );
-          if (!cacheProviderDetails || !identical(details, merged)) {
-            await persist(merged);
-          }
-          return _fillMovieDetailsFromWikimedia(merged);
-        },
-      ),
+      enrich: () =>
+          _shareRead(('detailsEnrichment', item.kind, item.id), () async {
+            // A second open can reuse provider details during a slow lookup.
+            final cacheProviderDetails = fetchedProviderDetails;
+            if (cacheProviderDetails) await persist(details);
+            final merged = await _applyExternalMetadata(
+              details,
+              action: 'details',
+              includeDetails: true,
+            );
+            if (!cacheProviderDetails || !identical(details, merged)) {
+              await persist(merged);
+            }
+            return _fillMovieDetailsFromWikimedia(merged);
+          }),
     );
   }
 
@@ -1732,10 +1808,18 @@ class LibraryRepository {
         continue;
       }
       try {
+        final key = (provider, parent.id, out.kind, out.id);
+        final retryAt = _childMetadataMisses[key];
+        if (retryAt != null && _now().isBefore(retryAt)) continue;
+        _childMetadataMisses.remove(key);
         final metadata = out.kind == ContentKind.season
             ? await provider.seasonMetadata(parent, out)
             : await provider.episodeMetadata(parent, out);
         if (metadata == null) {
+          if (_childMetadataMisses.length >= 2048) {
+            _childMetadataMisses.remove(_childMetadataMisses.keys.first);
+          }
+          _childMetadataMisses[key] = _now().add(const Duration(minutes: 15));
           _logMetadata(
             '$action no match ${provider.provider} ${out.kind.name}:${out.id} title=${out.title}',
           );
@@ -1805,7 +1889,15 @@ class LibraryRepository {
     for (final provider in metadataProviders) {
       if (provider.provider == WikimediaClient.providerName) continue;
       if (provider.ratingsOnly && !visualMatched) continue;
-      if (provider.provider == 'tvmaze' && visualMatched) continue;
+      final needsSeriesSynopsis =
+          includeDetails &&
+          out.kind == ContentKind.series &&
+          WikimediaClient.isMissing(out.description);
+      if (provider.provider == 'tvmaze' &&
+          visualMatched &&
+          !needsSeriesSynopsis) {
+        continue;
+      }
       final cached = await cachedExternalMetadata(out, provider.provider);
       if (cached != null) {
         _logMetadata(
@@ -1918,7 +2010,21 @@ class LibraryRepository {
               provider.provider != 'tvmaze' &&
               existingMetadata[provider.provider] is Map,
         )) {
-      return item;
+      if (item.kind != ContentKind.series ||
+          !WikimediaClient.isMissing(item.description) ||
+          WikimediaClient.isMissing(metadata.overview)) {
+        return item;
+      }
+      return item.copyWith(
+        description: metadata.overview,
+        extra: {
+          ...item.extra,
+          'metadata': {
+            ...existingMetadata,
+            metadata.provider: metadata.payload,
+          },
+        },
+      );
     }
     final providerTitle =
         item.extra['providerTitle'] ??

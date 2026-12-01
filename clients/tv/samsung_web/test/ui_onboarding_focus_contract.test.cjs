@@ -77,6 +77,33 @@ test('initial library preparation exposes the four independent statuses and reco
   assert.equal(kit.byId('setup-load-retry').hidden,false);
   assert.equal(kit.byId('setup-load-edit').hidden,false);
   assert.equal(kit.byId('setup-progress-stages').hidden,true);
+  assert.equal(kit.byId('setup-load-refresh').hidden,true);
+  kit.view.profile = {id:'cloud',source:'cloud'};
+  kit.view.setupLoad.config = {id:'bad',kind:'m3u'};
+  kit.env.renderSetupProgress();
+  assert.equal(kit.byId('setup-load-refresh').hidden,false);
+});
+
+test('provider URL arrows move the caret while editing, and IME Cancel ends editing', () => {
+  const kit = harness();
+  const input = {
+    value:'https://provider.invalid', readOnly:false, selectionStart:6, selectionEnd:6,
+    hasAttribute(name) { return ['data-editable', 'data-provider-url'].includes(name); },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+  };
+  Object.assign(kit.env, {seekHold:null, endEditing(node) { node.readOnly = true; }});
+  kit.env.document.activeElement = input;
+  const onKey = declarations.find(row => row.type === 'FunctionDeclaration' && row.id.name === 'onKey');
+  vm.runInContext(source.slice(onKey.start, onKey.end), kit.env);
+  for (const [keyCode, caret] of [[37,5], [37,4], [39,5]]) {
+    kit.env.onKey({keyCode, preventDefault() {}});
+    assert.equal(input.selectionStart, caret);
+    assert.equal(input.selectionEnd, caret);
+    assert.equal(input.readOnly, false);
+    assert.equal(kit.env.document.activeElement, input);
+  }
+  kit.env.onKey({keyCode:65385, preventDefault() {}});
+  assert.equal(input.readOnly, true);
 });
 
 test('language entry focuses the selected language once after rendering, including reentry', () => {

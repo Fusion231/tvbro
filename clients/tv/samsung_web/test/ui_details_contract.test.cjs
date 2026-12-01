@@ -120,6 +120,32 @@ test('keyless series details identify TVmaze and link its license', async () => 
     ['https://www.tvmaze.com/shows/42','https://creativecommons.org/licenses/by-sa/4.0/']);
 });
 
+test('public movie details credit the Wikipedia excerpt and displayed Commons images', async () => {
+  const kit = harness();
+  const licensing = {commons_license:'CC BY 4.0',commons_license_url:'https://creativecommons.org/licenses/by/4.0/'};
+  const record = kit.env.showDetails({id:'film',kind:'movie',title:'Film',description:'Public synopsis',
+    info:{cast:[{name:'Actor',photoUrl:'https://images.test/actor.jpg'}]},extra:{metadata:{wikimedia:{
+      id:'Q42',wikipedia_url:'https://en.wikipedia.org/wiki/Film',commons_url:'https://commons.wikimedia.org/wiki/File:Poster.jpg',
+      commons_artist:'Poster creator',...licensing,cast_photos:{
+        actor:{photo_url:'https://images.test/actor.jpg',commons_url:'https://commons.wikimedia.org/wiki/File:Actor.jpg',commons_artist:'Portrait creator',...licensing},
+        unused:{photo_url:'https://images.test/unused.jpg',commons_url:'https://commons.wikimedia.org/wiki/File:Unused.jpg'},
+      },
+    }}}},'source');
+  await kit.settle();
+  const attribution = record.node.querySelector('.details-attribution');
+  assert.ok(attribution);
+  assert.deepEqual(attribution.children.filter(node => node.tagName === 'a').map(node => [node.textContent,node.getAttribute('href')]), [
+    ['Wikidata','https://www.wikidata.org/wiki/Q42'],
+    ['Wikipedia (excerpt)','https://en.wikipedia.org/wiki/Film'],
+    ['CC BY-SA 4.0','https://creativecommons.org/licenses/by-sa/4.0/'],
+    ['Wikimedia Commons · Poster creator','https://commons.wikimedia.org/wiki/File:Poster.jpg'],
+    ['CC BY 4.0','https://creativecommons.org/licenses/by/4.0/'],
+    ['Actor · Portrait creator','https://commons.wikimedia.org/wiki/File:Actor.jpg'],
+    ['CC BY 4.0','https://creativecommons.org/licenses/by/4.0/'],
+  ]);
+  assert.equal(record.node.querySelector('.details-metadata-status').textContent, 'Details from your provider and saved metadata.');
+});
+
 for (const resumeAllowed of [false, true]) test('a saved movie offers explicit play from start, Supporter='+resumeAllowed, async () => {
   const item = {id:'movie-1',kind:'movie',title:'Movie'};
   const kit = harness({query(action) {

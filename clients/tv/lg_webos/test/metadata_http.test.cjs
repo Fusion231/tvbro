@@ -50,6 +50,17 @@ test('native metadata HTTP preserves the TVDB login POST without logging its bod
   assert.equal(JSON.stringify(response).includes('fixture-key'), false);
 });
 
+test('native metadata HTTP permits the Wikimedia APIs used for public film details', async () => {
+  const hosts = ['www.wikidata.org', 'en.wikipedia.org', 'pl.wikipedia.org', 'commons.wikimedia.org'];
+  const bridge = fixture(hosts.map(() => ({body:'{}'})));
+  for (const host of hosts) {
+    await bridge.client.request(payload({url:`https://${host}/w/api.php?action=query&origin=*`,
+      method:'GET', body:'', headers:{'user-agent':'TVBro'}})).promise;
+  }
+  assert.deepEqual(bridge.calls.map(({options}) => [options.hostname, options.path]),
+    hosts.map(host => [host, '/w/api.php?action=query&origin=*']));
+});
+
 test('native metadata HTTP rejects hosts, methods, and paths outside the original clients', async () => {
   const bridge = fixture([]);
   for (const value of [
@@ -59,6 +70,9 @@ test('native metadata HTTP rejects hosts, methods, and paths outside the origina
     payload({url:'https://api.themoviedb.org/3/movie/1', method:'POST'}),
     payload({url:'https://api.mdblist.com/admin', method:'GET', body:''}),
     payload({url:'https://api.mdblist.com/imdb/movie/%2F..%2Fadmin/?apikey=secret', method:'GET', body:''}),
+    payload({url:'https://www.wikidata.org/w/api.php', method:'POST'}),
+    payload({url:'https://en.wikipedia.org/wiki/Fixture', method:'GET', body:''}),
+    payload({url:'https://de.wikipedia.org/w/api.php', method:'GET', body:''}),
   ]) await assert.rejects(bridge.client.request(value).promise, {kind:'invalid'});
   assert.equal(bridge.calls.length, 0);
 });

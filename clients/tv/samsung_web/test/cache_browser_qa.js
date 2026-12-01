@@ -43,7 +43,43 @@ async (page) => {
       const restored = await invoke(source, 'epg', {channels,from,to:new Date(now + 3*3600000).toISOString()});
       if (restored.length !== guide.length) throw Error('Different guide window lost raw cached feed');
       if (requests.length !== before) throw Error('Cold cache contacted offline provider');
-      return {status:'passed',coldProviderRequests:requests.length-before,channels:161,programmes:restored.length,
+      const coldProviderRequests = requests.length-before;
+      const xtream = {id:'xtream-worker',kind:'xtream',label:'Xtream cache',fields:{
+        host:origin,username:'fixture-user',password:'fixture-pass'
+      },settings:{}};
+      const seriesScope = 'local:xtream-worker-qa';
+      await source.dispose();
+      offline = false;
+      source = worker.createSource(JSON.stringify(xtream), transport);
+      await source.prepareCatalog('series','first-import',false);
+      const [series] = await invoke(source,'allMediaItems',{kind:'series'});
+      const details = await invoke(source,'mediaDetails',{item:series});
+      const [season] = await invoke(source,'mediaItems',{kind:'season',parent:details});
+      const episodes = await invoke(source,'mediaItems',{kind:'episode',parent:season});
+      if (episodes[0]?.title !== 'Pilot QA') throw Error('Missing fixture episode');
+      await source.prepareCatalog('series','refresh',true);
+      const manifest = await source.beginCatalogExport(seriesScope);
+      const parts = [];
+      for (const descriptor of manifest.parts) {
+        const part = await source.exportCatalogPart(descriptor.index);
+        parts.push({index:descriptor.index,...part});
+        Object.assign(descriptor,{bytes:part.bytes,checksum:part.checksum});
+      }
+      await source.dispose();
+      offline = true;
+      source = worker.createSource(JSON.stringify(xtream),transport);
+      await source.beginCatalogImport(seriesScope,manifest);
+      for (const part of parts) await source.importCatalogPart(part.index,part.raw,part.checksum);
+      await source.commitCatalogImport();
+      const [savedSeries] = await invoke(source,'allMediaItems',{kind:'series'});
+      const savedDetails = await invoke(source,'mediaDetails',{item:savedSeries});
+      const [savedSeason] = await invoke(source,'mediaItems',{kind:'season',parent:savedDetails});
+      const savedEpisodes = await invoke(source,'mediaItems',{kind:'episode',parent:savedSeason});
+      if (savedEpisodes.length !== episodes.length || savedEpisodes[0]?.title !== 'Pilot QA') {
+        throw Error('Xtream episodes disappeared offline after catalog refresh');
+      }
+      return {status:'passed',coldProviderRequests,channels:161,programmes:restored.length,
+        xtreamEpisodesAfterOfflineRestart:savedEpisodes.length,
         corruptGuideRejected:true,profileIsolation:true,
         scope:'Actual packaged Dart source in two browser Workers; serialized storage boundary, synthetic provider. Not TV restart proof.'};
     } finally { await source.dispose(); }

@@ -20,7 +20,11 @@ async (page) => {
     if (url.pathname === '/player_api.php') {
       const action = url.searchParams.get('action');
       if (action === 'get_series_categories') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(categories)});
-      if (action === 'get_series') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(series(url.searchParams.get('category_id') || 'series'))});
+      if (action === 'get_series') {
+        const category = url.searchParams.get('category_id');
+        const rows = category ? series(category) : categories.flatMap(item => series(item.category_id));
+        return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(rows)});
+      }
     }
     return route.continue();
   });

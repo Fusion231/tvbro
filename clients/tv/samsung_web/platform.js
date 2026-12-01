@@ -150,7 +150,7 @@
         if (current && !current()) { var cancelled = new Error('Odtwarzanie anulowano.'); cancelled.code = 'cancelled'; throw cancelled; }
         var playerOptions = { headers: stream.headers || {}, isLive: activeStreamIsLive,
           bufferPreset: preferences && preferences.bufferPreset || 'default' };
-        if (context && context.headerPolicy === 'xtream-vod-default') playerOptions.headerPolicy = context.headerPolicy;
+        if (context && (context.headerPolicy === 'xtream-vod-default' || context.headerPolicy === 'stalker-browser')) playerOptions.headerPolicy = context.headerPolicy;
         return player.open(stream.url, playerOptions);
       });
     },

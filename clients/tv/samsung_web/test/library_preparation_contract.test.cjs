@@ -761,6 +761,8 @@ test('EPG refresh deadline stays anchored to the canonical feed timestamp across
   const secondRead=kit.api.query('guide',{...firstWindow,to:'2000-01-01T10:30:00.000Z'});
   await kit.epgSecondStarted;secondGuide.resolve([]);await secondRead;
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(kit.calls.filter(call=>call.method==='epgCached').length,0,
+    'a new window over an already loaded fresh guide only needs one parse');
   assert.ok(timer.delays().includes(30*60*1000),'repeated guide reads keep reducing the remaining canonical age');
 });
 

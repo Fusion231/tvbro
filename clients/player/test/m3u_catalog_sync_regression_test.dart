@@ -25,17 +25,18 @@ void main() {
         final started = Completer<void>();
         final release = Completer<void>();
         var requests = 0;
+        String? replacement;
         server.listen((request) async {
           requests++;
           if (requests == 1) {
             started.complete();
             await release.future;
           }
-          request.response.write(
+          request.response.write(replacement ?? (
             '#EXTM3U\n'
             '#EXTINF:-1 tvg-id="test.pl" group-title="PL",Channel $requests\n'
-            'http://example.invalid/live/$requests.ts\n',
-          );
+            'http://example.invalid/live/$requests.ts\n'
+          ));
           await request.response.close();
         });
         final source = M3uSource(
@@ -98,6 +99,17 @@ void main() {
         final refreshed = await repo.load(forceRefresh: true);
         expect(refreshed.channels.single.name, 'Channel 2');
         expect(requests, 2);
+
+        replacement = '#EXTM3U\n#EXTINF:-1,Dangling entry\n';
+        await expectLater(
+          repo.synchronizeCatalog(forceRefresh: true),
+          throwsFormatException,
+        );
+        expect((await db.readChannels(source.id)).single.name, 'Channel 2');
+
+        replacement = '#EXTM3U\n';
+        await repo.synchronizeCatalog(forceRefresh: true);
+        expect(await db.readChannels(source.id), isEmpty);
       }, _RealHttpOverrides()),
     );
   }

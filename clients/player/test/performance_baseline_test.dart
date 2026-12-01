@@ -363,6 +363,14 @@ void main() {
           expect(result.now, hasLength(channelCount));
           expect(result.next, hasLength(channelCount));
 
+          final availabilityWatch = Stopwatch()..start();
+          final available = await db.hasCurrentOrUpcomingEpg(
+            'baseline-source',
+            at,
+          );
+          availabilityWatch.stop();
+          expect(available, isTrue);
+
           // `singleInstance` hands back the AppDatabase's own connection, so
           // the legacy SQL runs against exactly the same cache and page state.
           // Deliberately not closed here — `db.close()` owns it.
@@ -379,6 +387,7 @@ void main() {
             'channels': channelCount,
             'programmes': channelCount * perChannel,
             'nowNextMs': watch.elapsedMilliseconds,
+            'availabilityUs': availabilityWatch.elapsedMicroseconds,
             // Legacy = pre-idx_prog_now "now" and unpinned "next".
             'legacyNowMs': legacyNowWatch.elapsedMilliseconds,
             'legacyNextMs': legacyNextWatch.elapsedMilliseconds,

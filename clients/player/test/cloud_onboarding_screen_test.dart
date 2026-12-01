@@ -12,6 +12,7 @@ import 'package:iptvs/data/metadata_config.dart';
 import 'package:iptvs/data/profile_pin.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/cloud_sync_screen.dart';
+import 'package:iptvs/screens/home_shell.dart';
 import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/widgets/pairing_qr.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -81,6 +82,72 @@ void main() {
     await tester.tap(profile);
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'library recovery downloads the active cloud profile and retries its updated URL',
+    (tester) async {
+      final server = (await tester.runAsync(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          if (request.uri.path == '/fixed.m3u') {
+            request.response.write(
+              '#EXTM3U\n#EXTINF:-1,Test channel\nhttp://stream.invalid/live.ts\n',
+            );
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+          }
+          await request.response.close();
+        });
+        return server;
+      }))!;
+      addTearDown(() => tester.runAsync(() => server.close(force: true)));
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      final outdated = _playlist.copyWith(
+        fields: {'playlistUrl': '$baseUrl/wrong.m3u'},
+      );
+      final corrected = _playlist.copyWith(
+        fields: {'playlistUrl': '$baseUrl/fixed.m3u'},
+      );
+      await store.setAll([outdated]);
+      sync.selected = 'other';
+      sync.sources = [corrected];
+
+      Future<void> waitFor(Finder finder) async {
+        for (var frame = 0; frame < 150 && finder.evaluate().isEmpty; frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(finder, findsOneWidget);
+      }
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        await tester.pumpWidget(
+          MaterialApp(home: HomeShell(db: db, store: store, sync: sync)),
+        );
+        await waitFor(find.text('Back and edit source'));
+        final refresh = find.text('Download again from panel');
+        expect(refresh, findsOneWidget);
+        await tester.ensureVisible(refresh);
+        await tester.tap(refresh);
+        await waitFor(find.byKey(const ValueKey('home-live')));
+        expect(sync.selected, 'other');
+        expect(sync.pulls, 1);
+        expect(
+          (await store.activeConfig())?.fields['playlistUrl'],
+          '$baseUrl/fixed.m3u',
+        );
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(() async {
+          await db.epgIngest.cancelAndWait();
+          await db.readRecentPositions(corrected.id);
+        });
+        await tester.pump();
+      }, _RealHttpOverrides());
+    },
+    skip: !CloudConfig.isConfigured,
+  );
 
   testWidgets('TV onboarding shows profile choice immediately', (tester) async {
     tester.view.physicalSize = const Size(960, 540);
@@ -605,3 +672,5 @@ class _SetupSync extends CloudSync {
   @override
   Future<void> setManagedSourceIds(Set<String> ids) async {}
 }
+
+class _RealHttpOverrides extends HttpOverrides {}

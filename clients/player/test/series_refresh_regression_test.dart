@@ -111,6 +111,8 @@ void main() {
       final calls = <String>[];
       var episodeCount = 2;
       var rejectCatalog = false;
+      var removeSeries = false;
+      var offline = false;
       XtreamSource createSource() => XtreamSource(
         sourceId: 'series-cache',
         host: 'https://fixture.invalid',
@@ -119,6 +121,7 @@ void main() {
         debugApi: (params) async {
           final action = params['action'] ?? 'auth';
           calls.add(action);
+          if (offline) throw const SocketException('offline');
           switch (action) {
             case 'auth':
               return {
@@ -130,6 +133,7 @@ void main() {
               ];
             case 'get_series':
               if (rejectCatalog) throw const SocketException('offline');
+              if (removeSeries) return [];
               return [
                 {
                   'series_id': '7',
@@ -211,6 +215,26 @@ void main() {
         ContentKind.series,
         forceRefresh: true,
       );
+      offline = true;
+      await source.dispose();
+      await db.close();
+      db = await AppDatabase.openAt('${directory.path}/cache.db');
+      source = createSource();
+      repo = LibraryRepository(source: source, db: db);
+      final offlineRoot = (await repo.loadMedia(ContentKind.series)).items.single;
+      final offlineDetails = await repo.mediaDetails(offlineRoot);
+      expect(offlineDetails.extra['details'], isA<Map>());
+      final offlineSeason = (await repo.loadMedia(
+        ContentKind.season,
+        parent: offlineDetails,
+      )).items.single;
+      final offlineEpisodes = await repo.loadMedia(
+        ContentKind.episode,
+        parent: offlineSeason,
+      );
+      expect(offlineEpisodes.fromCache, isTrue);
+      expect(offlineEpisodes.items.map((item) => item.id), ['1', '2']);
+      offline = false;
       // Reuse a season still held by an already-open episode sheet.
       expect(
         (await repo.loadMedia(ContentKind.episode, parent: warmSeason))
@@ -238,6 +262,10 @@ void main() {
         ))!.position.inMilliseconds,
         20000,
       );
+      removeSeries = true;
+      await repo.synchronizeMediaCatalog(ContentKind.series, forceRefresh: true);
+      expect(await db.readCachedSeriesEpisodes(source.id, '7'), isEmpty);
+      expect(await db.readMediaItems(source.id, ContentKind.episode), isEmpty);
     },
   );
 

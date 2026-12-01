@@ -915,10 +915,36 @@ class _WebCatalogCache {
   }
   bool _liveRoot(String method,Map<String,dynamic> args)=>
     (method=='categories'||method=='channels')&&args.isEmpty;
+  String? _seriesReadOwner(String method,Map<String,dynamic> args) {
+    if(source is! XtreamSource&&source is! StalkerSource)return null;
+    final item=args[method=='mediaDetails'?'item':'parent'];
+    if(item is! Map)return null;
+    if(method=='mediaDetails'||method=='mediaItems'||method=='mediaItemsPage') {
+      if(item['kind']=='series')return item['id'] as String?;
+      if(item['kind']=='season')return item['parentId'] as String?;
+    }
+    return null;
+  }
+  String? _seriesPageKey(String method,Map<String,dynamic> args) {
+    if(method=='mediaDetails'||_seriesReadOwner(method,args)==null)return null;
+    final parent=args['parent'] as Map;
+    return _readKey(method,{...args,'parent':{'kind':parent['kind'],'id':parent['id'],'parentId':parent['parentId']}});
+  }
   String? read(String method,Map<String,dynamic> args,{bool stale=false}) {
     if(!_methods.contains(method))return null;
-    final saved=_reads[_readKey(method,args)];
+    var saved=_reads[_readKey(method,args)];
+    if(saved==null||saved.at==0) {
+      final pageKey=_seriesPageKey(method,args);
+      if(pageKey!=null) {
+        for(final candidate in _reads.values.toList().reversed) {
+          if(_seriesPageKey(candidate.method,candidate.args)!=pageKey)continue;
+          if(candidate.at!=0) {saved=candidate;break;}
+          if(stale)saved??=candidate;
+        }
+      }
+    }
     if(saved==null)return null;
+    if(saved.at==0&&!stale)return null;
     final age=DateTime.now().millisecondsSinceEpoch-saved.at;
     if(age<0||(!stale&&(method=='epg'||method=='epgMapping.catalogue')&&age>=CanonicalTvCachePolicy._epgMaxAge.inMilliseconds))return null;
     return saved.raw;
@@ -931,6 +957,7 @@ class _WebCatalogCache {
     final seriesId=parent.kind==ContentKind.series?parent.id:parent.parentId;
     if(seriesId==null)return parent;
     for(final saved in _reads.values.toList().reversed) {
+      if(saved.at==0)continue;
       final argument=saved.args['item'];
       if(series==null&&saved.method=='mediaDetails'&&argument is Map&&argument['kind']=='series'&&argument['id']==seriesId) {
         final value=jsonDecode(saved.raw) as Map;
@@ -945,17 +972,20 @@ class _WebCatalogCache {
         }
       }
     }
-    final expected=generation;
+    final expected=generation, snapshot=_prepared[ContentKind.series];
     if(series==null) {
-      final root=MediaItem(id:seriesId,title:parent.title,kind:ContentKind.series);
-      series=await source.mediaDetails(root);
-      if(expected!=generation)throw const LoadCancelledException();
-      remember('mediaDetails',{'item':sourceJson(root)},jsonEncode(sourceJson(series)));
+      final root=snapshot?.items.where((item)=>item.id==seriesId).firstOrNull??
+        MediaItem(id:seriesId,title:parent.title,kind:ContentKind.series);
+      series=await (source as XtreamSource).mediaDetails(root,allowFallback:false);
+      if(expected!=generation||snapshot!=_prepared[ContentKind.series])throw const LoadCancelledException();
+      if(source is! XtreamSource||series.extra['details'] is Map) {
+        remember('mediaDetails',{'item':sourceJson(root)},jsonEncode(sourceJson(series)));
+      }
     }
     if(parent.kind==ContentKind.series)return series;
     final args=<String,dynamic>{'kind':'season','parent':sourceJson(series)};
     final seasons=await source.mediaItems(ContentKind.season,parent:series);
-    if(expected!=generation)throw const LoadCancelledException();
+    if(expected!=generation||snapshot!=_prepared[ContentKind.series])throw const LoadCancelledException();
     remember('mediaItems',args,jsonEncode(sourceJson(seasons)));
     for(final season in seasons)if(season.id==parent.id)return season;
     return null;
@@ -980,20 +1010,22 @@ class _WebCatalogCache {
       }
     }
     var parent=parents[current.parentId];
-    if(parent!=null) {
-      parent=await mediaParent(parent);
-    }
-    if(parent!=null) {
-      final args=<String,dynamic>{'kind':'episode','parent':sourceJson(parent)};
-      final saved=read('mediaItems',args);
-      if(saved==null&&source is StalkerSource)await source.connect();
-      final items=saved!=null
-        ?[for(final row in jsonDecode(saved) as List)mediaFromJson(Map<String,dynamic>.from(row as Map))]
-        :await source.mediaItems(ContentKind.episode,parent:parent);
-      if(expectedGeneration!=generation)throw const LoadCancelledException();
-      remember('mediaItems',args,jsonEncode(sourceJson(items)));
-      for(final item in items)siblings[item.id]=item;
-    }
+    try {
+      if(parent!=null)parent=await mediaParent(parent);
+      if(parent!=null) {
+        final args=<String,dynamic>{'kind':'episode','parent':sourceJson(parent)};
+        final saved=read('mediaItems',args);
+        if(saved==null&&source is StalkerSource)await source.connect();
+        final items=saved!=null
+          ?[for(final row in jsonDecode(saved) as List)mediaFromJson(Map<String,dynamic>.from(row as Map))]
+          :await source.mediaItems(ContentKind.episode,parent:parent);
+        if(expectedGeneration!=generation)throw const LoadCancelledException();
+        remember('mediaItems',args,jsonEncode(sourceJson(items)));
+        if(source is XtreamSource)siblings.clear();
+        for(final item in items)siblings[item.id]=item;
+      }
+    } on LoadCancelledException { rethrow; }
+    catch(_) { if(siblings.isEmpty||expectedGeneration!=generation)rethrow; }
     siblings.putIfAbsent(current.id,()=>current);
     final items=orderPlaybackEpisodes(siblings.values);
     return {'items':sourceJson(items),'parent':sourceJson(parent),
@@ -1003,10 +1035,14 @@ class _WebCatalogCache {
   ({List<MediaItem> items,bool known,bool complete,Set<int> pages,Map<String,int> itemPages}) _seriesList(ContentKind kind,String parentId) {
     final items=<String,MediaItem>{},pages=<int>{},itemPages=<String,int>{};
     var known=false,complete=false,total=0;
-    for(final saved in _reads.values.toList()) {
+    final reads=_reads.values.where((saved) {
       final parent=saved.args['parent'];
-      if(saved.args['kind']!=kind.name||parent is! Map||parent['id']!=parentId||
-          !const {'mediaItems','allMediaItems','mediaItemsPage'}.contains(saved.method))continue;
+      return saved.args['kind']==kind.name&&parent is Map&&parent['id']==parentId&&
+        const {'mediaItems','allMediaItems','mediaItemsPage'}.contains(saved.method);
+    }).toList();
+    final hasFreshXtream=source is XtreamSource&&reads.any((saved)=>saved.at!=0);
+    for(final saved in reads) {
+      if(hasFreshXtream&&saved.at==0)continue;
       final value=jsonDecode(saved.raw);
       final rows=value is Map?value['items']:value;
       if(rows is! List)continue;
@@ -1109,6 +1145,16 @@ class _WebCatalogCache {
     final key=_readKey(method,args), root=_liveRoot(method,args);
     final size=key.length+raw.length;
     if(!root&&size>_maximumOptionalChars)return;
+    final pageKey=_seriesPageKey(method,args);
+    if(pageKey!=null) {
+      for(final entry in _reads.entries.toList()) {
+        if(entry.key!=key&&entry.value.at==0&&
+          _seriesPageKey(entry.value.method,entry.value.args)==pageKey) {
+          _optionalChars-=entry.key.length+entry.value.raw.length;
+          _reads.remove(entry.key);
+        }
+      }
+    }
     final previous=_reads.remove(key);
     if(previous!=null&&!root)_optionalChars-=key.length+previous.raw.length;
     while(_reads.length>=_maximumReads||(!root&&_optionalChars+size>_maximumOptionalChars)) {
@@ -1225,7 +1271,10 @@ class _WebCatalogCache {
     return _PreparedCatalog(kind:kind,mediaCategories:categories,items:items,
       children:children,pageSize:pageSize,syncedAt:at);
   }
-  void _dropKindReads(ContentKind kind) {
+  void _dropKindReads(_PreparedCatalog prepared) {
+    final kind=prepared.kind;
+    final seriesIds=kind==ContentKind.series&&(source is XtreamSource||source is StalkerSource)
+      ?prepared.items.map((row)=>row.id).toSet():const <String>{};
     final remove=<String>[];
     for(final entry in _reads.entries) {
       final read=entry.value;
@@ -1233,7 +1282,11 @@ class _WebCatalogCache {
         final raw=read.method=='mediaDetails'?read.args['item']:read.args['parent'];
         final String? readKind=read.args['kind'] is String?read.args['kind'] as String:
           raw is Map?raw['kind'] as String?:null;
-        if(readKind==kind.name||kind==ContentKind.series&&const {'season','episode'}.contains(readKind))remove.add(entry.key);
+        if(readKind==kind.name||kind==ContentKind.series&&const {'season','episode'}.contains(readKind)) {
+          if(kind==ContentKind.series&&seriesIds.contains(_seriesReadOwner(read.method,read.args))) {
+            _reads[entry.key]=(method:read.method,args:read.args,raw:read.raw,at:0);
+          } else { remove.add(entry.key); }
+        }
       }
     }
     for(final key in remove) {
@@ -1242,7 +1295,7 @@ class _WebCatalogCache {
     }
   }
   void _install(_PreparedCatalog prepared) {
-    _dropKindReads(prepared.kind);
+    _dropKindReads(prepared);
     _prepared[prepared.kind]=prepared;
     if(prepared.kind==ContentKind.live) {
       _completeAt=prepared.syncedAt;
@@ -1353,21 +1406,37 @@ class _WebCatalogCache {
       }
     }
     final base=current??requested;
+    MediaItem? stale;
     if(!refresh) {
       if(base.extra['details'] is Map)return base;
       for(final saved in _reads.values.toList().reversed) {
         if(saved.method!='mediaDetails')continue;
         final input=saved.args['item'];
         if(input is! Map||input['id']!=base.id||input['kind']!=base.kind.name)continue;
-        if(jsonEncode(_catalogOrdered(input))!=jsonEncode(_catalogOrdered(sourceJson(base))))continue;
-        return mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
+        if(saved.at==0) {
+          stale??=mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
+        } else if(jsonEncode(_catalogOrdered(input))==jsonEncode(_catalogOrdered(sourceJson(base)))) {
+          return mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
+        }
       }
     }
-    await source.connect();
-    final detailed=await source.mediaDetails(base);
-    if(expected!=generation)throw const LoadCancelledException();
-    if(refresh&&base.kind==ContentKind.series)_discardSeriesChildren(base.id);
-    remember('mediaDetails',{'item':sourceJson(base)},jsonEncode(sourceJson(detailed)));
+    final provider=source;
+    final MediaItem detailed;
+    try {
+      await source.connect();
+      detailed=(refresh||stale!=null)&&provider is XtreamSource
+        ?await provider.mediaDetails(base,allowFallback:false)
+        :await provider.mediaDetails(base);
+    } on LoadCancelledException { rethrow; }
+    catch(_) {
+      if(stale==null||expected!=generation||prepared!=_prepared[catalogKind])rethrow;
+      return stale;
+    }
+    if(expected!=generation||catalogKind==ContentKind.series&&prepared!=_prepared[catalogKind])throw const LoadCancelledException();
+    if(source is! XtreamSource||detailed.extra['details'] is Map) {
+      if(refresh&&base.kind==ContentKind.series)_discardSeriesChildren(base.id);
+      remember('mediaDetails',{'item':sourceJson(base)},jsonEncode(sourceJson(detailed)));
+    }
     return detailed;
   }
   void _discardSeriesChildren(String seriesId) {
@@ -2376,6 +2445,7 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
     if(guideDeferred)throw catalog.guide.deferred(guideReadKey);
     final guideFailuresBefore=method=='epg'?Map<String,int>.of(catalog.guide.failures):const <String,int>{};
     final generation=catalog.generation;
+    final seriesRead=catalog._seriesPageKey(method,args)!=null, seriesSnapshot=catalog._prepared[ContentKind.series];
     final kind=ContentKind.values.byName(args['kind'] as String? ?? 'live');
     final item=args['item'] is Map?mediaFromJson(Map<String,dynamic>.from(args['item'])):null;
     var parent=args['parent'] is Map?mediaFromJson(Map<String,dynamic>.from(args['parent'])):null;
@@ -2383,7 +2453,7 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
     Object? result;
     try { result=await runZoned(() async {
       if(const {'resolve','resolveArchive','resolveMedia','mediaCategories','mediaItems',
-          'allMediaItems','mediaItemsPage','searchMedia','mediaDetails'}.contains(method)||(method=='epg'&&source is StalkerSource)) {
+          'allMediaItems','mediaItemsPage','searchMedia'}.contains(method)||(method=='epg'&&source is StalkerSource)) {
         await source.connect();
         if(disposed||generation!=catalog.generation)throw const LoadCancelledException();
       }
@@ -2398,7 +2468,7 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
           ?(source as FullMediaCatalogSource).allMediaItems(kind):source.mediaItems(kind,maxPages:args['maxPages'] as int?);
         case 'mediaItemsPage':return source.mediaItemsPage(kind,categoryId:args['categoryId'] as String?,parent:parent,page:args['page'] as int? ?? 1);
         case 'searchMedia':return source.searchMedia(kind,args['query'] as String? ?? '',categoryId:args['categoryId'] as String?);
-        case 'mediaDetails':return source.mediaDetails(item!);
+        case 'mediaDetails':return catalog.providerDetails(item!);
         case 'playbackEpisodes':return catalog.playbackEpisodes(item!);
         case 'seriesProgress':return catalog.seriesProgress(item!,args['positions'] as List? ?? const [],prepareNext:args['prepareNext']!=false);
         case 'resolve':return source.resolve(channel!);
@@ -2414,7 +2484,7 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
       }
     },zoneValues:{#tvTransport:transport,#tvGuideCache:catalog.guide,#tvEpgMaximumBytes:epgMaximumBytes,#tvEpgDisk:epgDisk,#tvEpgScope:epgScope});
     } catch(error) {
-      if(disposed||generation!=catalog.generation)rethrow;
+      if(disposed||generation!=catalog.generation||seriesRead&&seriesSnapshot!=catalog._prepared[ContentKind.series])rethrow;
       if(method=='epg'&&requestedMappingRevision!=mappingRevision)throw const LoadCancelledException();
       if(method=='epg') {
         if(error is LoadCancelledException)rethrow;
@@ -2423,15 +2493,20 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
         final previous=catalog.read(method,args,stale:true);
         if(previous!=null)return previous.toJS;
       }
+      if(error is! LoadCancelledException&&seriesRead) {
+        final previous=catalog.read(method,args,stale:true);
+        if(previous!=null)return previous.toJS;
+      }
       rethrow;
     }
     if(disposed||(generation!=catalog.generation&&method!='invalidate')||
+      (seriesRead&&seriesSnapshot!=catalog._prepared[ContentKind.series])||
       (method=='epg'&&requestedMappingRevision!=mappingRevision))throw const LoadCancelledException();
     if(method=='epg'&&source is MappedEpgSource) {
       catalog.remember('epgMapping.catalogue',{},jsonEncode(mappingCatalogue().toList()));
     }
     final raw=jsonEncode(sourceJson(result));
-    if(generation==catalog.generation&&(method!='epg'||!catalog.guide.failures.values.any((deadline)=>deadline>DateTime.now().millisecondsSinceEpoch)))catalog.remember(method,args,raw);
+    if(method!='mediaDetails'&&generation==catalog.generation&&(method!='epg'||!catalog.guide.failures.values.any((deadline)=>deadline>DateTime.now().millisecondsSinceEpoch)))catalog.remember(method,args,raw);
     return raw.toJS;
   }
   Future<JSString> invokeSafe(JSString method,JSString args) async {

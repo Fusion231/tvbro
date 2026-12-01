@@ -81,11 +81,23 @@ test('Titan keeps the trusted Xtream VOD default-UA exception without altering p
   await adapter.stop();
 });
 
+test('Titan opens an HTTPS Stalker URL directly with its browser User-Agent', async () => {
+  const boundary = media();
+  const adapter = create(boundary);
+  const url = 'https://media.example/stalker.m3u8?token=provider-token';
+  const headers = Object.freeze({ 'User-Agent': 'MAG profile' });
+  const context = { headers, headerPolicy: 'stalker-browser', isLive: true };
+  assert.equal((await ready(adapter, boundary.video, url, context)).playing, true);
+  assert.equal(boundary.video.src, url);
+  assert.deepEqual(headers, { 'User-Agent': 'MAG profile' });
+  await adapter.stop();
+});
+
 test('Titan rejects custom headers and native buffer tuning before starting a media session', async () => {
   const boundary = media();
   const adapter = create(boundary);
   for (const options of [
-    { headers: { Cookie: 'session=private' } },
+    { headers: { Cookie: 'session=private' }, headerPolicy: 'stalker-browser' },
     { headers: { 'User-Agent': 'Custom/1.0' }, headerPolicy: 'xtream-vod-default', isLive: false },
     { headers: { 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20' }, headerPolicy: 'xtream-vod-default', isLive: true },
     { bufferPreset: 'stable' }

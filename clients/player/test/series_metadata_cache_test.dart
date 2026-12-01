@@ -125,15 +125,17 @@ void main() {
     }
   });
 
-  test('child failures preserve order, fallback and retryability', () async {
+  test('child misses expire and failures are retried immediately', () async {
     final provider = _ChildMetadataProvider(
       failFor: {'episode-2'},
       noMatchFor: {'episode-3'},
     );
+    var now = DateTime(2026);
     final repo = LibraryRepository(
       source: DemoSource(),
       db: db,
       metadataProvider: provider,
+      now: () => now,
     );
     const season = MediaItem(
       id: 'season',
@@ -161,7 +163,10 @@ void main() {
       expect(loaded.items[2].title, episodes[2].title);
       expect(loaded.items[4].description, 'Overview episode-5');
     }
-    expect(provider.lookups, 7);
+    expect(provider.lookups, 6);
+    now = now.add(const Duration(hours: 1));
+    await repo.loadMedia(ContentKind.episode, parent: season);
+    expect(provider.lookups, 8);
   });
 }
 

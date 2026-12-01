@@ -13,6 +13,7 @@ async (page) => {
   const profileId = 'f1d7e5d2-1e02-4e4c-8d29-11b4f11a0502';
   const sourceId = '90a03a25-9dbf-43c2-a0ab-66737e7f4301';
   let paired = false, activeProfileId = null, pairingNumber = 0, pinVerifier, multipleProfiles = false;
+  let providerFixed = false;
   let deferClaim = true, releaseClaim = null, observeClaim;
   const claimObserved = new Promise(resolve => { observeClaim = resolve; });
   const onError = error => browserErrors.push(error.message);
@@ -60,7 +61,7 @@ async (page) => {
     }
     if (path === '/rest/v1/rpc/get_crypto_state') { await reply(route,{enabled:false,ck_version:0}); return; }
     if (path === '/rest/v1/rpc/get_secrets') {
-      await reply(route,{sources:{[sourceId]:{format:0,payload:{playlistUrl:origin+'/fixture/playlist.m3u',epgUrl:origin+'/fixture/guide.xml'}}},metadata:null}); return;
+      await reply(route,{sources:{[sourceId]:{format:0,payload:{playlistUrl:origin+(providerFixed ? '/fixture/playlist.m3u' : '/fixture/missing.m3u'),epgUrl:origin+'/fixture/guide.xml'}}},metadata:null}); return;
     }
     if (path === '/rest/v1/sources' && method === 'GET') {
       await reply(route,[{id:sourceId,kind:'m3u',label:'Cloud playlist QA',fields:{},settings:{hiddenCategories:{movie:['cloud-hidden']}},position:0}]); return;
@@ -154,7 +155,19 @@ async (page) => {
     await page.waitForFunction(() => document.querySelector('#pairing-code').textContent === 'ABCD02');
     await activate('#pairing-check');
     await modal().getByRole('heading',{name:'PIN profilu',exact:true}).waitFor();
-    await edit(modal().locator('input').first(),'0000'); await action('Dalej');
+    const pin = modal().getByLabel('PIN', {exact:true});
+    await check(await pin.evaluate(input => document.activeElement === input && !input.readOnly), 'The PIN field must accept typing as soon as it opens.');
+    await action('Dalej');
+    await check((await modal().locator('.dialog-error').textContent()).includes('4'), 'An empty PIN must keep the prompt open with an inline hint.');
+    await pin.press('Escape');
+    await page.locator('#modal-layer').waitFor({state:'hidden'});
+    const retry = page.locator('#pairing-pull');
+    await check(await page.locator('#pairing-intro').isHidden(), 'Paired devices must hide the pairing-code instructions.');
+    await check(await page.locator('#pairing-check').isHidden(), 'Checking an already paired device must not compete with downloading a profile.');
+    await check(await retry.textContent() === 'Wpisz PIN i pobierz' && await retry.evaluate(button => button === document.activeElement && button.classList.contains('button-primary')),
+      'Cancelling the PIN must focus a clear primary retry action.');
+    await activate(retry);
+    await pin.pressSequentially('0000'); await pin.press('Enter');
     await page.waitForFunction(() => document.querySelector('#app-status').textContent.indexOf('PIN') >= 0);
     await check(count('/rest/v1/sources') === 0 && count('/rest/v1/rpc/set_device_profile') === 0,'Incorrect PIN must not fetch or activate the remote profile.');
     await check(await page.locator('#home-view').isHidden(),'Incorrect PIN must not continue onboarding.');
@@ -163,10 +176,30 @@ async (page) => {
     await modal().getByRole('button',{name:'Other profile',exact:true}).waitFor();
     await check(await modal().getByRole('button',{name:'Other profile',exact:true}).count() === 1,'Multiple cloud profiles must still require an explicit choice.');
     await activate(modal().getByRole('button',{name:/^Cloud QA/}));
-    await edit(modal().locator('input').first(),'2468'); await action('Dalej');
-    // Native onboarding continues automatically after a conscious profile
-    // choice. No manual Pull/Continue button is used to make this pass.
+    await pin.pressSequentially('2469'); await pin.press('Backspace'); await pin.pressSequentially('8');
+    await pin.press('Enter');
+    await shown('#setup-load-refresh');
+    await check(await page.locator('#setup-load-refresh').evaluate(button => button === document.activeElement), 'Cloud recovery must receive initial focus.');
+    await page.keyboard.press('ArrowDown');
+    await check(await page.locator('#setup-load-edit').evaluate(button => button === document.activeElement), 'Down must reach manual edit.');
+    await page.keyboard.press('Enter');
+    const urlField = page.locator('#source-field-playlistUrl');
+    await check(await urlField.evaluate(input => document.activeElement === input), 'Manual recovery must focus the provider URL.');
+    await page.keyboard.press('Enter');
+    await urlField.evaluate(input => input.setSelectionRange(6,6));
+    for (const [key, caret] of [['ArrowLeft',5], ['ArrowLeft',4], ['ArrowRight',5]]) {
+      await page.keyboard.press(key);
+      await check(await urlField.evaluate((input, expected) => document.activeElement === input && !input.readOnly && input.selectionStart === expected, caret), 'Arrow must move the URL caret without leaving the field.');
+    }
+    await page.keyboard.press('Escape');
+    await activate('#cancel-source-edit');
+    await activate('.source-open');
+    await shown('#setup-load-refresh');
+    providerFixed = true;
+    const beforeRefresh = count('/rest/v1/sources');
+    await page.keyboard.press('Enter');
     await shown('#home-view');
+    await check(count('/rest/v1/sources') > beforeRefresh, 'Recovery must fetch the updated profile before retrying.');
     const selected = await bootstrap();
     await check(selected.profile && selected.profile.id === profileId && selected.profile.source === 'cloud','Remote UUID must remain the selected cloud identity.');
     await check(selected.profiles.length === 2 && selected.profiles.every(row => row.source === 'cloud'),'Cloud onboarding must not create a LocalProfile clone.');
@@ -177,7 +210,7 @@ async (page) => {
     await activate('#home-live'); await shown('#guide-grid');
     await check(await page.locator('#guide-grid .guide-channel[data-nav]').count() === 40,'Real 161-channel M3U fixture must reach the bounded default TV guide.');
     await check(count('/auth/v1/signup') === 1,'Existing fixture anonymous session must be reused.');
-    phases.push('Claim→sole-profile automatic PIN gate; multiple profiles retain choice; complete free-account favorites/settings import before real M3U load/Home');
+    phases.push('Profile PIN and choice; failed source offers URL caret editing and panel recovery; updated M3U loads with profile data');
     await check(blocked.length === 0,'Unexpected remote HTTP was blocked: '+JSON.stringify(blocked));
     await check(browserErrors.length === 0,'Browser runtime errors: '+browserErrors.join('; '));
     return {status:'passed',phases,browserErrors,apiRequestCounts:Object.fromEntries([...new Set(requests.map(row=>row.path))].map(path=>[path,count(path)])),

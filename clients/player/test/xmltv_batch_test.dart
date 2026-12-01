@@ -93,11 +93,16 @@ void main() {
       String missingChannel() =>
           '<programme start="20240101120000 +0000" '
           'stop="20240101130000 +0000"><title>NoChannel</title></programme>';
+      String invalidDuration(String stop) =>
+          '<programme channel="tvg.one" start="20240101120000 +0000" '
+          'stop="$stop +0000"><title>Invalid duration</title></programme>';
 
       final bytes = xmltv(
         good('tvg.one', title: 'One') +
             missingStart('tvg.one') +
             missingChannel() +
+            invalidDuration('20240101120000') +
+            invalidDuration('20240101110000') +
             good('tvg.unknown', title: 'Unmapped') +
             good('tvg.one', title: 'Two'),
       );

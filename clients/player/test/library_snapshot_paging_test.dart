@@ -57,6 +57,10 @@ class _CountingDatabase implements AppDatabase {
       delegate.sourceCacheIdentityMatches(sourceId, identity);
 
   @override
+  Future<DateTime?> lastCatalogSynced(String sourceId, ContentKind kind) =>
+      delegate.lastCatalogSynced(sourceId, kind);
+
+  @override
   Future<List<MediaItem>> readMediaItems(
     String sourceId,
     ContentKind kind, {

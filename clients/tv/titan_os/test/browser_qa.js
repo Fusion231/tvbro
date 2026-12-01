@@ -12,13 +12,23 @@ async (page) => {
     if (/^Failed to load resource: net::ERR_(FAILED|ABORTED)$/.test(message.text())) return;
     consoleErrors.push(message.text());
   });
-  await page.route('**/*', route => {
+  const provider = 'https://titan-playlist.audit.invalid';
+  const cors = {'Access-Control-Allow-Origin':origin, 'Access-Control-Expose-Headers':'Retry-After, Content-Encoding'};
+  await page.route('**/*', async route => {
     const url = new URL(route.request().url());
+    if (url.origin === provider) {
+      const response = await page.request.get(origin + url.pathname + url.search);
+      if (url.pathname === '/fixture/playlist.m3u') {
+        downloads.push('playlist');
+        return route.fulfill({status:response.status(), contentType:'text/plain',
+          headers:cors, body:(await response.text()).replaceAll(origin, provider)});
+      }
+      return route.fulfill({response, headers:{...response.headers(), ...cors}});
+    }
     if (url.origin !== origin) {
       blockedExternalRequests.push(url.origin);
       return route.abort();
     }
-    if (url.pathname === '/fixture/playlist.m3u') downloads.push('playlist');
     return route.continue();
   });
   // Only the TV's final native exit is replaced. Storage/media/core/UI stay real.
@@ -28,13 +38,13 @@ async (page) => {
   });
   await page.goto(origin);
   await page.locator('#language-view').waitFor({state:'visible'});
-  const saved = await page.evaluate(async origin => {
+  const saved = await page.evaluate(async provider => {
     const api = window.TVBroSamsungPlatform;
     if (window.tizen || window.webapis || window.webOS) throw Error('Foreign TV SDK must not be present');
     if (document.querySelectorAll('video').length !== 1 || document.querySelector('object[type="application/avplayer"]')) throw Error('Exactly one Titan HTML5 video expected');
     if (!window.isSecureContext || !window.crypto.subtle) throw Error('Actual WebCrypto requires a secure loopback context');
     const created = await api.query('profiles.create', {name:'Titan restart QA'});
-    const source = {id:'titan-persistence',kind:'m3u',label:'Titan channels',fields:{playlistUrl:origin+'/fixture/playlist.m3u'},settings:{}};
+    const source = {id:'titan-persistence',kind:'m3u',label:'Titan channels',fields:{playlistUrl:provider+'/fixture/playlist.m3u'},settings:{}};
     await api.query('sources.add', {config:source});
     const catalog = await api.query('sources.load', {id:source.id});
     if (catalog.channels.length !== 161 || catalog.channels[0].name !== 'Kanał 1') throw Error('Canonical M3U parser did not load the synthetic provider');
@@ -69,7 +79,7 @@ async (page) => {
     const probe = await crypto.subtle.encrypt({name:'AES-GCM',iv}, records.key, new TextEncoder().encode('Titan persistent key QA'));
     return {profileId:created.profile.id,channels:catalog.channels.length,favorites:await api.query('favorites.list'),
       keyProbe:{iv:[...iv],ciphertext:[...new Uint8Array(probe)]},protectedStorage:true};
-  }, origin);
+  }, provider);
   const downloadsBeforeRestart = downloads.length;
   if (downloadsBeforeRestart !== 1) throw Error('Expected one real synthetic playlist transfer');
   await page.reload();

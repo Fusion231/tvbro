@@ -169,6 +169,44 @@ LiveZapController _controller({
 }
 
 void main() {
+  for (final (kind, delay) in [
+    (SourceKind.m3u, 350),
+    (SourceKind.xtream, 350),
+    (SourceKind.stalker, 600),
+  ]) {
+    testWidgets(
+      '${kind.name} waits only its settle window before opening the last channel',
+      (tester) async {
+        final config = SourceConfig(
+          id: 'src',
+          kind: kind,
+          label: 'src',
+          fields: const {},
+        );
+        final catalog = _FakeCatalog();
+        final controller = LiveZapController(
+          entries: zapEntriesOf(
+            [_channel('a'), _channel('b'), _channel('c')],
+            config: config,
+            sourceName: config.label,
+          ),
+          initialIndex: 0,
+          catalog: catalog,
+        );
+        addTearDown(controller.dispose);
+        final surface = _Surface()..attach(controller);
+        controller.channelUp();
+        await tester.pump(const Duration(milliseconds: 100));
+        controller.channelUp();
+        await tester.pump(Duration(milliseconds: delay - 1));
+        expect(catalog.resolved, isEmpty);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(catalog.resolved, ['src/c']);
+        expect(surface.events, ['stop', 'changed c', 'play c']);
+      },
+    );
+  }
+
   group('lighter channel switch', () {
     test('stops before resolve, supports outside range and last-channel recall', () async {
       final catalog = _FakeCatalog();

@@ -9,7 +9,7 @@ const acorn = require('acorn');
 
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const names = ['renderGuide', 'createGuideRow', 'groupGuideProgrammes', 'sameGuideProgrammes',
-  'rememberGuideProgrammes', 'cachedGuideProgrammes', 'guideWindowChannels', 'onGuideScroll',
+  'rememberGuideProgrammes', 'guideWindowChannels', 'onGuideScroll',
   'fetchGuide', 'renderChannels', 'showGuide', 'moveGuideRow', 'loadNowNext', 'visibleNowNextChannels', 'onChannelListScroll'];
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
@@ -22,7 +22,7 @@ function harness(count = 10000) {
     constructor(tag, className, text) {
       this.tagName = tag; this.className = className || ''; this.textContent = text || ''; this.children = [];
       this.style = {}; this.attributes = {}; this.scrollTop = 0; this.clientHeight = 260; this.value = '';
-      this.classList = {toggle:(value, enabled) => {
+      this.classList = {contains:value => this.className.split(' ').includes(value), toggle:(value, enabled) => {
         const classes = this.className.split(' ').filter(name => name && name !== value);
         if (enabled) classes.push(value); this.className = classes.join(' ');
       }};
@@ -71,7 +71,7 @@ function harness(count = 10000) {
     guideFilter:'all', guideVisible:true, guideData:Object.create(null), guideDataOrder:[], guideDataRange:'',
     channels, filtered:channels, categories:[], category:null, page:0};
   const env = {view, Promise, Math, Number, String, Object, Date, dialogs:[], guideRowHeight:52, guideWindowSize:40,
-    guideScrollTimer:null, guidePaintScheduled:false, guideRenderState:null, guideStart:null, pageSize:80, uiLanguage:'en',
+    guideScrollTimer:null, guideClockTimer:null, guidePaintScheduled:false, guideRenderState:null, guideStart:null, pageSize:80, uiLanguage:'en',
     channelNowNextTimer:null, nowNextStart:null,
     document:{activeElement:null},
     window:{requestAnimationFrame(callback) { frames.push(callback); },
@@ -103,7 +103,7 @@ function harness(count = 10000) {
       }));
     },
     paint() { while (frames.length) frames.shift()(); },
-    render() { const channels = env.guideWindowChannels(); env.renderGuide(channels, env.cachedGuideProgrammes(channels), from, from + 7200000); }};
+    render() { env.renderGuide(env.guideWindowChannels(), from, from + 7200000); }};
 }
 
 test('guide programme partitioning scans each programme once with a 10k-channel catalogue', () => {
@@ -112,6 +112,68 @@ test('guide programme partitioning scans each programme once with a 10k-channel 
   kit.env.rememberGuideProgrammes(selected, programmes);
   assert.equal(counter.reads, programmes.length);
   assert.equal(kit.view.guideData['channel-39'].length, 6);
+});
+
+test('guide rendering uses the cached programme groups without repartitioning', () => {
+  const kit = harness(), selected = kit.view.channels.slice(0,40), counter = {reads:0};
+  kit.env.rememberGuideProgrammes(selected, kit.programmes(selected, 6, counter));
+  counter.reads = 0;
+  kit.render();
+  assert.equal(kit.nodes.get('guide-rows').children.length, 40);
+  assert.equal(counter.reads, 0);
+});
+
+test('guide painting skips the hidden channel list and unchanged programme styles', () => {
+  const kit = harness(), selected = kit.view.channels.slice(0,40);
+  let now = kit.from + 1000;
+  kit.env.Date = class extends Date { static now() { return now; } };
+  kit.view.preview = true;
+  kit.view.channel = selected[1];
+  kit.env.rememberGuideProgrammes(selected, kit.programmes(selected));
+  let listRefreshes = 0;
+  kit.env.refreshChannelRows = () => { listRefreshes++; };
+  kit.render();
+  assert.equal(listRefreshes, 0);
+  const playing = kit.env.guideRenderState.records['channel-1'].row.firstChild;
+  assert.match(playing.className, /\bis-playing\b/);
+  let styleUpdates = 0;
+  for (const row of Object.values(kit.env.guideRenderState.records)) {
+    for (const entry of row.programmeNodes) {
+      entry.node.classList.toggle = () => { styleUpdates++; };
+    }
+  }
+  kit.render();
+  assert.equal(styleUpdates, 0);
+  now += 20 * 60000;
+  kit.render();
+  assert.equal(styleUpdates, 80);
+});
+
+test('the open guide advances current programmes without input or provider requests', () => {
+  const kit = harness(1);
+  let now = kit.from + 20 * 60000 - 1000;
+  kit.env.Date = class extends Date { static now() { return now; } };
+  kit.env.rememberGuideProgrammes(kit.view.channels, kit.programmes(kit.view.channels));
+  kit.render();
+  const records = kit.env.guideRenderState.records;
+  const [first, second] = records['channel-0'].programmeNodes;
+  assert.ok(first.node.classList.contains('is-current'));
+  const timer = [...kit.timers].find(([, value]) => value.delay === 1000);
+  assert.ok(timer, 'the clock schedules the next minute boundary');
+
+  now += 1000;
+  kit.timers.delete(timer[0]);
+  timer[1].callback();
+
+  assert.equal(first.node.classList.contains('is-current'), false);
+  assert.ok(second.node.classList.contains('is-current'));
+  assert.equal(kit.calls.length, 0);
+
+  kit.view.guideVisible = false;
+  const [nextId, next] = [...kit.timers][0];
+  kit.timers.delete(nextId);
+  next.callback();
+  assert.equal(kit.timers.size, 0);
 });
 
 test('a completed background refresh retains visible EPG until its replacement is read', async () => {

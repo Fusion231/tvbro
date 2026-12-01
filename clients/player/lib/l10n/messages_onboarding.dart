@@ -206,6 +206,13 @@ const polishOnboardingMessages = <String, String>{
   'Choose what you want to do. Nothing is transferred until you confirm.':
       'Co chcesz zrobić? Dane przeniesiemy dopiero po Twoim potwierdzeniu.',
   'Download from panel': 'Pobierz z panelu',
+  'Download again from panel': 'Pobierz ponownie z panelu',
+  'Changed the source in the panel? Download the updated profile and try again.':
+      'Źródło zostało poprawione w panelu? Pobierz zaktualizowany profil i spróbuj ponownie.',
+  'This device is no longer paired with the panel.':
+      'To urządzenie nie jest już połączone z panelem.',
+  'This profile is no longer available in the panel.':
+      'Ten profil nie jest już dostępny w panelu.',
   'Upload from this device': 'Wyślij z tego urządzenia',
   'Choose a saved profile and preview its playlists before downloading.':
       'Wybierz zapisany profil i sprawdź jego listy przed pobraniem.',

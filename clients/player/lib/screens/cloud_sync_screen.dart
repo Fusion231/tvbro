@@ -31,6 +31,7 @@ class CloudSyncScreen extends StatefulWidget {
   final SourceStore store;
   final AppDatabase db;
   final bool onboarding;
+  final String? reloadProfileId;
 
   /// Inject a fake in tests; defaults to the live Supabase-backed [CloudSync].
   final CloudSync? sync;
@@ -41,6 +42,7 @@ class CloudSyncScreen extends StatefulWidget {
     required this.db,
     this.sync,
     this.onboarding = false,
+    this.reloadProfileId,
   });
 
   @override
@@ -52,7 +54,8 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   bool _loading = true;
   bool _pairingOnboarding = false;
-  bool get _isOnboarding => widget.onboarding || _pairingOnboarding;
+  bool get _isOnboarding =>
+      widget.onboarding || _pairingOnboarding || widget.reloadProfileId != null;
   bool _paired = false;
   bool _busy = false;
   bool _committing = false;
@@ -122,12 +125,18 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       await _sync.ensureAnonSession();
       if (await _sync.isPaired()) {
         if (mounted) setState(() => _paired = true);
-        await _loadProfiles();
+        if (widget.reloadProfileId == null) await _loadProfiles();
         if (_isOnboarding && mounted) {
           // A PIN dialog can wait for user input; show the paired screen
           // behind it instead of keeping the loading indicator running.
           setState(() => _loading = false);
           await _refreshOnboarding();
+        }
+      } else if (widget.reloadProfileId != null) {
+        if (mounted) {
+          setState(
+            () => _error = tr('This device is no longer paired with the panel.'),
+          );
         }
       } else {
         // First pairing on an empty device is still initial setup, even when
@@ -145,12 +154,16 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
   /// A sole onboarding profile needs no extra choice; multiple profiles do.
   Future<void> _loadProfiles() async {
     final profiles = await _sync.listProfiles();
-    var active = _activeProfileId;
+    final reloadProfileId = widget.reloadProfileId;
+    var active = reloadProfileId ?? _activeProfileId;
     if (!_isOnboarding && active == null) {
       active = await _sync.activeProfileId();
     }
     if (!profiles.any((p) => p.id == active)) active = null;
-    if (_isOnboarding && active == null && profiles.length == 1) {
+    if (_isOnboarding &&
+        reloadProfileId == null &&
+        active == null &&
+        profiles.length == 1) {
       active = profiles.single.id;
     }
     if (!_isOnboarding && active == null && profiles.isNotEmpty) {
@@ -450,7 +463,14 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       final profile = _profiles
           .where((p) => p.id == _activeProfileId)
           .firstOrNull;
-      if (profile == null) return;
+      if (profile == null) {
+        if (widget.reloadProfileId != null) {
+          setState(
+            () => _error = tr('This profile is no longer available in the panel.'),
+          );
+        }
+        return;
+      }
       if (!await _unlockOnboardingProfile(profile)) {
         // Pairing may already select a server-side default profile. Without
         // a loaded local profile, keep Home from auto-importing it after a
@@ -531,7 +551,13 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         if (usable.isEmpty) {
           throw StateError('No usable sources');
         }
-        await widget.store.setActive(usable.first.id);
+        final previousActiveId = widget.reloadProfileId == null
+            ? null
+            : previous?.activeSourceId;
+        final active = usable
+            .where((source) => source.id == previousActiveId)
+            .firstOrNull;
+        await widget.store.setActive((active ?? usable.first).id);
         await _sync.pullMetadata(widget.store, profileId);
       });
       await _sync.pullFavorites(widget.store, profileId);
@@ -1068,7 +1094,13 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       canPop: !_committing,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(tr(_isOnboarding ? 'Download from cloud' : 'Cloud sync')),
+          title: Text(
+            tr(widget.reloadProfileId != null
+                ? 'Download again from panel'
+                : _isOnboarding
+                ? 'Download from cloud'
+                : 'Cloud sync'),
+          ),
         ),
         // Edge-to-edge (targetSdk 35+): keep the pairing/push controls clear of the
         // system bar.
@@ -1097,7 +1129,9 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (_paired)
+                              if (widget.reloadProfileId != null)
+                                ..._reloadProfileBody()
+                              else if (_paired)
                                 ...(_isOnboarding
                                     ? _onboardingBody()
                                     : _pairedBody())
@@ -1366,6 +1400,31 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       icon: const Icon(Icons.refresh),
       label: Text(tr('New code')),
     ),
+  ];
+
+  List<Widget> _reloadProfileBody() => [
+    if (_busy)
+      Semantics(liveRegion: true, child: Text(tr('Downloading your profile…')))
+    else ...[
+      if (_error == null)
+        Text(tr(
+          'Waiting for a playlist. Add a source in the panel or unlock its credentials, then refresh.',
+        )),
+      OutlinedButton.icon(
+        autofocus: true,
+        onPressed: _paired
+            ? _refreshOnboarding
+            : () {
+                setState(() {
+                  _loading = true;
+                  _error = null;
+                });
+                unawaited(_init());
+              },
+        icon: const Icon(Icons.cloud_download_outlined),
+        label: Text(tr('Download again from panel')),
+      ),
+    ],
   ];
 
   List<Widget> _onboardingBody() => [

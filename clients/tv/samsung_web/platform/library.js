@@ -1664,6 +1664,8 @@
         check(expected);
         if (ticket !== guideTicket) throw error('Wczytywanie anulowano.', 'cancelled');
         return invoke('epgMapping.set',{overrides:overrides},source).then(function () {
+          // A fresh canonical feed is already read by epg for this window.
+          if (source.guideLoaded && !guideFailure && !(source.epgRetryAt > now()) && source.epgNextRefreshAt > now()) return null;
           return source.guideRestored || source.guideLoaded ? invoke('epgCached', request, source).catch(function () { return null; }) : null;
         });
       }).then(function (programmes) {
@@ -2000,6 +2002,7 @@
         var playbackContext = !args.programme && args.item && active.config.kind === 'xtream' &&
           (content.kind === 'movie' || content.kind === 'episode') && stream.isLive === false
           ? {headerPolicy:'xtream-vod-default'} : null;
+        if (requiresHttpsProvider && active.config.kind === 'stalker') playbackContext = {headerPolicy:'stalker-browser'};
         return options.openStream(stream, args.rect, {bufferPreset:buffer==='stable' && (bufferCapabilities.bufferPresets || ['default']).indexOf('stable')>=0?'stable':'default',quality:'auto'}, function () { return request === playRevision; }, playbackContext).then(function () {
           if (request !== playRevision) throw error('Odtwarzanie anulowano.', 'cancelled');
           return restorePlaybackPreferences(preferences).then(function () {if (args.resumeMode === 'resume' && position.position > 0 && !stream.isLive) return player.seek(position.position);});

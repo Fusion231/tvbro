@@ -78,6 +78,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool _preloadingContent = false;
   bool _checkingSource = false;
   String? _preloadError;
+  String? _preloadCloudProfileId;
   bool _preloadCanRetry = true;
   String? _libraryWarning;
   VoidCallback? _removeDeferredGuideListener;
@@ -501,6 +502,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final preloadContent =
         cfg != null &&
         (forcePreload || !await widget.db.hasLibraryContent(cfg.id));
+    final cloudProfileId = preloadContent && cfg.kind != SourceKind.demo
+        ? await _cachedPreloadProfileId()
+        : null;
     final metadata = await widget.store.metadataConfig();
     final profileSetupRequired = cfg == null
         ? await _hasPendingLocalProfileSetup()
@@ -539,6 +543,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             );
       _profileSetupRequired = profileSetupRequired;
       _preloadingContent = preloadContent;
+      _preloadCloudProfileId = cloudProfileId;
       _checkingSource = preloadContent && !sharedPlaylist;
       _preloadEpgReady = null;
       _preloadEpgMessage = null;
@@ -745,8 +750,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (capabilitiesOf(repo.source).epg != CapabilityAvailability.supported) {
       return null;
     }
-    final guide = await repo.nowNext();
-    if (guide.now.isEmpty && guide.next.isEmpty) {
+    if (!await repo.db.hasCurrentOrUpcomingEpg(repo.source.id, DateTime.now())) {
       return tr(
         'The source returned no current program information. Check EPG settings or try again later.',
       );
@@ -1008,8 +1012,31 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     await _loadActive();
   }
 
-  Future<void> _addUsingPhone() async {
-    if (!await authorizeParentalSettings(context) || !mounted) return;
+  Future<String?> _cachedPreloadProfileId() async {
+    if (!CloudConfig.isConfigured) return null;
+    const profiles = LocalProfileStore();
+    try {
+      if (await profiles.activeId() != null || await profiles.ownerless()) {
+        return null;
+      }
+      return await (widget.sync?.cachedProfileId() ??
+          CloudSync.readCachedProfileId());
+    } catch (_) {
+      DiagnosticsLog.instance.add(
+        'cloud',
+        'cached preload profile unavailable',
+      );
+      return null;
+    }
+  }
+
+  Future<void> _addUsingPhone({String? reloadProfileId}) async {
+    if (_editingSources ||
+        !await authorizeParentalSettings(context) ||
+        !mounted ||
+        _editingSources) {
+      return;
+    }
     await _pauseCloudAutoSync();
     if (!mounted) return;
     final complete = await Navigator.of(context).push<bool>(
@@ -1018,13 +1045,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           store: widget.store,
           db: widget.db,
           onboarding: true,
+          reloadProfileId: reloadProfileId,
+          sync: widget.sync,
         ),
       ),
     );
     if (!mounted) return;
     _editingSources = false;
     if (complete == true) {
-      await _loadActive();
+      await _loadActive(forcePreload: reloadProfileId != null);
     } else {
       unawaited(_startCloudAutoSync());
     }
@@ -1034,8 +1063,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (!await authorizeParentalSettings(context) || !mounted) return;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) =>
-            EditSourceScreen(store: widget.store, existing: _config),
+        builder: (_) => EditSourceScreen(
+          store: widget.store,
+          existing: _config,
+          focusProviderAddress: true,
+        ),
       ),
     );
     if (saved == true && mounted) await _loadActive(forcePreload: true);
@@ -1173,6 +1205,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 epgMessage: _preloadEpgMessage,
                 connecting: _checkingSource,
                 error: _preloadError,
+                onReloadProfile: _preloadCloudProfileId == null
+                    ? null
+                    : () => unawaited(
+                        _addUsingPhone(reloadProfileId: _preloadCloudProfileId),
+                      ),
                 onEditSource: () => unawaited(_editPreloadSource()),
                 onRetry: _preloadCanRetry
                     ? () => unawaited(_loadActive(forcePreload: true))

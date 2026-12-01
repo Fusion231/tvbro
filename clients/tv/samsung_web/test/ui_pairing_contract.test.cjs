@@ -11,7 +11,7 @@ const acorn = require('acorn');
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' &&
-  ['chooseCloudProfile', 'pairingAction'].includes(node.id.name)).map(node => source.slice(node.start, node.end)).join('\n');
+  ['chooseCloudProfile', 'pairingAction', 'reloadSetupProfile'].includes(node.id.name)).map(node => source.slice(node.start, node.end)).join('\n');
 
 function harness({sources = [], paired = false, onboarding = false, profiles = []} = {}) {
   const calls = [], dialogs = [], nodes = {}, applied = [];
@@ -77,4 +77,43 @@ test('multiple onboarding profiles still wait for an explicit choice', async () 
   await kit.environment.pairingAction('get');
   assert.equal(kit.dialogs.length, 1); assert.equal(kit.completed, 0);
   assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get','pairing.profiles']);
+});
+
+test('onboarding recovery downloads the same cloud profile and loads the returned source', async () => {
+  const kit = harness();
+  const bad = {id:'bad',kind:'m3u'}, corrected = {id:'corrected',kind:'m3u'};
+  Object.assign(kit.view, {screen:'sources', request:0, profile:{id:'cloud',source:'cloud'}, setupLoad:{error:true,config:bad}});
+  const loads = [];
+  Object.assign(kit.environment, {
+    busy(value) { kit.view.busy = value; },
+    status(value, error) { kit.view.setupLoad.error = !!error; },
+    report() { kit.view.setupLoad.error = true; },
+    focusSetupRecovery() {},
+    applyBootstrap(data) { kit.view.sources = data.sources; kit.view.activeSourceId = data.activeSourceId; },
+    loadSource(config) { loads.push(config); },
+  });
+  const query = kit.environment.query;
+  kit.environment.query = (action, args) => {
+    if (action === 'pairing.download' && kit.calls.length === 0) {
+      kit.calls.push({action,args});
+      return Promise.reject(new Error('offline'));
+    }
+    return query(action, args);
+  };
+  await kit.environment.reloadSetupProfile();
+  assert.equal(kit.view.setupLoad.config, bad);
+  assert.equal(kit.view.setupLoad.error, true);
+  assert.equal(kit.view.busy, false);
+  assert.deepEqual(loads, []);
+
+  const pending = kit.environment.reloadSetupProfile();
+  await Promise.resolve();
+  await kit.environment.reloadSetupProfile();
+  assert.deepEqual(JSON.parse(JSON.stringify(kit.calls)), [
+    {action:'pairing.download',args:{profileId:'cloud'}},
+    {action:'pairing.download',args:{profileId:'cloud'}},
+  ]);
+  kit.finishDownload({onboardingReady:true, sources:[corrected], activeSourceId:'corrected'});
+  await pending;
+  assert.deepEqual(loads, [corrected]);
 });

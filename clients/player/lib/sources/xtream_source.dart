@@ -737,7 +737,10 @@ class XtreamSource
   }
 
   @override
-  Future<MediaItem> mediaDetails(MediaItem item) async {
+  Future<MediaItem> mediaDetails(
+    MediaItem item, {
+    bool allowFallback = true,
+  }) async {
     final action = switch (item.kind) {
       ContentKind.movie => 'get_vod_info',
       ContentKind.series => 'get_series_info',
@@ -745,7 +748,27 @@ class XtreamSource
     };
     if (action == null) return item;
     final idParam = item.kind == ContentKind.movie ? 'vod_id' : 'series_id';
-    final r = await _api({'action': action, idParam: item.id});
+    final Object? r;
+    try {
+      r = await _api({'action': action, idParam: item.id});
+    } catch (error) {
+      if (!allowFallback) rethrow;
+      final httpFailure = error is StateError &&
+          RegExp(r'^HTTP \d{3} from ').hasMatch(error.message.toString());
+      if (!httpFailure &&
+          error is! FormatException &&
+          error is! HttpWorkloadException &&
+          error is! ProviderRequestBlocked &&
+          !isTransientNetworkError(error)) {
+        rethrow;
+      }
+      DiagnosticsLog.instance.add(
+        'xtream',
+        '$action unavailable (${error.runtimeType})',
+      );
+      // The catalog item can still be enriched by the metadata providers.
+      return item;
+    }
     final details = r is Map ? Map<String, dynamic>.from(r) : const {};
     final info = details['info'] is Map
         ? Map<String, dynamic>.from(details['info'] as Map)

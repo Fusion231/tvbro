@@ -666,6 +666,47 @@ void main() {
   });
 
   group('credential fields', () {
+    testWidgets('editing an existing host uses URL input and retains the caret', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EditSourceScreen(
+            store: SourceStore(),
+            existing: xtream('one'),
+            focusProviderAddress: true,
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final host = find.byWidgetPredicate(
+        (w) => w is TvTextField && w.label == 'Host',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settle(tester);
+      final editor = find.descendant(
+        of: host,
+        matching: find.byType(EditableText),
+      );
+      final field = tester.widget<EditableText>(editor);
+      field.controller.selection = const TextSelection.collapsed(offset: 6);
+      for (final (key, position) in [
+        (LogicalKeyboardKey.arrowLeft, 5),
+        (LogicalKeyboardKey.arrowLeft, 4),
+        (LogicalKeyboardKey.arrowRight, 5),
+      ]) {
+        await tester.sendKeyEvent(key);
+        expect(field.controller.selection.baseOffset, position);
+        expect(field.focusNode.hasPrimaryFocus, isTrue);
+      }
+      expect(
+        tester.testTextInput.setClientArgs!['inputType']['name'],
+        'TextInputType.url',
+      );
+      expect(tester.testTextInput.setClientArgs!['autocorrect'], isFalse);
+    });
+
     testWidgets('username is readable; password is masked', (tester) async {
       final store = SourceStore();
 

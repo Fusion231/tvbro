@@ -521,6 +521,7 @@ class WikimediaClient extends MetadataProvider {
         _http.getUrl(
           Uri.https(host, '/w/api.php', {
             ...query,
+            'origin': '*',
             'format': 'json',
             'formatversion': '2',
           }),

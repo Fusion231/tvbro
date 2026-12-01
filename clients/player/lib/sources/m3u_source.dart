@@ -618,6 +618,9 @@ class M3uSource
         }
       }
       parser.finish();
+      if (parser.rejectedRows != 0) {
+        throw const FormatException('Incomplete M3U playlist entry');
+      }
       if (parser.batchLength != 0) yield parser.takeBatch();
     }
 
@@ -897,7 +900,10 @@ class _M3uPlaylistParser {
     }
     if (line.startsWith('#EXTINF')) {
       hasPlaylistMarker = true;
-      if (_name != null) entryUserAgent = entryReferer = null;
+      if (_name != null) {
+        rejectedRows++;
+        entryUserAgent = entryReferer = null;
+      }
       _tvgId = _attr(line, 'tvg-id');
       _logo = _attr(line, 'tvg-logo');
       _group = _attr(line, 'group-title');
