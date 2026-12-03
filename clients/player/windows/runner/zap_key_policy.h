@@ -42,17 +42,10 @@ enum class ZapKeyAction {
   kPreviousChannel,
   kOpenList,
   kCloseList,
-  // Quick list open: move the cursor by [ZapKeyDecision::delta] rows. Separate
-  // from [kChannelUp]/[kChannelDown] because the two diverge while the list is
-  // on screen — D-pad Up must move the highlight *up*, while CHANNEL_UP still
-  // means "the next channel", which is the next row *down* (docs/player.md,
-  // "While the list is open, it owns navigation").
-  kMove,
-  // Right inside the quick list: one rung *down* the mode stack. Separate from
-  // [kActivate] because in the channels mode OK plays while Right opens that
-  // channel's schedule — giving Right its own string keeps this surface
-  // mode-blind, which it has to be: Dart owns the mode stack.
-  kDescend,
+  kArrowUp,
+  kArrowDown,
+  kArrowLeft,
+  kArrowRight,
   kDigit,
   kActivate,
   kBack,
@@ -63,8 +56,6 @@ enum class ZapKeyAction {
 struct ZapKeyDecision {
   ZapKeyAction action = ZapKeyAction::kNone;
   int digit = -1;
-  // Signed row delta for [ZapKeyAction::kMove]; unused otherwise.
-  int delta = 0;
 
   // Whether the window procedure must consume this press (return 0).
   bool consumed() const { return action != ZapKeyAction::kNone; }
@@ -81,10 +72,14 @@ struct ZapKeyDecision {
         return "zap:list";
       case ZapKeyAction::kCloseList:
         return "zap:close";
-      case ZapKeyAction::kMove:
-        return "zap:move:" + std::to_string(delta);
-      case ZapKeyAction::kDescend:
-        return "zap:descend";
+      case ZapKeyAction::kArrowUp:
+        return "zap:arrow-up";
+      case ZapKeyAction::kArrowDown:
+        return "zap:arrow-down";
+      case ZapKeyAction::kArrowLeft:
+        return "zap:left";
+      case ZapKeyAction::kArrowRight:
+        return "zap:right";
       case ZapKeyAction::kDigit:
         return "zap:digit:" + std::to_string(digit);
       case ZapKeyAction::kActivate:
@@ -147,16 +142,6 @@ inline int ZapDigitOf(int virtual_key) {
   return -1;
 }
 
-// A cursor move of [delta] rows. Written as a helper rather than an aggregate
-// initialiser so no call site has to remember that `digit` sits between the
-// action and the delta.
-inline ZapKeyDecision ZapMoveDecision(int delta) {
-  ZapKeyDecision decision;
-  decision.action = ZapKeyAction::kMove;
-  decision.delta = delta;
-  return decision;
-}
-
 // @param virtual_key       the `WM_KEYDOWN` wParam.
 // @param zap_active        a live route with a zap controller behind it. VOD,
 //                          and a live route opened without one (the EPG grid's
@@ -180,19 +165,29 @@ inline ZapKeyDecision ZapMoveDecision(int delta) {
 // @param quick_list_open   the quick list is on screen. Read from the native
 //                          mirror of `setQuickList`'s `open` — the same
 //                          synchronous-decision reason `digits_pending` is a
-//                          mirror. While it is set the list **owns
-//                          navigation** (docs/player.md): every arrow means a
-//                          cursor move, not a channel change, and the chrome
-//                          test below no longer applies, because a list on
-//                          screen is unambiguous whether the bars are up or
-//                          not — handing Up to the control row there would
-//                          move two cursors with one press.
+//                          mirror. While the list is open, Dart owns D-pad
+//                          navigation even if the chrome is also visible.
 inline ZapKeyDecision DecideZapKey(
     int virtual_key, bool zap_active, bool controls_visible,
     bool digits_pending, bool is_repeat, bool quick_list_open,
     bool quick_list_enabled = kZapQuickListEnabled) {
   if (!zap_active) {
     return ZapKeyDecision{};
+  }
+
+  if (quick_list_enabled && (quick_list_open || !controls_visible)) {
+    switch (virtual_key) {
+      case kZapVkUp:
+        return ZapKeyDecision{ZapKeyAction::kArrowUp};
+      case kZapVkDown:
+        return ZapKeyDecision{ZapKeyAction::kArrowDown};
+      case kZapVkLeft:
+        return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
+                         : ZapKeyDecision{ZapKeyAction::kArrowLeft};
+      case kZapVkRight:
+        return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
+                         : ZapKeyDecision{ZapKeyAction::kArrowRight};
+    }
   }
 
   if (quick_list_open && quick_list_enabled) {
@@ -205,13 +200,6 @@ inline ZapKeyDecision DecideZapKey(
                        : ZapKeyDecision{ZapKeyAction::kDigit, list_digit};
     }
     switch (virtual_key) {
-    case kZapVkUp:
-      // Repeats pass: holding an arrow is how a 250k-row list is scanned, and
-      // the cursor clamps at both ends rather than wrapping.
-      return ZapMoveDecision(-1);
-    case kZapVkDown:
-      return ZapMoveDecision(1);
-    case kZapVkLeft:
     case kZapVkEscape:
     case kZapVkBack:
       // One rung up the mode stack, and at the top it closes. Ahead of the
@@ -220,9 +208,6 @@ inline ZapKeyDecision DecideZapKey(
       // "The in-player quick list").
       return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
                        : ZapKeyDecision{ZapKeyAction::kBack};
-    case kZapVkRight:
-      return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
-                       : ZapKeyDecision{ZapKeyAction::kDescend};
     case kZapVkReturn:
     case kZapVkSelect:
       return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
@@ -304,13 +289,6 @@ inline ZapKeyDecision DecideZapKey(
     // Holding it would toggle back and forth; one press, one swap.
     return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
                      : ZapKeyDecision{ZapKeyAction::kPreviousChannel};
-  }
-  if (virtual_key == kZapVkLeft) {
-    if (!quick_list_enabled) {
-      return ZapKeyDecision{};
-    }
-    return is_repeat ? ZapKeyDecision{ZapKeyAction::kSwallow}
-                     : ZapKeyDecision{ZapKeyAction::kOpenList};
   }
   return ZapKeyDecision{};
 }

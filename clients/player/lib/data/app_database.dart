@@ -109,7 +109,7 @@ class AppDatabase {
   /// branch in between over a schema that may already have the change, so each
   /// branch must be idempotent (`CREATE TABLE/INDEX IF NOT EXISTS`, the
   /// `_isDuplicateColumn` guard).
-  static const schemaVersion = 19;
+  static const schemaVersion = 20;
 
   static Future<AppDatabase> open() async {
     // Desktop platforms use the FFI implementation; mobile uses the plugin.
@@ -361,6 +361,9 @@ class AppDatabase {
           if (oldV < 19) {
             await _addSourceCacheIdentityColumn(db);
           }
+          if (oldV < 20) {
+            await _removeTmdbMetadata(db);
+          }
         },
       ),
     );
@@ -372,6 +375,49 @@ class AppDatabase {
       ),
     );
     return AppDatabase._(db, vault, search);
+  }
+
+  static Future<void> _removeTmdbMetadata(DatabaseExecutor db) async {
+    final tables = await db.query(
+      'sqlite_master',
+      columns: ['name'],
+      where: "type = 'table'",
+    );
+    final tableNames = tables.map((row) => row['name']).toSet();
+    for (final table in const ['external_metadata', 'media_enrichment']) {
+      if (tableNames.contains(table)) {
+        await db.delete(table, where: "provider = 'tmdb'");
+      }
+    }
+    if (!tableNames.contains('media_items')) return;
+
+    // Enrichment overwrote display fields. Refresh the affected catalogues
+    // from IPTV to recover their original values, including series children.
+    final affected = await db.rawQuery('''
+      SELECT DISTINCT source_id, CASE WHEN kind = 'movie' THEN 'movie'
+        ELSE 'series' END AS root_kind
+      FROM media_items
+      WHERE kind IN ('movie', 'series', 'season', 'episode')
+        AND extra LIKE '%"tmdb":{%'
+    ''');
+    for (final row in affected) {
+      final kinds = row['root_kind'] == 'movie'
+          ? "('movie')"
+          : "('series', 'season', 'episode')";
+      for (final table in const [
+        'media_items',
+        'media_sync',
+        'media_page_state',
+        'catalog_sync',
+      ]) {
+        if (!tableNames.contains(table)) continue;
+        await db.delete(
+          table,
+          where: 'source_id = ? AND kind IN $kinds',
+          whereArgs: [row['source_id']],
+        );
+      }
+    }
   }
 
   static Future<void> _createEpgMappings(DatabaseExecutor db) async {
@@ -2220,6 +2266,7 @@ class AppDatabase {
     ContentKind kind, {
     String? categoryId,
     String? parentId,
+    int? limit,
   }) async {
     final where = StringBuffer('source_id = ? AND kind = ?');
     final args = <Object?>[sourceId, kind.name];
@@ -2238,6 +2285,7 @@ class AppDatabase {
         where: where.toString(),
         whereArgs: args,
         orderBy: 'display_order, title',
+        limit: limit,
       );
       return _readOrderedMediaItems(
         txn,
@@ -3724,40 +3772,108 @@ class AppDatabase {
     ];
   }
 
+  Future<bool> fillSelectedChannelEpg(
+    String sourceId,
+    String channelId,
+    DateTime now,
+    List<Programme> programmes, {
+    required String? expectedCacheIdentity,
+    required int offsetMinutes,
+  }) => _db.transaction((txn) async {
+    if (expectedCacheIdentity != null &&
+        !await _sourceCacheIdentityMatches(txn, sourceId, expectedCacheIdentity)) {
+      return false;
+    }
+    final mapping = await txn.rawQuery(
+      'SELECT guide_id, offset_minutes FROM epg_channel_overrides '
+      'WHERE source_id = ? AND channel_id = ?',
+      [sourceId, channelId],
+    );
+    final setting = mapping.firstOrNull;
+    if (setting?['guide_id'] != null || (setting?['offset_minutes'] ?? 0) != offsetMinutes) return false;
+    final at = now.millisecondsSinceEpoch;
+    final current = await txn.rawQuery(
+      'SELECT 1 FROM programmes WHERE source_id = ? AND channel_id = ? '
+      'AND start <= ? AND stop > ? LIMIT 1', [sourceId, channelId, at, at],
+    );
+    if (current.isNotEmpty) return false;
+    var changed = false;
+    for (final p in programmes) {
+      if (p.channelId != channelId || !p.stop.isAfter(now)) continue;
+      final start = p.start.millisecondsSinceEpoch;
+      final stop = p.stop.millisecondsSinceEpoch;
+      final exists = await txn.rawQuery(
+        'SELECT 1 FROM programmes WHERE source_id = ? AND channel_id = ? '
+        'AND start < ? AND stop > ? LIMIT 1',
+        [sourceId, channelId, stop, start],
+      );
+      if (exists.isNotEmpty) continue;
+      final rowId = await txn.insert('programmes', {
+        'source_id': sourceId, 'channel_id': channelId, 'start': start,
+        'stop': stop, 'title': p.title, 'description': p.description,
+      });
+      if (_programmeSearch.engine == ProgrammeSearchEngine.tokens) {
+        final batch = txn.batch();
+        for (final term in ProgrammeSearchIndex.tokens('${p.title} ${p.description ?? ''}')) {
+          batch.insert('programme_search_terms', {
+            'term': term, 'programme_id': rowId,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+        await batch.commit(noResult: true);
+      }
+      changed = true;
+    }
+    return changed;
+  });
+
   Future<void> setEpgMapping(
     String sourceId,
     EpgChannelOverride override,
+  ) => setEpgMappings(sourceId, [override]);
+
+  Future<void> setEpgMappings(
+    String sourceId,
+    List<EpgChannelOverride> overrides,
   ) async {
-    if (override.channelId.isEmpty ||
-        (override.guideId == null) != (override.guideChannelId == null) ||
-        override.guideId == '' ||
-        override.guideChannelId == '' ||
-        override.offsetMinutes.abs() > 24 * 60) {
-      throw ArgumentError('Invalid guide mapping or time correction');
+    if (overrides.isEmpty) return;
+    final ids = <String>{};
+    for (final override in overrides) {
+      if (override.channelId.isEmpty ||
+          !ids.add(override.channelId) ||
+          (override.guideId == null) != (override.guideChannelId == null) ||
+          override.guideId == '' ||
+          override.guideChannelId == '' ||
+          override.offsetMinutes.abs() > 24 * 60) {
+        throw ArgumentError('Invalid guide mapping or time correction');
+      }
     }
     await _db.transaction((txn) async {
-      if (!override.hasBinding && override.offsetMinutes == 0) {
-        await txn.delete(
-          'epg_channel_overrides',
-          where: 'source_id = ? AND channel_id = ?',
-          whereArgs: [sourceId, override.channelId],
-        );
-      } else {
-        await txn.insert('epg_channel_overrides', {
-          'source_id': sourceId,
-          'channel_id': override.channelId,
-          'guide_id': override.guideId,
-          'guide_channel_id': override.guideChannelId,
-          'offset_minutes': override.offsetMinutes,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      final batch = txn.batch();
+      for (final override in overrides) {
+        if (!override.hasBinding && override.offsetMinutes == 0) {
+          batch.delete(
+            'epg_channel_overrides',
+            where: 'source_id = ? AND channel_id = ?',
+            whereArgs: [sourceId, override.channelId],
+          );
+        } else {
+          batch.insert('epg_channel_overrides', {
+            'source_id': sourceId,
+            'channel_id': override.channelId,
+            'guide_id': override.guideId,
+            'guide_channel_id': override.guideChannelId,
+            'offset_minutes': override.offsetMinutes,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
       }
       // Keep the last usable guide until its replacement is fully staged.
-      await txn.update(
+      batch.update(
         'sources',
         {'epg_synced_at': null},
         where: 'id = ?',
         whereArgs: [sourceId],
       );
+      await batch.commit(noResult: true);
     });
   }
 
@@ -4116,6 +4232,32 @@ class AppDatabase {
       [sourceId, t, sourceId, t, t],
     );
     return result.single['available'] == 1;
+  }
+
+  /// Stored channels with programmes, flagged when one is airing at [at].
+  Future<({Map<String, bool> channels, DateTime? latestStop})> epgCoverage(
+    String sourceId,
+    DateTime at,
+  ) async {
+    final time = at.millisecondsSinceEpoch;
+    final rows = await _db.rawQuery('''
+      SELECT channel_id,
+        MAX(CASE WHEN start <= ? AND stop > ? THEN 1 ELSE 0 END) AS airing,
+        MAX(stop) AS latest_stop
+      FROM programmes INDEXED BY idx_prog_lookup
+      WHERE source_id = ? GROUP BY channel_id
+    ''', [time, time, sourceId]);
+    final coverage = <String, bool>{};
+    int? latestStop;
+    for (final row in rows) {
+      coverage[row['channel_id'] as String] = row['airing'] == 1;
+      final stop = row['latest_stop'] as int;
+      if (latestStop == null || stop > latestStop) latestStop = stop;
+    }
+    return (
+      channels: coverage,
+      latestStop: latestStop == null ? null : DateTime.fromMillisecondsSinceEpoch(latestStop),
+    );
   }
 
   /// Current and next programme per channel at time [at].

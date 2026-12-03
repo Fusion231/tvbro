@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/data/media_info.dart';
 import 'package:iptvs/data/metadata_provider.dart';
 import 'package:iptvs/data/source_identity_migration.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -58,6 +59,44 @@ void main() {
           refreshedAt: DateTime(2026),
         ),
       );
+
+  test('TVmaze retains a series synopsis already supplied by IPTV', () async {
+    const item = MediaItem(
+      id: 'series-with-synopsis',
+      title: 'PL - Zmora',
+      kind: ContentKind.series,
+      description: 'Polski opis dostawcy.',
+    );
+    final source = DemoSource();
+    final repository = LibraryRepository(
+      source: source,
+      db: db,
+      metadataProvider: _EnglishTvmaze(),
+    );
+    final details = await repository.mediaDetails(item);
+    expect(details.description, item.description);
+    expect(details.extra['metadata']['tvmaze']['id'], 42);
+  });
+
+  test('recovers the IPTV synopsis from a cached TVmaze overwrite', () async {
+    const item = MediaItem(
+      id: 'legacy-overview',
+      title: 'PL - Zmora',
+      kind: ContentKind.series,
+      description: 'An English synopsis from TVmaze.',
+      extra: {
+        'details': {'info': {'plot': 'Zachowany polski opis IPTV.'}},
+        'metadata': {'tvmaze': {'overview': 'An English synopsis from TVmaze.'}},
+      },
+    );
+    final repository = LibraryRepository(
+      source: DemoSource(),
+      db: db,
+      metadataProvider: _EnglishTvmaze(),
+    );
+    final details = await repository.mediaDetails(item);
+    expect(details.description, 'Zachowany polski opis IPTV.');
+  });
 
   for (final kind in [ContentKind.movie, ContentKind.series]) {
     test(
@@ -340,6 +379,106 @@ void main() {
   );
 
   test(
+    'TVmaze fills a missing series cast and upgrades cached search data once',
+    () async {
+      const item = MediaItem(
+        id: 'series-without-cast',
+        title: 'Provider series',
+        kind: ContentKind.series,
+      );
+      await cache(item, complete: true);
+      await db.cacheExternalMetadata(
+        'demo',
+        item,
+        ExternalMetadata(
+          provider: 'tvmaze',
+          providerKey: '42',
+          payload: const {'id': 42},
+          refreshedAt: DateTime(2026),
+        ),
+      );
+      final free = _TmdbProvider(name: 'tvmaze');
+      final seriesRepo = LibraryRepository(
+        source: DemoSource(),
+        db: db,
+        metadataProviders: [provider, free],
+      );
+
+      final details = await seriesRepo.mediaDetails(item);
+      expect(details.title, 'Cached title');
+      expect(details.description, 'Cached synopsis');
+      expect(details.poster, 'https://images.test/cached.jpg');
+      expect(MediaInfo.fromItem(details).cast.single.name, 'Actor Name');
+      expect(free.searched, [item.id]);
+
+      final reopened = await seriesRepo.mediaDetails(item);
+      expect(MediaInfo.fromItem(reopened).cast.single.role, 'Lead');
+      expect(free.searched, [item.id]);
+    },
+  );
+
+  test(
+    'series fills release details and genres without replacing synopsis or artwork',
+    () async {
+      const item = MediaItem(
+        id: 'merged-series-fields',
+        title: 'Source series',
+        kind: ContentKind.series,
+      );
+      await db.cacheExternalMetadata(
+        'demo',
+        item,
+        ExternalMetadata(
+          provider: 'tmdb',
+          providerKey: '42',
+          title: 'Preferred title',
+          overview: 'Preferred synopsis',
+          poster: 'https://images.test/preferred.jpg',
+          payload: const {
+            'credits': {'cast': [{'name': 'First Actor'}]},
+          },
+          refreshedAt: DateTime(2026),
+        ),
+      );
+      final free = _TmdbProvider(name: 'tvmaze', fields: const {
+        'first_air_date': '2012-02-25',
+        'genres': ['Drama'],
+      });
+      final seriesRepo = LibraryRepository(
+        source: DemoSource(),
+        db: db,
+        metadataProviders: [provider, free],
+      );
+      for (var open = 0; open < 2; open++) {
+        final details = await seriesRepo.mediaDetails(item);
+        final info = MediaInfo.fromItem(details);
+        expect(details.title, 'Preferred title');
+        expect(details.description, 'Preferred synopsis');
+        expect(details.poster, 'https://images.test/preferred.jpg');
+        expect(info.releaseDate, '2012-02-25');
+        expect(info.genres, ['Drama']);
+        expect(info.cast.map((person) => person.name), ['First Actor', 'Actor Name']);
+      }
+      expect(free.searched, [item.id]);
+    },
+  );
+
+  test('an unmatched movie provider is not called again by a new repository', () async {
+    const item = MediaItem(id: 'unmatched-title', title: 'Movie', kind: ContentKind.movie);
+    final missing = _TmdbProvider()..noMatch = true;
+    for (var open = 0; open < 2; open++) {
+      final repo = LibraryRepository(
+        source: DemoSource(),
+        db: db,
+        metadataProviders: [missing],
+      );
+      final details = await repo.mediaDetails(item);
+      expect(details.extra['metadata'], isNull);
+    }
+    expect(missing.searched, [item.id]);
+  });
+
+  test(
     'TVmaze does not overwrite configured or cached visual metadata',
     () async {
       const item = MediaItem(
@@ -354,7 +493,7 @@ void main() {
         metadataProviders: [provider, free],
       );
       final details = await freeRepo.mediaDetails(item);
-      expect(free.searched, isEmpty);
+      expect(free.searched, [item.id]);
       final freeMetadata = ExternalMetadata(
         provider: 'tvmaze',
         providerKey: '900',
@@ -488,11 +627,12 @@ void main() {
 class _TmdbProvider implements MetadataProvider {
   final String name;
   final DateTime? refreshedAt;
+  final Map<String, dynamic> fields;
   final searched = <String>[];
   var fail = false;
   var noMatch = false;
 
-  _TmdbProvider({this.name = 'tmdb', this.refreshedAt});
+  _TmdbProvider({this.name = 'tmdb', this.refreshedAt, this.fields = const {}});
 
   @override
   String get provider => name;
@@ -515,7 +655,9 @@ class _TmdbProvider implements MetadataProvider {
       overview: 'Detailed synopsis',
       payload: {
         'id': 42,
+        ...fields,
         if (provider == 'tvdb') 'details_loaded': true,
+        if (provider == 'wikimedia') 'film_credits_checked': true,
         'credits': {
           'cast': [
             {'name': 'Actor Name', 'character': 'Lead'},
@@ -537,6 +679,26 @@ class _TmdbProvider implements MetadataProvider {
     MediaItem season,
     MediaItem episode,
   ) async => null;
+
+  @override
+  void close() {}
+}
+
+class _EnglishTvmaze extends MetadataProvider {
+  @override
+  String get provider => 'tvmaze';
+
+  @override
+  String get authMode => 'public';
+
+  @override
+  Future<ExternalMetadata?> search(MediaItem item) async => ExternalMetadata(
+    provider: provider,
+    providerKey: '42',
+    overview: 'An English synopsis from TVmaze.',
+    payload: {'id': 42, 'overview': 'An English synopsis from TVmaze.'},
+    refreshedAt: DateTime(2026),
+  );
 
   @override
   void close() {}

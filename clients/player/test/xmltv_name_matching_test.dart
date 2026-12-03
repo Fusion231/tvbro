@@ -111,6 +111,45 @@ void main() {
   });
 
   group('parseXmltv with name matching', () {
+    for (final worker in [false, true]) {
+      test('matches unique regional IDs referenced only by programmes ($worker)', () async {
+        final channels = [
+          _ch('hd', 'PL| Stadium Sport HD', tvgId: 'old'),
+          _ch('fhd', 'PL| Stadium Sport FHD'),
+          _ch('other-market', 'DE| Stadium Sport HD'),
+          _ch('declared', 'PL| Stadium Sport UHD', tvgId: 'chosen'),
+          _ch('contested', 'PL| Arena Sport HD'),
+          _ch('declared-tie', 'PL| Premier Sport HD'),
+        ];
+        final bytes = _xmltv(
+          _channel('chosen', ['Exact source']) +
+              _channel('candidate-one', ['PL| Premier Sport']) +
+              _channel('candidate-two', ['PL| Premier Sport']) +
+              _programme('StadiumSport.pl', title: 'Regional schedule') +
+              _programme('ArenaSport.pl', title: 'First possible schedule') +
+              _programme('arena-sport.pl', title: 'Second possible schedule') +
+              _programme('PremierSport.pl', title: 'Another possible schedule') +
+              _programme('chosen', title: 'Exact schedule'),
+        );
+        final guides = parseXmltvBatched(
+          worker ? Uint8List.fromList(gzip.encode(bytes)) : bytes,
+          buildTvgIdIndex(channels),
+          nameToChannelIds: buildPrimaryEpgNameIndex(channels),
+          batchSize: 1,
+        );
+        final batches = await guides.toList();
+        if (worker) expect(batches.map((batch) => batch.length), [1, 1, 1]);
+        expect(
+          batches.expand((batch) => batch).map((p) => '${p.channelId}:${p.title}'),
+          unorderedEquals([
+            'hd:Regional schedule',
+            'fhd:Regional schedule',
+            'declared:Exact schedule',
+          ]),
+        );
+      });
+    }
+
     test('a guide whose ids miss still matches on display names', () async {
       // The motivating case: the playlist's tvg-ids are provider-specific
       // junk, so nothing lines up by id.

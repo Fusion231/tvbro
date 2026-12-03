@@ -36,9 +36,9 @@ async (page) => {
   }
   await page.goto(origin);
   await shown('#language-view');
-  await activate(page.locator('#language-list').getByRole('button',{name:'English',exact:true})); await activate(page.locator('#language-continue'));
-  await shown('#profiles-view');
-  await activate('#add-profile'); await edit(modal().locator('input').first(),'Details QA');
+  await activate(page.locator('#language-list').getByRole('button',{name:'English',exact:true}));
+  await shown('#profile-location-view');
+  await activate('#profile-location-local'); await edit(modal().locator('input').first(),'Details QA');
   await activate(modal().getByRole('button',{name:'Save',exact:true}));
   await shown('#setup-view'); await activate('#setup-source'); await shown('#sources-view');
   await activate('#kind-xtream');
@@ -55,7 +55,7 @@ async (page) => {
     await movie.focus();
     await page.evaluate(() => { window.__detailsOpener=document.activeElement; });
     const behind = await scrollState();
-    await activate(movie); await details().waitFor();
+    await activate(movie); await details().getByText('Original movie QA',{exact:true}).waitFor();
     await check(await page.locator('#media-view .category-panel').isHidden(),'Movie details must hide the category rail at '+size.width);
     await check(await page.locator('#media-view .media-panel').isHidden(),'Movie details must hide the catalogue scrollbar at '+size.width);
     await check(await details().locator('.details-title').textContent() === 'Film 7','Movie title must remain the provider title');
@@ -65,6 +65,11 @@ async (page) => {
     }
     await check(await details().locator('.details-info-row').count() >= 6,'Movie must expose structured information rows');
     await check(await details().locator('.details-cast .details-person').count() === 2,'Cast must include both named actors');
+    await check(await details().locator('.details-badges').innerText().then(value => value.includes('159 min')),'The movie badge must use the full duration instead of the mislabeled IPTV seconds');
+    await page.waitForFunction(() => {
+      const photo = document.querySelector('.details-cast .details-person-photo');
+      return photo && photo.src.includes('/fixture/art/anna.svg') && photo.naturalWidth > 0;
+    });
     await check(await details().getByRole('button',{name:'Play',exact:true}).evaluate(node => node===document.activeElement),'The primary movie action must start focused');
     await page.screenshot({path:'D:/tvbro/output/playwright/samsung-details/movie-'+size.width+'.png'});
     const bounds = await details().evaluate(node => {
@@ -86,19 +91,22 @@ async (page) => {
 
     await homeSection('series');
     await activate(page.locator('#media-items .media-card').filter({has:page.getByText('Serial QA',{exact:true})}));
-    await details().waitFor();
+    await details().getByText('Original series QA',{exact:true}).waitFor();
     await check((await details().innerText()).includes('Original series QA'),'Series original title must be present');
     await check((await details().innerText()).includes('Maria Twórczyni'),'Series creator must be present');
     await check((await details().innerText()).includes('Detective Anna'),'Series cast roles must be present');
     const primary = details().getByRole('button',{name:'View episodes',exact:true});
     await check(await primary.evaluate(node => node===document.activeElement),'Series hero must retain initial action focus');
-    await check(await details().locator('.episode-card').count()===0,'Collapsed seasons must not mount episode rails');
+    await details().locator('.episode-card').first().waitFor();
+    await check(await details().locator('.season-button[aria-expanded="true"]').count()===1,'Only the first season should open automatically');
+    await check(await details().locator('.episode-details-button').count()===0,'Episode information should follow the rail');
     await activate(primary);
     const seasons = details().locator('.season-button'); await seasons.nth(1).waitFor();
     await check(await seasons.first().evaluate(node => node===document.activeElement),'View episodes must focus the first season');
     await activate(seasons.first()); await details().locator('.episode-card').first().waitFor();
     await check(await details().locator('.episode-card').count()<=20,'A long season must mount a bounded episode window');
-    const firstCard = details().locator('.episode-card[data-episode-index="0"]'); await firstCard.focus();
+    const firstCard = details().locator('.episode-card[data-episode-index="0"]');
+    await check(await firstCard.evaluate(node => node===document.activeElement),'Confirming a season must focus its first episode');
     await check((await firstCard.innerText()).includes('Pilot QA'),'First episode retains its provider title');
     await check((await firstCard.innerText()).includes('Episode 1 provider overview.'),'Episode cards must show their own synopsis');
     await check(await firstCard.locator('img').count()>0,'Episode cards must include artwork');
@@ -112,7 +120,7 @@ async (page) => {
     await page.keyboard.press('ArrowDown');
     await check(await page.locator(':focus').getAttribute('data-episode-index')==='25','Returning to the episode rail must retain its cursor');
     await page.keyboard.press('ArrowDown');
-    await check(await seasons.nth(1).evaluate(node => node===document.activeElement),'Episode Down must reach the next season');
+    await check(await details().locator('.details-information').evaluate(node => node.contains(document.activeElement)),'Episode Down must reach the series information');
     await seasons.first().focus(); await page.keyboard.press('ArrowDown');
     const saved = await details().evaluate(node => {
       window.__seriesDetailsNode=node;
@@ -132,6 +140,14 @@ async (page) => {
     await check(restored.same && restored.index===saved.index,'Back from episode must restore the same details and selected episode');
     await check(Math.abs(restored.outer-saved.outer)<=1 && restored.rail===saved.rail,'Episode Back must preserve details and episode scroll');
     await check(await seasons.first().getAttribute('aria-expanded')==='true','The selected season must stay expanded after playback');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowRight');
+    await check(await seasons.nth(1).evaluate(node => node===document.activeElement),'Remote Right must move across the season tabs');
+    await page.keyboard.press('Enter');
+    const nextSeasonEpisode = details().locator('.episode-card').filter({hasText:'Season 2 episode QA 1'});
+    await nextSeasonEpisode.waitFor();
+    await check(await nextSeasonEpisode.evaluate(node => node===document.activeElement),'Opening another season must focus its first episode');
+    await check(await seasons.first().getAttribute('aria-expanded')==='false','Opening another season must close the previous one');
     await closeDetails();
     phases.push('inline seasons, bounded episode rail, remote navigation and episode Back at '+size.width);
   }

@@ -61,13 +61,23 @@ test('native metadata HTTP permits the Wikimedia APIs used for public film detai
     hosts.map(host => [host, '/w/api.php?action=query&origin=*']));
 });
 
+test('native metadata HTTP allows public episode credits and air dates', async () => {
+  const bridge = fixture([{body:'{}'}, {body:'[]'}, {body:'[]'}]);
+  const paths = ['/shows/42/episodebynumber?season=1&number=2', '/episodes/44/guestcast', '/episodes/44/guestcrew'];
+  for (const path of paths) {
+    const result = await bridge.client.request(payload({url:'https://api.tvmaze.com' + path, method:'GET', body:'', headers:{}})).promise;
+    assert.equal(result.status, 200);
+  }
+  assert.equal(bridge.calls.length, 3);
+});
+
 test('native metadata HTTP rejects hosts, methods, and paths outside the original clients', async () => {
   const bridge = fixture([]);
   for (const value of [
     payload({url:'http://api4.thetvdb.com/v4/login'}),
     payload({url:'https://other.invalid/v4/login'}),
     payload({url:'https://api4.thetvdb.com/v4/login', method:'GET', body:''}),
-    payload({url:'https://api.themoviedb.org/3/movie/1', method:'POST'}),
+    payload({url:'https://api.themoviedb.org/3/movie/1', method:'GET', body:''}),
     payload({url:'https://api.mdblist.com/admin', method:'GET', body:''}),
     payload({url:'https://api.mdblist.com/imdb/movie/%2F..%2Fadmin/?apikey=secret', method:'GET', body:''}),
     payload({url:'https://www.wikidata.org/w/api.php', method:'POST'}),
@@ -80,7 +90,7 @@ test('native metadata HTTP rejects hosts, methods, and paths outside the origina
 test('native metadata HTTP idle timeout covers a request waiting for response headers', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   const bridge = fixture([null]);
-  const request = bridge.client.request(payload({url:'https://api.themoviedb.org/3/movie/1', method:'GET', body:'', headers:{}}));
+  const request = bridge.client.request(payload({url:'https://api.tvmaze.com/shows/1', method:'GET', body:'', headers:{}}));
   const result = request.promise.then(() => 'resolved', error => error.kind);
   t.mock.timers.tick(20000);
   await Promise.resolve();
@@ -98,6 +108,6 @@ test('native metadata HTTP returns redirects to the gated caller and bounds resp
   assert.equal(bridge.calls.length, 1, 'each physical redirect hop is separately gated in the worker');
 
   const bounded = fixture([{body:'12345', headers:{'content-length':'5'}}]);
-  await assert.rejects(bounded.client.request(payload({url:'https://api.themoviedb.org/3/movie/1', method:'GET', body:'', headers:{}, maximumBodyBytes:4})).promise,
+  await assert.rejects(bounded.client.request(payload({url:'https://api.tvmaze.com/shows/1', method:'GET', body:'', headers:{}, maximumBodyBytes:4})).promise,
     {kind:'limit'});
 });

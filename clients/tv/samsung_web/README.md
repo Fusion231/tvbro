@@ -89,8 +89,7 @@ retain loaded cards and offer an explicit retry.
 Movie, series and episode details use a DTO built from the original Dart
 `MediaInfo` and shared trailer helpers. The cinematic header and information
 sections show available provider or already cached metadata, including genres,
-directors, creators, countries, release dates and cast. They do not start fresh
-TMDB lookups. A single details scroller hides the underlying catalogue and its
+directors, creators, countries, release dates and cast. They do not require a separate metadata lookup. A single details scroller hides the underlying catalogue and its
 category scrollbar. Seasons start collapsed and load episodes on expansion;
 the horizontal episode rail mounts at most twelve cards, with artwork,
 description and saved playback progress. Back restores the episode cursor and

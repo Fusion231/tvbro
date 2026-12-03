@@ -62,6 +62,13 @@ namespace {
 
 DisplayRefreshMatcher g_display_refresh_matcher;
 
+constexpr bool MultiViewButtonVisible(bool is_live, bool requested) {
+  return requested && !is_live;
+}
+static_assert(MultiViewButtonVisible(false, true), "requested VOD shows MultiView");
+static_assert(!MultiViewButtonVisible(false, false), "unrequested VOD hides MultiView");
+static_assert(!MultiViewButtonVisible(true, true), "live hides MultiView");
+
 constexpr const wchar_t kNativeVideoSurfaceClassName[] =
     L"IPTVS_NATIVE_VIDEO_SURFACE";
 constexpr const wchar_t kNativeControlsClassName[] =
@@ -202,6 +209,7 @@ enum class NativeFocusItem {
   // The quick-list opener: the pointer/keyboard way into a panel that
   // otherwise only a remote's Left or `G` could reach.
   kQuickList,
+  kMultiView,
   kTimeshift,
   kRecord,
 };
@@ -242,6 +250,7 @@ struct NativeControlState {
   std::wstring dvr_message;
   bool playing = false;
   bool show_episode_controls = false;
+  bool show_multi_view = false;
   bool can_previous_episode = false;
   bool can_next_episode = false;
   bool fullscreen = false;
@@ -1364,6 +1373,9 @@ bool SeparateTransportRow(int width) {
   if (!s.subtitle_tracks.empty()) right_width += button_slot;
   if (!s.audio_tracks.empty()) right_width += button_slot;
   if (s.can_favorite) right_width += button_slot;
+  if (MultiViewButtonVisible(s.is_live, s.show_multi_view)) {
+    right_width += MeasureTextChipWidth(NativeText(L"MultiView")) + 8;
+  }
   if (s.is_live && !s.live_synced) {
     right_width += MaxInt(92, MeasureTextChipWidth(NativeText(L"Go to live"))) + 8;
   }
@@ -1443,6 +1455,8 @@ struct BottomLayout {
   RECT aspect;
   RECT settings;
   RECT fullscreen;
+  bool has_multi_view = false;
+  RECT multi_view;
   bool has_go_live = false;
   RECT go_live; // live-only "jump to live edge" button
   bool has_favorite = false;
@@ -1546,6 +1560,11 @@ BottomLayout ComputeBottomLayout(const RECT &rect) {
   if (l.has_quick_list) {
     place(l.quick_list, kBtn);
   }
+  l.has_multi_view =
+      MultiViewButtonVisible(live, g_native_control_state.show_multi_view);
+  if (l.has_multi_view) {
+    place(l.multi_view, MeasureTextChipWidth(NativeText(L"MultiView")));
+  }
 
   l.has_dvr = live && g_native_control_state.dvr_available;
   if (l.has_dvr) {
@@ -1642,9 +1661,10 @@ std::vector<NativeFocusItem> FocusableItems(const BottomLayout &l) {
   if (l.has_episodes && g_native_control_state.can_next_episode) {
     out.push_back(NativeFocusItem::kNextEpisode);
   }
-  // Match visual order: the quick-list opener is leftmost in the right
-  // cluster, then "Go to live" and the favourite star, then audio/CC,
+  // Match visual order: MultiView or the quick-list opener is leftmost in the
+  // right cluster, then "Go to live" and the favourite star, then audio/CC,
   // aspect, settings, and fullscreen.
+  if (l.has_multi_view) out.push_back(NativeFocusItem::kMultiView);
   if (l.has_quick_list) out.push_back(NativeFocusItem::kQuickList);
   if (l.has_go_live) out.push_back(NativeFocusItem::kGoLive);
   if (l.has_favorite) out.push_back(NativeFocusItem::kFavorite);
@@ -1684,6 +1704,8 @@ std::string CommandForFocusedItem(NativeFocusItem item) {
     return "menu:settings";
   case NativeFocusItem::kFullscreen:
     return "fullscreen";
+  case NativeFocusItem::kMultiView:
+    return "openMultiView";
   case NativeFocusItem::kQuickList:
     return QuickListToggleCommand();
   case NativeFocusItem::kGoLive:
@@ -2514,6 +2536,16 @@ void QuickListSlice(const RECT &client, int *start, int *count) {
 // normalizer does not bounds-check, so what this returns must always be
 // inside the client area).
 RECT QuickListRect(const RECT &client) {
+  if (g_native_quick_list.ShowsPlaybackRows()) {
+    const int height = RectHeight(client);
+    if (g_native_controls_chrome_visible &&
+        height <= kNativeTopControlsHeight +
+                      BottomControlsHeight(RectWidth(client)) + 2) {
+      return RectFrom(0, 0, 0, 0);
+    }
+    const int top = height * 8 / 100;
+    return RectFrom(0, top, RectWidth(client) * 46 / 100, height - top);
+  }
   const int width =
       std::min(kNativeQuickListWidth,
                RectWidth(client) - kNativeQuickListMarginX * 2);
@@ -2537,6 +2569,114 @@ RECT QuickListRect(const RECT &client) {
   }
   return RectFrom(kNativeQuickListMarginX, top,
                   kNativeQuickListMarginX + width, top + height);
+}
+
+HRGN QuickListRegion(const RECT &panel) {
+  if (g_native_quick_list.ShowsPlaybackRows()) {
+    return CreateRectRgn(panel.left, panel.top, panel.right, panel.bottom);
+  }
+  return CreateRoundRectRgn(panel.left, panel.top, panel.right, panel.bottom,
+                            kNativeMenuRadius * 2, kNativeMenuRadius * 2);
+}
+
+void PaintPlaybackListScrim(uint32_t *pixels, int width, const RECT &panel) {
+  if (g_native_quick_list.PlaybackRowAt(0) == nullptr) return;
+  const int fade = MaxInt(1, RectHeight(panel) / 8);
+  const int size = RectWidth(panel);
+  for (int y = panel.top; y < panel.bottom; ++y) {
+    uint32_t *line = pixels + static_cast<size_t>(y) * width;
+    const int strength = std::min({fade, y - static_cast<int>(panel.top),
+                                   static_cast<int>(panel.bottom) - 1 - y});
+    for (int x = panel.left; x < panel.right; ++x) {
+      const uint32_t alpha = 178 * static_cast<uint32_t>(strength) *
+                             (panel.right - x) / (fade * size);
+      const uint32_t bar_alpha = line[x] >> 24;
+      // Both backdrops are black, so only their combined opacity needs blending.
+      line[x] = (bar_alpha + alpha * (255 - bar_alpha) / 255) << 24;
+    }
+  }
+}
+
+void PaintPlaybackQuickList(HDC hdc, uint32_t *pixels, int width, int height,
+                           const RECT &panel, const iptvs::QuickListState &list) {
+  const auto *active = list.PlaybackRowAt(0);
+  if (active == nullptr) return;
+
+  int center = height / 2;
+  double unit = std::min(static_cast<double>(height), width / 1.15);
+  if (g_native_controls_chrome_visible) {
+    const int top = kNativeTopControlsHeight;
+    const int bottom = height - BottomControlsHeight(width);
+    if (std::min(center - top, bottom - center) < unit * 0.1) {
+      center = top + (bottom - top) / 2;
+    }
+    const int room = std::min(center - top, bottom - center);
+    unit = std::min(unit, room / 0.33);
+  }
+  const int left = width * 23 / 1000;
+  const int right = width * 325 / 1000;
+  const int text_left = left + static_cast<int>(unit * 0.053);
+  const int text_right = right - static_cast<int>(unit * 0.02);
+  const int half_card = MaxInt(1, static_cast<int>(unit * 0.1));
+  const int border = MaxInt(1, static_cast<int>(unit * 0.002));
+  const int radius = MaxInt(2, static_cast<int>(unit * 0.025));
+  const int rail_pad = static_cast<int>(unit * 0.022);
+  constexpr COLORREF violet = RGB(168, 147, 255);
+  FillRoundRectAA(hdc, RectFrom(left, center - half_card, right,
+                               center + half_card), radius, violet);
+  FillRoundRectAA(hdc, RectFrom(left + border, center - half_card + border,
+                               right - border, center + half_card - border),
+                  radius - 1, RGB(38, 32, 84));
+  FillRoundRectAA(hdc, RectFrom(left + static_cast<int>(unit * 0.02),
+                               center - half_card + rail_pad,
+                               left + static_cast<int>(unit * 0.027),
+                               center + half_card - rail_pad),
+                  MaxInt(1, static_cast<int>(unit * 0.0035)), violet);
+
+  const auto draw_label = [&](const std::wstring &label, int y, double size,
+                              int weight, COLORREF color) {
+    const int font_size = MaxInt(1, static_cast<int>(unit * size));
+    const int line = MaxInt(1, static_cast<int>(font_size * 0.65));
+    HFONT font = UiFont(font_size, weight);
+    DrawTextWithFont(hdc, label,
+                     RectFrom(text_left, y - line, text_right, y + line),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
+                         DT_NOPREFIX,
+                     font, color);
+    DeleteObject(font);
+  };
+  for (int offset : {-2, -1, 1, 2}) {
+    if (const auto *row = list.PlaybackRowAt(offset)) {
+      const double distance = std::abs(offset) == 1 ? 0.171 : 0.291;
+      const int position = static_cast<int>(unit * distance);
+      const int y = center + (offset < 0 ? -position : position);
+      draw_label(row->label, y, 0.052, FW_NORMAL, RGB(255, 255, 255));
+    }
+  }
+  const bool has_current = !active->secondary.empty();
+  const bool has_upcoming = !active->upcoming.empty();
+  if (has_current) {
+    draw_label(active->label, center - static_cast<int>(unit * 0.061),
+               0.034, FW_SEMIBOLD, violet);
+  }
+  const int title_y = !has_current && has_upcoming
+                          ? center - static_cast<int>(unit * 0.022)
+                          : center;
+  draw_label(has_current ? active->secondary : active->label, title_y,
+             0.061, FW_BOLD, RGB(255, 255, 255));
+  if (has_upcoming) {
+    draw_label(active->upcoming, center + static_cast<int>(unit * 0.059),
+               0.032, FW_NORMAL, RGB(216, 204, 255));
+  }
+
+  // GDI text leaves RGB but clears alpha. The scrim and card are premultiplied.
+  GdiFlush();
+  for (int y = panel.top; y < panel.bottom; ++y) {
+    uint32_t *line = pixels + static_cast<size_t>(y) * width;
+    for (int x = text_left; x < text_right; ++x) {
+      if (line[x] != 0 && (line[x] >> 24) == 0) line[x] |= 0xFF000000;
+    }
+  }
 }
 
 // One quick-list row. [row_rect] is the full-width slot; the row draws its own
@@ -2601,7 +2741,7 @@ void DrawQuickListRow(HDC hdc, const RECT &row_rect,
       selected ? RGB(226, 224, 255)
                : (row.past ? RGB(120, 126, 142) : kNativeTextLoColor);
 
-  if (row.secondary.empty()) {
+  if (row.secondary.empty() && row.upcoming.empty()) {
     HFONT font = UiFont(14, FW_SEMIBOLD);
     DrawTextWithFont(hdc, row.label, RectFrom(left, row_top, right, row_bottom),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -2609,17 +2749,27 @@ void DrawQuickListRow(HDC hdc, const RECT &row_rect,
     DeleteObject(font);
     return;
   }
+  const bool has_upcoming = !row.upcoming.empty();
+  const int secondary_top = has_upcoming ? row_top + 16 : center_y + 1;
+  const int secondary_bottom = has_upcoming ? row_bottom - 13 : center_y + 17;
   HFONT font = UiFont(14, FW_SEMIBOLD);
   DrawTextWithFont(hdc, row.label,
-                   RectFrom(left, center_y - 17, right, center_y + 1),
+                   RectFrom(left, has_upcoming ? row_top : center_y - 17,
+                            right, secondary_top),
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                    font, label_color);
   DeleteObject(font);
   HFONT secondary_font = UiFont(12, FW_NORMAL);
   DrawTextWithFont(hdc, row.secondary,
-                   RectFrom(left, center_y + 1, right, center_y + 17),
+                   RectFrom(left, secondary_top, right, secondary_bottom),
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                    secondary_font, secondary_color);
+  if (has_upcoming) {
+    DrawTextWithFont(hdc, row.upcoming,
+                     RectFrom(left, secondary_bottom, right, row_bottom),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                     secondary_font, secondary_color);
+  }
   DeleteObject(secondary_font);
 }
 
@@ -2637,6 +2787,10 @@ void PaintQuickList(HDC hdc, uint32_t *pixels, int width, int height,
     return;
   }
   const iptvs::QuickListState &list = g_native_quick_list;
+  if (list.ShowsPlaybackRows()) {
+    PaintPlaybackQuickList(hdc, pixels, width, height, panel, list);
+    return;
+  }
   FillRoundRect(hdc, panel, kNativeMenuRadius, RGB(8, 9, 14));
   const int panel_left = static_cast<int>(panel.left);
   const int panel_top = static_cast<int>(panel.top);
@@ -2852,6 +3006,9 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
       PaintZapBanner(paint_hdc, pixels, width, height, banner);
     }
     if (RectWidth(quick_list) > 0 && RectHeight(quick_list) > 0) {
+      if (g_native_quick_list.ShowsPlaybackRows()) {
+        PaintPlaybackListScrim(pixels, width, quick_list);
+      }
       PaintQuickList(paint_hdc, pixels, width, height, quick_list);
     }
     if (LoadingStatusShown()) {
@@ -2910,6 +3067,9 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
                     std::size(kTopScrim));
   FillVerticalScrim(pixels, width, height, bottom, kBottomScrim,
                     std::size(kBottomScrim));
+  if (draws_quick_list && g_native_quick_list.ShowsPlaybackRows()) {
+    PaintPlaybackListScrim(pixels, width, quick_list_rect);
+  }
 
   SetBkMode(paint_hdc, TRANSPARENT);
 
@@ -3131,6 +3291,10 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
                    is_focused(NativeFocusItem::kQuickList) ||
                        QuickListShown());
   }
+  if (l.has_multi_view) {
+    DrawTextButton(paint_hdc, l.multi_view, NativeText(L"MultiView"),
+                   is_focused(NativeFocusItem::kMultiView));
+  }
 
   PaintListMenu(paint_hdc, rect);
   RECT info_panel_rect = {0};
@@ -3172,11 +3336,8 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
     ApplyRoundRectAlphaMask(pixels, width, height, info_panel_rect,
                             kNativeInfoPanelRadius);
   }
-  // Painted *after* the bars' and panels' alpha passes, because it runs its
-  // own normalize + corner mask over its rect (PaintQuickList) and a pixel
-  // normalized twice comes back double-darkened. Its band is banded clear of
-  // both bars by construction (kNativeQuickListMarginTop/Bottom), so the two
-  // passes can never meet.
+  // The guide owns its alpha pass. The playback list's scrim is already under
+  // the bars, and its centre card and labels go above them.
   if (draws_quick_list) {
     PaintQuickList(paint_hdc, pixels, width, height, quick_list_rect);
   }
@@ -3302,7 +3463,18 @@ std::string NativeControlCommandFromPoint(HWND hwnd, int control_kind, int x,
   if (l.has_quick_list && PointInRect(x, y, l.quick_list)) {
     return QuickListToggleCommand();
   }
+  if (l.has_multi_view && PointInRect(x, y, l.multi_view)) {
+    return "openMultiView";
+  }
   return "show";
+}
+
+bool PointInNativeChrome(int x, int y, const RECT &client) {
+  return PointInRect(x, y, TopControlsRect(client)) ||
+         PointInRect(x, y, BottomControlsRect(client)) ||
+         (g_native_control_state.open_menu != NativeMenuKind::kNone &&
+          PointInRect(x, y, CurrentMenuRect(client))) ||
+         (HasInfoPanel() && PointInRect(x, y, InfoPanelRect(client)));
 }
 
 // Where along its track the pointer is, for the slider currently being dragged.
@@ -3435,6 +3607,17 @@ LRESULT CALLBACK NativeControlsWndProc(HWND hwnd, UINT message, WPARAM wparam,
     break;
   case WM_MOUSEACTIVATE:
     return MA_NOACTIVATE;
+  case WM_NCHITTEST:
+    if (QuickListShown() && g_native_quick_list.ShowsPlaybackRows()) {
+      POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      RECT client;
+      ScreenToClient(hwnd, &point);
+      GetClientRect(hwnd, &client);
+      if (!PointInNativeChrome(point.x, point.y, client)) {
+        return HTTRANSPARENT;
+      }
+    }
+    break;
   case WM_KEYDOWN:
   case WM_KEYUP:
   case WM_SYSKEYDOWN:
@@ -4397,9 +4580,7 @@ void FlutterWindow::UpdateNativeControlsRegion() {
     const RECT quick_list =
         QuickListShown() ? QuickListRect(rect) : RectFrom(0, 0, 0, 0);
     if (RectWidth(quick_list) > 0 && RectHeight(quick_list) > 0) {
-      HRGN list_region = CreateRoundRectRgn(
-          quick_list.left, quick_list.top, quick_list.right, quick_list.bottom,
-          kNativeMenuRadius * 2, kNativeMenuRadius * 2);
+      HRGN list_region = QuickListRegion(quick_list);
       CombineRgn(banner_region, banner_region, list_region, RGN_OR);
       DeleteObject(list_region);
     }
@@ -4442,9 +4623,7 @@ void FlutterWindow::UpdateNativeControlsRegion() {
     // make room for it too.
     const RECT quick_list = QuickListRect(rect);
     if (RectWidth(quick_list) > 0 && RectHeight(quick_list) > 0) {
-      HRGN list_region = CreateRoundRectRgn(
-          quick_list.left, quick_list.top, quick_list.right, quick_list.bottom,
-          kNativeMenuRadius * 2, kNativeMenuRadius * 2);
+      HRGN list_region = QuickListRegion(quick_list);
       CombineRgn(region, region, list_region, RGN_OR);
       DeleteObject(list_region);
     }
@@ -4476,11 +4655,7 @@ bool FlutterWindow::IsCursorOverNativeControls() const {
   ScreenToClient(native_controls_overlay_, &point);
   RECT client;
   GetClientRect(native_controls_overlay_, &client);
-  return PointInRect(point.x, point.y, TopControlsRect(client)) ||
-         PointInRect(point.x, point.y, BottomControlsRect(client)) ||
-         (g_native_control_state.open_menu != NativeMenuKind::kNone &&
-          PointInRect(point.x, point.y, CurrentMenuRect(client))) ||
-         (HasInfoPanel() && PointInRect(point.x, point.y, InfoPanelRect(client)));
+  return PointInNativeChrome(point.x, point.y, client);
 }
 
 void FlutterWindow::ShowNativeControls(bool visible) {
@@ -4657,6 +4832,8 @@ void FlutterWindow::UpdateNativeControlState(
       EncodableBoolArg(args, "playing", g_native_control_state.playing);
   g_native_control_state.show_episode_controls =
       EncodableBoolArg(args, "showEpisodeControls", false);
+  g_native_control_state.show_multi_view =
+      EncodableBoolArg(args, "showMultiView", false);
   g_native_control_state.can_previous_episode =
       EncodableBoolArg(args, "canPreviousEpisode", false);
   g_native_control_state.can_next_episode =
@@ -4831,6 +5008,7 @@ void FlutterWindow::UpdateQuickList(const flutter::EncodableValue *args) {
   const bool was_shown = QuickListShown();
   iptvs::QuickListState next;
   next.open = EncodableBoolArg(args, "open", false);
+  next.follows_playback = EncodableBoolArg(args, "followsPlayback", false);
   next.mode = iptvs::QuickListModeFromName(
       EncodableStdStringArg(args, "mode", "channels"));
   next.heading = EncodableStringArg(args, "heading", L"");
@@ -4857,6 +5035,7 @@ void FlutterWindow::UpdateQuickList(const flutter::EncodableValue *args) {
         row.id = EncodableStdStringArg(&item, "id", "");
         row.label = EncodableStringArg(&item, "label", L"");
         row.secondary = EncodableStringArg(&item, "secondary", L"");
+        row.upcoming = EncodableStringArg(&item, "upcoming", L"");
         row.badge = EncodableStringArg(&item, "badge", L"");
         row.kind = iptvs::QuickListRowKindFromName(
             EncodableStdStringArg(&item, "kind", "channel"));

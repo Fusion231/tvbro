@@ -19,9 +19,6 @@ function failure(kind, status, retryAfter) {
 function allowed(parsed, method) {
   var host = parsed.hostname, path = parsed.pathname;
   if (parsed.protocol !== 'https:' || parsed.auth || parsed.hash || parsed.port && parsed.port !== '443') return false;
-  if (host === 'api.themoviedb.org') {
-    return method === 'GET' && /^\/3\/(?:search\/(?:movie|tv)|movie\/[0-9]+|tv\/[0-9]+(?:\/season\/[0-9]+(?:\/episode\/[0-9]+)?)?)$/.test(path);
-  }
   if (host === 'api4.thetvdb.com') {
     if (method === 'POST') return path === '/v4/login';
     return method === 'GET' && /^\/v4\/(?:search|movies\/[0-9]+\/extended|series\/[0-9]+\/(?:extended|episodes\/default)|seasons\/[0-9]+\/extended|episodes\/[0-9]+\/extended)$/.test(path);
@@ -30,7 +27,10 @@ function allowed(parsed, method) {
     return method === 'GET' && /^\/(?:imdb|tmdb|tvdb)\/(?:show|movie)\/(?:tt[0-9]+|[0-9]+)\/?$/.test(path);
   }
   if (host === 'api.tvmaze.com') {
-    return method === 'GET' && /^\/(?:search\/shows|shows\/[0-9]+)$/.test(path);
+    return method === 'GET' && /^\/(?:search\/shows|shows\/[0-9]+(?:\/episodebynumber)?|episodes\/[0-9]+\/(?:guestcast|guestcrew))$/.test(path);
+  }
+  if (['www.wikidata.org', 'en.wikipedia.org', 'pl.wikipedia.org', 'commons.wikimedia.org'].indexOf(host) >= 0) {
+    return method === 'GET' && path === '/w/api.php';
   }
   if (['www.wikidata.org', 'en.wikipedia.org', 'pl.wikipedia.org', 'commons.wikimedia.org'].indexOf(host) >= 0) {
     return method === 'GET' && path === '/w/api.php';

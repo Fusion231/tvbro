@@ -83,6 +83,58 @@ void main() {
       expect(out.length, 3);
     });
 
+    test('a later guide fills today after the primary guide has ended', () async {
+      final now = DateTime.now();
+      Programme show(String title, int start, int stop) => Programme(
+        channelId: 'a',
+        title: title,
+        start: now.add(Duration(hours: start)),
+        stop: now.add(Duration(hours: stop)),
+      );
+      final out = await _drain([
+        _feed([
+          [show('Keep the archive', -6, -3)],
+        ]),
+        _feed([
+          [show('Overlapping archive', -5, -4)],
+          [show('Current programme', -1, 1)],
+          [show('Next programme', 1, 2)],
+        ]),
+        _feed([
+          [show('Competing programme', -1, 1)],
+        ]),
+      ]);
+      expect(out.map((p) => p.title), [
+        'Keep the archive',
+        'Current programme',
+        'Next programme',
+      ]);
+    });
+
+    test('a lower guide cannot overlap the next primary programme', () async {
+      final now = DateTime.now();
+      Programme show(String title, int start, int stop) => Programme(
+        channelId: 'a',
+        title: title,
+        start: now.add(Duration(hours: start)),
+        stop: now.add(Duration(hours: stop)),
+      );
+      final out = await _drain([
+        _feed([
+          [show('Primary later', 2, 4), show('Primary earlier', -4, -2)],
+        ]),
+        _feed([
+          [show('Overlapping end', 1, 3), show('Overlapping start', -3, 1)],
+          [show('Current in the gap', -2, 2)],
+        ]),
+      ]);
+      expect(out.map((p) => p.title), [
+        'Primary later',
+        'Primary earlier',
+        'Current in the gap',
+      ]);
+    });
+
     test('claims accumulate across three guides', () async {
       final out = await _drain([
         _feed([

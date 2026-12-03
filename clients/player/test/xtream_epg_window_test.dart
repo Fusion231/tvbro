@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/net.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/xtream_source.dart';
@@ -11,12 +13,16 @@ void main() {
   late XtreamSource source;
   late int status, xmltvRequests, apiRequests, apiFailureStatus;
   late bool apiFailure, oversized, physicalApi;
+  late bool emptyShortGuide;
+  DateTime? clock;
   late List<DateTime> starts;
   final channels = List.generate(13, (i) => Channel(id: '$i', name: 'Channel $i'));
   setUp(() async {
     ProviderRequestGate.instance.debugReset();
     status = 502; xmltvRequests = 0; apiRequests = 0; apiFailure = false; oversized = false; physicalApi = false;
     apiFailureStatus = 502;
+    emptyShortGuide = false;
+    clock = null;
     starts = [];
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -40,10 +46,11 @@ void main() {
       await request.response.close();
     });
     source = XtreamSource(sourceId: 'window', host: 'http://127.0.0.1:${server.port}',
-      username: 'user', password: 'pass', debugApi: (params) async {
+      username: 'user', password: 'pass', debugNow: () => clock ?? DateTime.now(), debugApi: (params) async {
         apiRequests++; starts.add(DateTime.now());
         expect(params['action'], 'get_short_epg');
         if (apiFailure) throw StateError('HTTP $apiFailureStatus fetching per-channel guide');
+        if (emptyShortGuide) return {'epg_listings': []};
         return {'epg_listings': [{'start_timestamp': '1792962000', 'stop_timestamp': '1792965600',
           'title': base64Encode(utf8.encode('Wiadomości')), 'description': base64Encode(utf8.encode('Opis'))}]};
       });
@@ -76,6 +83,65 @@ void main() {
     status = 200;
     expect(await source.epgForWindow([channels[0]]), isEmpty);
     expect(apiRequests, 0);
+  });
+
+  test('opening a channel fills a successful XMLTV miss once', () async {
+    status = 200;
+    expect(await source.epgForWindow([channels[0]]), isEmpty);
+    final requests = await Future.wait([
+      source.epgForSelectedChannel(channels[0]),
+      source.epgForSelectedChannel(channels[0]),
+    ]);
+    expect(requests.map((rows) => rows.single.title), ['Wiadomości', 'Wiadomości']);
+    expect(await source.epgForSelectedChannel(channels[1]), isEmpty);
+    expect(xmltvRequests, 1);
+    expect(apiRequests, 1);
+  });
+
+  test('a forbidden on-demand request quiets later channel opens', () async {
+    apiFailure = true;
+    apiFailureStatus = 403;
+    expect(await source.epgForSelectedChannel(channels[0]), isEmpty);
+    apiFailure = false;
+    expect(await source.epgForSelectedChannel(channels[1]), isEmpty);
+    expect(xmltvRequests, 0);
+    expect(apiRequests, 1);
+  });
+
+  test('an empty selected guide result is cached after the launch limit expires', () async {
+    clock = DateTime.now();
+    emptyShortGuide = true;
+    expect(await source.epgForSelectedChannel(channels[0]), isEmpty);
+    clock = clock!.add(const Duration(seconds: 6));
+    expect(await source.epgForSelectedChannel(channels[0]), isEmpty);
+    expect(apiRequests, 1);
+    clock = clock!.add(const Duration(minutes: 10));
+    expect(await source.epgForSelectedChannel(channels[0]), isEmpty);
+    expect(apiRequests, 2);
+  });
+
+  test('selected guide fills a database gap without replacing the main guide', () async {
+    final dir = Directory.systemTemp.createTempSync('selected-epg');
+    final db = await AppDatabase.openAt('${dir.path}/guide.db');
+    addTearDown(() async { await db.close(); dir.deleteSync(recursive: true); });
+    final at = DateTime.fromMillisecondsSinceEpoch(1792962100000, isUtc: true);
+    final repo = LibraryRepository(source:source,db:db,now:()=>at);
+    await repo.catalogRefreshDelay();
+    final other = Programme(channelId:'1',start:at.subtract(const Duration(minutes: 5)),
+      stop:at.add(const Duration(minutes: 5)),title:'Existing XMLTV');
+    await db.replaceEpg(source.id,[other]);
+    final syncedAt = await db.lastEpgSynced(source.id);
+
+    await repo.fillSelectedChannelEpg(channels[1]);
+    expect(apiRequests, 0);
+    await repo.fillSelectedChannelEpg(channels[0]);
+    final rows = await db.nowNextForChannels(source.id, ['0','1'], at);
+    expect(rows.now['0']?.title, 'Wiadomości');
+    expect(rows.now['1']?.title, 'Existing XMLTV');
+    expect(await db.lastEpgSynced(source.id), syncedAt);
+    await repo.fillSelectedChannelEpg(channels[0]);
+    expect(xmltvRequests, 0);
+    expect(apiRequests, 1);
   });
 
   test('oversized XMLTV uses bounded per-channel guide without another download', () async {

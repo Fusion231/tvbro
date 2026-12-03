@@ -259,6 +259,8 @@ class ExoPlayerEngine(
      */
     private val bufferPreset: BufferPreset = BufferPreset.NORMAL,
     adaptiveBuffer: Boolean = false,
+    private val retryLoads: Boolean = true,
+    private val clipVideoToPane: Boolean = false,
 ) : PlaybackEngine {
 
     // Rebindable callbacks (not constructor params) because the engine can outlive
@@ -743,11 +745,11 @@ class ExoPlayerEngine(
                     fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
                     loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
                 ): LoadErrorHandlingPolicy.FallbackSelection? =
-                    if (playbackProviderRejection(loadErrorInfo.exception) != null) null
+                    if (!retryLoads || playbackProviderRejection(loadErrorInfo.exception) != null) null
                     else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
 
                 override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                    if (playbackProviderRejection(loadErrorInfo.exception) != null) C.TIME_UNSET
+                    if (!retryLoads || playbackProviderRejection(loadErrorInfo.exception) != null) C.TIME_UNSET
                     else super.getRetryDelayMsFor(loadErrorInfo)
             })
         renderersFactory = HdrRenderersFactory(
@@ -1090,9 +1092,11 @@ class ExoPlayerEngine(
     override fun setSpeed(value: Float) = player.setPlaybackSpeed(value)
 
     override fun applyAspect(mode: AspectMode) {
+        state.aspect = mode
         val frame = contentFrame ?: return
-        val videoRatio = if (state.videoHeight > 0) {
-            state.videoWidth.toFloat() / state.videoHeight.toFloat()
+        val videoSize = player.videoSize
+        val videoRatio = if (videoSize.width > 0 && videoSize.height > 0) {
+            videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
         } else {
             16f / 9f
         }
@@ -1102,12 +1106,18 @@ class ExoPlayerEngine(
             AspectMode.Ratio4x3 -> 4f / 3f
         }
         frame.setAspectRatio(ratio)
-        // ZOOM crops to fill and keeps the shape; FILL distorts to fill and keeps
-        // every pixel. media3 gives us both, and they are the two halves of what
-        // users mean by "make it fill the screen".
-        frame.resizeMode = when (mode) {
-            AspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            AspectMode.Stretch -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        val cropInSurface = clipVideoToPane && mode == AspectMode.Fill
+        if (clipVideoToPane) {
+            // Zooming the SurfaceView itself can draw over its neighbouring pane.
+            player.videoScalingMode = if (cropInSurface) {
+                C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+            } else {
+                C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
+        }
+        frame.resizeMode = when {
+            cropInSurface || mode == AspectMode.Stretch -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            mode == AspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
     }

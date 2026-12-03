@@ -1,11 +1,67 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iptvs/dvr/dvr_scheduler.dart';
 import 'package:iptvs/dvr/dvr_service.dart';
 import 'package:iptvs/screens/recordings_screen.dart';
 
 void main() {
+  testWidgets('wide library separates upcoming, saved and past schedules', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = _FakeDvrService(
+      settings: const DvrSettings(),
+      recordingItems: [
+        DvrRecording(
+          id: 'saved',
+          channelName: 'Ocean TV',
+          programmeTitle: 'Saved programme',
+          startedAt: DateTime(2026, 12, 1, 18),
+          duration: const Duration(minutes: 30),
+          bytes: 1024 * 1024,
+          status: DvrRecordingStatus.completed,
+        ),
+      ],
+    );
+    final scheduler = _FakeScheduler(service);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RecordingsScreen(service: service, scheduler: scheduler),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Scheduled recordings').hitTestable(), findsOneWidget);
+    expect(find.text('Upcoming programme').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Cancel schedule').hitTestable(), findsOneWidget);
+    expect(find.text('Saved recordings').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Play recording').hitTestable(), findsOneWidget);
+    expect(find.text('Schedule history').hitTestable(), findsOneWidget);
+    final saved = tester.getTopLeft(find.text('Saved programme'));
+    expect(
+      saved.dy,
+      lessThan(tester.getTopLeft(find.text('Past programme')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('Recording storage')).dx,
+      greaterThan(tester.getTopRight(find.text('Scheduled recordings')).dx),
+    );
+    expect(find.byType(Drawer), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Delete “Saved programme”'), findsOneWidget);
+  });
+
   testWidgets('empty library shows local limits and a useful empty state', (
     tester,
   ) async {
@@ -80,15 +136,44 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(tester.takeException(), isNull);
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
     expect(
-      find.text('A long programme title used by the layout check'),
+      find
+          .text('A long programme title used by the layout check')
+          .hitTestable(),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Recording storage'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Recording storage').hitTestable(), findsOneWidget);
   });
+}
+
+class _FakeScheduler extends DvrScheduler {
+  _FakeScheduler(DvrService service)
+    : super(service: service, directory: Directory('unused'));
+
+  @override
+  Future<void> ensureInitialized() async {}
+
+  @override
+  List<DvrSchedule> get schedules => [
+    for (final (id, title, status) in [
+      ('upcoming', 'Upcoming programme', DvrScheduleStatus.scheduled),
+      ('past', 'Past programme', DvrScheduleStatus.cancelled),
+    ])
+      DvrSchedule(
+        id: id,
+        sourceId: 'source',
+        channelId: 'ocean',
+        channelName: 'Ocean TV',
+        programmeTitle: title,
+        startsAt: DateTime(2026, 12, 3, 18),
+        endsAt: DateTime(2026, 12, 3, 19),
+        status: status,
+      ),
+  ];
 }
 
 class _FakeDvrService extends DvrService {

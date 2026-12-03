@@ -118,10 +118,12 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
   bool _checking = true;
   bool _busy = false;
   bool _isPaired = false;
+  bool _firstSetupAvailable = false;
   bool _manageMode = false;
   bool _cloudLoadFailed = false;
   bool _refreshingCloud = false;
   bool _leaving = false;
+  bool _openingSetup = false;
   int _refreshGeneration = 0;
 
   /// The app booted into a PIN-locked profile and has not been let past yet.
@@ -420,6 +422,17 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
                 cachedLocks.isNotEmpty &&
                 !(pairingKnown && !isPaired)));
 
+    final noProfileHistory =
+        entries.isEmpty &&
+        !ownerless &&
+        localActiveId == null &&
+        cachedLocks.isEmpty;
+    final hasUnprofiledSource =
+        widget.bootMode &&
+        noProfileHistory &&
+        await widget.store.activeConfig() != null;
+    if (!isCurrent()) return;
+
     _ProfileEntry? startupPinEntry;
     if (widget.bootMode && checkStartup) {
       final mode = await _localStore.pickerStartup();
@@ -440,13 +453,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
         if (!isCurrent()) return;
       }
       final resumeSavedLibrary =
-          mode == ProfilePickerStartup.auto &&
-          entries.isEmpty &&
-          !ownerless &&
-          localActiveId == null &&
-          cachedLocks.isEmpty &&
-          await widget.store.activeConfig() != null;
-      if (!isCurrent()) return;
+          mode == ProfilePickerStartup.auto && hasUnprofiledSource;
       if (resumeSavedLibrary ||
           !shouldShowPickerAtStartup(
             mode,
@@ -464,6 +471,8 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
 
     setState(() {
       _lockedBoot = lockedBoot;
+      _firstSetupAvailable =
+          widget.bootMode && noProfileHistory && !hasUnprofiledSource;
       _isPaired = cachedOnly ? _isPaired : isPaired;
       _profiles = entries;
       _activeProfileId = activeId;
@@ -728,7 +737,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
     }
   }
 
-  Future<void> _createLocalProfile() async {
+  Future<void> _createLocalProfile({ProfileSetupChoice? initialChoice}) async {
     _refreshGeneration++;
     if (!await authorizeParentalSettings(context) || !mounted) return;
     final name = await showDialog<String>(
@@ -773,16 +782,20 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       });
 
       var complete = false;
+      var nextChoice = initialChoice;
       final navigator = Navigator.of(context);
       while (mounted && !complete) {
-        final choice = await navigator.push<ProfileSetupChoice>(
-          MaterialPageRoute(
-            builder: (_) => ProfileSetupScreen(
-              profileName: profile.name,
-              cloudAvailable: _sync != null,
-            ),
-          ),
-        );
+        final choice =
+            nextChoice ??
+            await navigator.push<ProfileSetupChoice>(
+              MaterialPageRoute(
+                builder: (_) => ProfileSetupScreen(
+                  profileName: profile.name,
+                  cloudAvailable: _sync != null,
+                ),
+              ),
+            );
+        nextChoice = null;
         if (!mounted || choice == null) break;
         if (choice == ProfileSetupChoice.cloud) {
           complete =
@@ -1060,7 +1073,21 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       _goHome();
       return;
     }
-    await _reload();
+    unawaited(_reload());
+  }
+
+  Future<void> _chooseFirstProfileSetup(ProfileSetupChoice choice) async {
+    if (_openingSetup || _leaving) return;
+    _openingSetup = true;
+    try {
+      if (choice == ProfileSetupChoice.cloud) {
+        await _goToCloudSync();
+      } else {
+        await _createLocalProfile(initialChoice: choice);
+      }
+    } finally {
+      _openingSetup = false;
+    }
   }
 
   @override
@@ -1072,6 +1099,24 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       return const Scaffold(
         backgroundColor: AppAppearance.background,
         body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_firstSetupAvailable &&
+        _profiles.isEmpty &&
+        !_lockedBoot &&
+        _error == null &&
+        !_cloudLoadFailed) {
+      return Scaffold(
+        body: SafeArea(
+          child: FirstProfileSetup(
+            cloudAvailable: _sync != null,
+            onChoose: _chooseFirstProfileSetup,
+            onSkip: () {
+              if (!_openingSetup) _goHome();
+            },
+          ),
+        ),
       );
     }
 

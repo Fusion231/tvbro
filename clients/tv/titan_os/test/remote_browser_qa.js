@@ -22,8 +22,8 @@ async (page) => {
   function check(condition, message) { if (!condition) failures.push(message); }
 
   await page.goto(origin);
-  await page.locator('#language-continue').click();
-  await show('#profiles-view');
+  await page.locator('#language-list [aria-pressed="true"]').click();
+  await show('#profile-location-view');
   await page.keyboard.press('Enter');
   const name = modal.locator('input[type=text]');
   const pin = modal.locator('input[type=password]');

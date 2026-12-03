@@ -64,14 +64,14 @@ class MdblistClient implements MetadataProvider {
 
   Future<dynamic> _get(Uri uri) async {
     final operation = HttpOperation(kMetadataJsonWorkload);
-    final request = await operation.wait(_http.getUrl(uri));
-    final response = await operation.wait(request.close());
-    if (response.statusCode != 200) {
-      throw StateError('MDBList HTTP ${response.statusCode}');
+    final result = await readMetadataResponse(uri, operation, () async {
+      final request = await operation.wait(_http.getUrl(uri));
+      return operation.wait(request.close());
+    });
+    if (result.status != 200) {
+      throw StateError('MDBList HTTP ${result.status}');
     }
-    return jsonDecode(
-      utf8.decode(await operation.readBytes(response), allowMalformed: true),
-    );
+    return jsonDecode(utf8.decode(result.bytes, allowMalformed: true));
   }
 
   ({String provider, String value})? _providerId(MediaItem item) {

@@ -410,7 +410,7 @@
         invoke: function (method, args) {
           if (source.closed) return Promise.reject(cancelled());
           return created.then(function () {
-            if (method === 'epg' || method === 'epgCached') {
+            if (method === 'epg' || method === 'epgCached' || method === 'epgCoverageCached') {
               var values = JSON.parse(args || '{}');
               var maximum = 32 * 1024 * 1024;
               if (memoryPolicy) {

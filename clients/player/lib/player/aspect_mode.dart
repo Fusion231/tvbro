@@ -92,16 +92,14 @@ const double kFillMinContainerAspect = 4 / 3;
 
 /// The mode a player opens on when the user has never chosen one.
 ///
-/// **Fill on a television, Auto on Windows, Fit on other desktops, and on a
+/// **Fit on a television, Auto on Windows, Fit on other desktops, and on a
 /// handset or tablet
 /// whichever the window's own shape asks for.** That is not three rules — it is
 /// the same intent ("use the screen well without throwing the picture away")
 /// answered for three kinds of container.
 ///
-/// A television is a *fixed* 16:9 panel that never rotates and almost always
-/// matches the content, so Fill and Fit are identical there: no crop happens at
-/// all. They differ only on 4:3 material, where filling the screen is what a
-/// viewer of a television expects and pillarboxing reads as a fault.
+/// A television defaults to the whole frame, including 4:3 channels and films
+/// wider than the screen. A saved manual choice still takes precedence.
 ///
 /// A desktop window is whatever shape the user dragged it to, so the mismatch
 /// is permanent and Fill would crop *continuously* — by an amount that changes
@@ -128,7 +126,7 @@ const double kFillMinContainerAspect = 4 / 3;
 int defaultAspectModeIndex({Size? container}) {
   final int index;
   if (isTelevision) {
-    index = aspectModeIndexOf('Fill');
+    index = aspectModeIndexOf('Fit');
   } else if (Platform.isWindows) {
     index = aspectModeIndexOf('Auto');
   } else if (!Platform.isAndroid && !Platform.isIOS) {

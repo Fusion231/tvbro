@@ -25,6 +25,17 @@ const polishOnboardingMessages = <String, String>{
   'Could not save the language. Please try again.':
       'Nie udało się zapisać języka. Spróbuj ponownie.',
   'Continue': 'Dalej',
+  'Where do you want to set up your profile?':
+      'Gdzie chcesz skonfigurować profil?',
+  'On this TV': 'Na tym telewizorze',
+  'On this device': 'Na tym urządzeniu',
+  'Add a profile and playlist using your remote.':
+      'Dodaj profil i playlistę pilotem.',
+  'Add a profile and playlist on this device.':
+      'Dodaj profil i playlistę na tym urządzeniu.',
+  'In the cloud': 'W chmurze',
+  'Set up your profile in the panel on your phone or computer.':
+      'Skonfiguruj profil w panelu na telefonie lub komputerze.',
   'Download from cloud': 'Pobierz z chmury',
   'Sign in and restore your saved profile, playlists, and settings.':
       'Zaloguj się i przywróć zapisany profil, playlisty oraz ustawienia.',
@@ -62,8 +73,7 @@ const polishOnboardingMessages = <String, String>{
   'Manage existing access': 'Zarządzaj posiadanym dostępem',
   'Supporter in Google Play': 'Supporter w Google Play',
   'Buy with Google Play': 'Kup przez Google Play',
-  'Buy Supporter with Google Play or use an existing Supporter place.':
-      'Kup Supportera przez Google Play lub skorzystaj z posiadanego miejsca Supporter.',
+  'Buy Supporter with Google Play or use an existing Supporter place.': 'Kup Supportera przez Google Play lub skorzystaj z posiadanego miejsca Supporter.',
   'Restore purchase': 'Przywróć zakup',
   'Manage in Google Play': 'Zarządzaj w Google Play',
   '{count} devices · {price}/year': '{count} urządzeń · {price}/rok',
@@ -73,7 +83,8 @@ const polishOnboardingMessages = <String, String>{
       'Przed zakupem Supportera połącz to urządzenie ze swoim kontem TVBro.',
   'Your TVBro account already has a subscription or a checkout in progress.':
       'Twoje konto TVBro ma już abonament lub płatność w toku.',
-  'Google Play plans are currently unavailable.': 'Pakiety Google Play są chwilowo niedostępne.',
+  'Google Play plans are currently unavailable.':
+      'Pakiety Google Play są chwilowo niedostępne.',
   'Google Play already has a purchase. Restore your purchase below.':
       'Google Play ma już zapisany zakup. Wybierz „Przywróć zakup”.',
   'Google Play could not start the purchase. Try again.':
@@ -84,12 +95,14 @@ const polishOnboardingMessages = <String, String>{
       'Nie udało się potwierdzić zakupu w Google Play. Wybierz „Przywróć zakup”, aby spróbować ponownie.',
   'Google Play is waiting for payment. Access will update after confirmation.':
       'Google Play oczekuje na płatność. Dostęp zaktualizuje się po jej potwierdzeniu.',
-  'Supporter is active on this device.': 'Supporter jest aktywny na tym urządzeniu.',
+  'Supporter is active on this device.':
+      'Supporter jest aktywny na tym urządzeniu.',
   'The purchase is linked to your account. Assign this device a place in the panel.':
       'Zakup jest połączony z Twoim kontem. Przypisz miejsce temu urządzeniu w panelu.',
   'There is no active Google Play subscription for this purchase.':
       'Ten zakup nie ma aktywnego abonamentu Google Play.',
-  'No Google Play purchase was found on this account.': 'Na tym koncie Google Play nie znaleziono zakupu.',
+  'No Google Play purchase was found on this account.':
+      'Na tym koncie Google Play nie znaleziono zakupu.',
   'TVBro source code and license': 'Kod źródłowy i licencja TVBro',
   'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.':
       'Ta funkcja wymaga posiadanego dostępu Supporter. Połącz konto i przypisz posiadane miejsce do tego urządzenia, a następnie odśwież dostęp.',
@@ -99,6 +112,26 @@ const polishOnboardingMessages = <String, String>{
       'Połączenie z kontem nie jest skonfigurowane w tej wersji aplikacji.',
   '5 devices · PLN 24.99/year': '5 urządzeń · 24,99 zł/rok',
   'Plus applicable tax': 'Plus ewentualny podatek',
+  'Continue watching “{title}”.':
+      'Kontynuuj oglądanie „{title}”.',
+  'Supporter also includes profile and favorites sync and recurring recordings on supported devices.':
+      'Supporter obejmuje również synchronizację profilu i ulubionych oraz nagrania cykliczne na obsługiwanych urządzeniach.',
+  'See offer': 'Zobacz ofertę',
+  'Two live channels': 'Dwa kanały na żywo',
+  'Add a second channel and choose which one to listen to.':
+      'Dodaj drugi kanał i wybierz, którego dźwięku chcesz słuchać.',
+  'Keep watching': 'Oglądaj dalej',
+  'Check whether this device has an active Supporter place.':
+      'Sprawdź, czy temu urządzeniu przypisano aktywne miejsce Supporter.',
+  'I already have Supporter': 'Mam już Supportera',
+  'Check Supporter access': 'Sprawdź dostęp Supporter',
+  'If you activated Supporter on this device, check access and return to the movie.':
+      'Jeśli aktywowano Supportera na tym urządzeniu, sprawdź dostęp i wróć do filmu.',
+  'Check access': 'Sprawdź dostęp',
+  'Back to options': 'Wróć do opcji',
+  'Close': 'Zamknij',
+  'Saved position: {position} of {total}':
+      'Zapisana pozycja: {position} z {total}',
   'Recurring recordings': 'Nagrania cykliczne',
   'Settings and favorites sync': 'Synchronizacja ustawień i ulubionych',
   'Movie and series resume': 'Wznawianie filmów i seriali',
@@ -202,13 +235,30 @@ const polishOnboardingMessages = <String, String>{
   "Who's watching?": 'Kto ogląda?',
   'Select a profile to continue': 'Wybierz profil, aby kontynuować',
   'Link to cloud account': 'Połącz z kontem w chmurze',
-  'TVBro account': 'Konto TVBro',
+  'TVBro account': 'Konto TV Bro',
+  'Connect this device to your account': 'Połącz urządzenie z kontem',
+  'Take your profile to other devices.':
+      'Przenieś swój profil na inne urządzenia.',
+  'Scan the code or enter it under Devices in the panel.':
+      'Zeskanuj kod telefonem lub wpisz go w panelu w sekcji Urządzenia.',
+  'Device not connected': 'Urządzenie niepołączone',
+  'Check connection': 'Sprawdź połączenie',
+  'Waiting for this device to be linked.': 'Czekam na połączenie urządzenia.',
+  'What you can transfer': 'Co możesz przenieść',
+  'Playlists': 'Playlisty',
+  'Profile settings': 'Ustawienia profilu',
+  'Choose which way to transfer your profile data.':
+      'Wybierz, w którą stronę chcesz przenieść dane profilu.',
+  'Transfers require confirmation.': 'Przeniesienie danych wymaga potwierdzenia.',
+  'Choose a saved profile and download its playlists, favorites and settings to this device.':
+      'Wybierz zapisany profil i pobierz jego playlisty, ulubione i ustawienia na to urządzenie.',
+  'Save playlists, favorites and settings from this device to a profile in your TVBro account.':
+      'Zapisz playlisty, ulubione i ustawienia z tego urządzenia w profilu na koncie TV Bro.',
   'Choose what you want to do. Nothing is transferred until you confirm.':
       'Co chcesz zrobić? Dane przeniesiemy dopiero po Twoim potwierdzeniu.',
   'Download from panel': 'Pobierz z panelu',
   'Download again from panel': 'Pobierz ponownie z panelu',
-  'Changed the source in the panel? Download the updated profile and try again.':
-      'Źródło zostało poprawione w panelu? Pobierz zaktualizowany profil i spróbuj ponownie.',
+  'Changed the source in the panel? Download the updated profile and try again.': 'Źródło zostało poprawione w panelu? Pobierz zaktualizowany profil i spróbuj ponownie.',
   'This device is no longer paired with the panel.':
       'To urządzenie nie jest już połączone z panelem.',
   'This profile is no longer available in the panel.':

@@ -6,9 +6,177 @@ import '../data/device_class.dart';
 import '../l10n/app_localizations.dart';
 import '../theme.dart';
 import '../widgets/app_appearance.dart';
+import '../widgets/app_logo.dart';
 import '../widgets/boot_autostart_setting.dart';
 
 enum ProfileSetupChoice { addSource, cloud, demo }
+
+class FirstProfileSetup extends StatelessWidget {
+  const FirstProfileSetup({
+    super.key,
+    required this.cloudAvailable,
+    required this.onChoose,
+    required this.onSkip,
+  });
+
+  final bool cloudAvailable;
+  final ValueChanged<ProfileSetupChoice> onChoose;
+  final VoidCallback onSkip;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final wide = constraints.maxWidth >= (isTelevision ? 560 : 680);
+      final compact = constraints.maxHeight < 640;
+      final local = _card(
+        choice: ProfileSetupChoice.addSource,
+        icon: Icons.tv_rounded,
+        title: tr(isTelevision ? 'On this TV' : 'On this device'),
+        description: tr(
+          isTelevision
+              ? 'Add a profile and playlist using your remote.'
+              : 'Add a profile and playlist on this device.',
+        ),
+        compact: compact,
+      );
+      final cloud = _card(
+        choice: ProfileSetupChoice.cloud,
+        icon: Icons.cloud_outlined,
+        title: tr('In the cloud'),
+        description: tr(
+          'Set up your profile in the panel on your phone or computer.',
+        ),
+        compact: compact,
+      );
+      return SingleChildScrollView(
+        padding: EdgeInsets.symmetric(
+          horizontal: wide && !compact ? 40 : 20,
+          vertical: compact ? 16 : 32,
+        ),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: cloudAvailable ? 1240 : 640),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: AppLogo(),
+                ),
+                SizedBox(height: compact ? 12 : 32),
+                Text(
+                  tr('Where do you want to set up your profile?'),
+                  style: TextStyle(
+                    fontSize: wide ? 38 : 28,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                SizedBox(height: compact ? 16 : 28),
+                if (!cloudAvailable)
+                  local
+                else if (wide)
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: local),
+                        const SizedBox(width: 20),
+                        Expanded(child: cloud),
+                      ],
+                    ),
+                  )
+                else ...[
+                  local,
+                  const SizedBox(height: 12),
+                  cloud,
+                ],
+                const SizedBox(height: 8),
+                OverflowBar(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () => onChoose(ProfileSetupChoice.demo),
+                      child: Text(tr('Try Demo streams')),
+                    ),
+                    TextButton(onPressed: onSkip, child: Text(tr('Skip'))),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _card({
+    required ProfileSetupChoice choice,
+    required IconData icon,
+    required String title,
+    required String description,
+    required bool compact,
+  }) => OutlinedButton(
+    autofocus: choice == ProfileSetupChoice.addSource,
+    onPressed: () => onChoose(choice),
+    style:
+        OutlinedButton.styleFrom(
+          padding: EdgeInsets.all(compact ? 16 : 24),
+          foregroundColor: AppColors.textHi,
+          alignment: AlignmentDirectional.topStart,
+        ).copyWith(
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? AppAppearance.raised
+                : AppAppearance.surface,
+          ),
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const BorderSide(color: AppColors.accent, width: 3)
+                : const BorderSide(color: AppAppearance.line),
+          ),
+        ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: AppAppearance.background,
+            borderRadius: BorderRadius.circular(AppAppearance.radius),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Icon(icon, size: compact ? 28 : 40),
+          ),
+        ),
+        SizedBox(height: compact ? 10 : 20),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: compact ? 22 : 28,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.textLo),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          description,
+          style: TextStyle(
+            fontSize: compact ? 15 : 18,
+            color: AppColors.textLo,
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 /// Shared first-source choices for a new profile and its empty HomeShell.
 class ProfileSetupChoices extends StatelessWidget {

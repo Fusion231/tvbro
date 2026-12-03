@@ -13,6 +13,7 @@ import 'package:iptvs/data/channel_organization.dart';
 import 'package:iptvs/data/parental_controls.dart';
 import 'package:iptvs/data/profile_pin.dart';
 import 'package:iptvs/data/source_store.dart';
+import 'package:iptvs/data/supporter_access.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/global_search_view.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
@@ -90,6 +91,7 @@ void main() {
             repo: repo,
             config: config,
             store: SourceStore(),
+            supporterAccess: _FavoritesSupporterAccess(),
           ),
         ),
       );
@@ -332,6 +334,12 @@ Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
     await tester.pump(const Duration(milliseconds: 20));
   }
   expect(finder, findsOneWidget);
+}
+
+class _FavoritesSupporterAccess extends SupporterAccess {
+  @override
+  Future<bool> allows(SupporterFeature feature) async =>
+      feature == SupporterFeature.favorites;
 }
 
 class _SearchDemoSource extends DemoSource {

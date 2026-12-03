@@ -7,7 +7,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'cloud_config.dart';
 import 'cloud_sync.dart';
 
-enum SupporterFeature { recurringRecordings, automaticFavorites, vodResume }
+enum SupporterFeature {
+  recurringRecordings,
+  favorites,
+  automaticFavorites,
+  vodResume,
+  multiView,
+}
+
+bool get favoritesRequireSupporter => Platform.isWindows || Platform.isAndroid;
 
 /// Device-bound, server-issued access. Basic player operations do not call it.
 class SupporterAccess {

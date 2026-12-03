@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
@@ -191,7 +192,7 @@ void main() {
         ModalRoute.of(tester.element(find.byType(MediaDetailsSheet))),
         isA<DialogRoute<void>>(),
       );
-      expect(find.text('Resume from 12:34 · Supporter'), findsOneWidget);
+      expect(find.text('Resume from 12:34'), findsOneWidget);
       expect(
         focusRouteKey(FocusManager.instance.primaryFocus),
         'media.details.play',
@@ -243,6 +244,32 @@ void main() {
     }
   });
 
+  testWidgets('TV shows the centered information panel from the mockup', (tester) async {
+    if (!mediaKitAvailable) {
+      markTestSkipped('libmpv not available');
+      return;
+    }
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    try {
+      await openFromBrowser(tester, const Size(1280, 720));
+      final panel = tester.getRect(find.byKey(const ValueKey('media.details.panel')));
+      final blur = find.byKey(const ValueKey('media.details.backdropBlur'));
+      expect(tester.widget<ImageFiltered>(blur).enabled, isTrue);
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(panel.center, const Offset(640, 360));
+      expect(panel.width, inInclusiveRange(1190, 1235));
+      expect(panel.height, inInclusiveRange(690, 705));
+      expect(find.byKey(const ValueKey('media.details.fullscreen')), findsNothing);
+      await tester.tap(find.byTooltip('Close details'));
+      await finishMotion(tester);
+      expect(find.byType(MediaDetailsSheet), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await unmountBrowser(tester);
+    }
+  });
+
   testWidgets(
     'movie details preserve resume, from-start and favorite actions',
     (tester) async {
@@ -269,7 +296,10 @@ void main() {
                       duration: const Duration(minutes: 102),
                       updatedAt: DateTime(2026, 1, 1),
                     ),
-                    onToggleFavorite: () => actions.add('favorite'),
+                    onToggleFavorite: () async {
+                      actions.add('favorite');
+                      return true;
+                    },
                     onPlay: () {
                       Navigator.of(dialogContext).pop();
                       actions.add('resume');
@@ -295,7 +325,7 @@ void main() {
       expect(find.text('In favorites'), findsOneWidget);
       expect(actions, ['favorite']);
 
-      await tester.tap(find.text('Resume from 12:34 · Supporter'));
+      await tester.tap(find.text('Resume from 12:34'));
       await finishMotion(tester);
       expect(actions, ['favorite', 'resume']);
       expect(find.byType(MediaDetailsSheet), findsNothing);
@@ -343,7 +373,7 @@ void main() {
                 description: List.filled(8, _movie.description!).join(' '),
               ),
               favorite: false,
-              onToggleFavorite: () {},
+              onToggleFavorite: () async => false,
               onPlay: () {},
             ),
           ),

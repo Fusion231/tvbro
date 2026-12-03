@@ -35,9 +35,17 @@ class FavoritesController extends ChangeNotifier {
 
   /// Toggle [id] for [kind] and persist. Returns whether the kind's set is now
   /// empty (the screen uses this to fall back off the Favorites view).
-  Future<bool> toggle(ContentKind kind, String id) => _enqueue(kind, () async {
+  Future<bool> toggle(
+    ContentKind kind,
+    String id, {
+    bool? setTo,
+    Future<bool> Function()? confirmChange,
+  }) => _enqueue(kind, () async {
     final set = {...ids(kind)};
-    final nowFavorite = !set.contains(id);
+    final wasFavorite = set.contains(id);
+    final nowFavorite = setTo ?? !wasFavorite;
+    if (nowFavorite == wasFavorite) return false;
+    if (confirmChange != null && !await confirmChange()) return false;
     if (nowFavorite) {
       set.add(id);
     } else {

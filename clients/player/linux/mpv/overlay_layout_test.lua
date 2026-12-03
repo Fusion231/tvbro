@@ -623,7 +623,7 @@ local channel_rows = {
   {index = 0, id = 'a', kind = 'channel', label = 'Eurosport 1',
     secondary = 'Cycling: Giro stage 9'},
   {index = 1, id = 'b', kind = 'channel', label = 'Eurosport 2',
-    secondary = 'Snooker', badge = 'ON NOW', selected = true},
+    secondary = 'Snooker', upcoming = 'Next 20:15 · Cycling', badge = 'ON NOW', selected = true},
   {index = 2, id = 'c', kind = 'channel', label = 'Sky Sports Main',
     secondary = 'Premier League', playing = true},
   {index = 3, id = 'd', kind = 'channel', label = 'DAZN 1',
@@ -652,6 +652,10 @@ if row_a and row_b and row_c and row_d then
 end
 check(find_text(list_events, 'Snooker') ~= nil,
   'a row draws its secondary line')
+local now_text = find_text(list_events, 'Snooker')
+local next_text = find_text(list_events, 'Next 20:15 · Cycling')
+check(now_text and next_text and row_c and now_text.y < next_text.y and next_text.y < row_c.y,
+  'the next programme fits below the current programme in the selected row')
 check(find_text(list_events, 'ON NOW') ~= nil,
   'a row draws its badge text verbatim')
 
@@ -677,6 +681,50 @@ check(find_text(list_events, PLAY_ARROW) ~= nil,
   'the channel actually playing carries the play marker')
 
 -- ===== 7b. the banner yields to the list ====================================
+
+local playback_rows = {
+  {label = 'Channel A'}, {label = 'Channel B'},
+  {label = 'Channel C', secondary = 'Under Ice', upcoming = 'Next programme'},
+  {label = 'Channel D'}, {label = 'Channel E'}, {label = 'Channel F'},
+}
+local playback_events = render_hidden(with_quick_list(quick_list({
+  rows = playback_rows, selectedIndex = 42, windowStart = 40,
+  total = 100, followsPlayback = true,
+})))
+local playback_current = find_text(playback_events, 'Under Ice')
+local playback_next = find_text(playback_events, 'Next programme')
+local playback_before = find_text(playback_events, 'Channel B')
+local playback_after = find_text(playback_events, 'Channel D')
+check(playback_current and playback_next and playback_before and playback_after
+    and playback_before.y < playback_current.y and playback_current.y < playback_next.y
+    and playback_next.y < playback_after.y and math.abs(playback_current.y - H / 2) < H * 0.02,
+  'playback centres the active programme between its closest channels and fits the next programme')
+check(find_text(playback_events, 'Channel A') and find_text(playback_events, 'Channel E')
+    and not find_text(playback_events, 'Channel F')
+    and not find_text(playback_events, 'Sports HD') and not find_text(playback_events, '43/100'),
+  'playback draws only the closest two channels per side and omits the browser header and pager')
+local focus_ring = find_rect_at(playback_events, 'FF93A8', H / 2)
+check(focus_ring and focus_ring.x1 < W * 0.05 and focus_ring.x2 - focus_ring.x1 > W * 0.29
+    and focus_ring.x2 - focus_ring.x1 < W * 0.34 and focus_ring.y1 + focus_ring.y2 == H,
+  'the playback focus ring is centred and occupies about a third of the picture')
+
+for _, selected in ipairs({0, 5}) do
+  local edge = render_hidden(with_quick_list(quick_list({
+    rows = playback_rows, selectedIndex = selected, followsPlayback = true,
+  })))
+  local centre = find_text(edge, selected == 0 and 'Channel A' or 'Channel F')
+  local distant = find_text(edge, selected == 0 and 'Channel D' or 'Channel C')
+  check(centre and math.abs(centre.y - H / 2) < 1 and not distant,
+    'playback keeps its centre slot at the catalog edge and uses the station name without EPG')
+end
+
+local only_channel = render_hidden(with_quick_list(quick_list({
+  rows = {{label = 'Only Channel', upcoming = 'Next programme'}}, followsPlayback = true,
+})))
+local only_name = find_text(only_channel, 'Only Channel')
+local only_next = find_text(only_channel, 'Next programme')
+check(only_name and only_next and only_name.y < H / 2 and only_next.y > H / 2,
+  'a single station with next-only EPG shows its name and upcoming programme')
 
 check(find_text(list_events, '12 · BBC One HD') == nil,
   'the zap banner does not draw behind an open quick list')
@@ -801,10 +849,10 @@ local function key(name, is_repeat, opts)
   return command, swallow
 end
 
-check(key('UP') == 'zap:up', 'chrome hidden: UP is the next higher channel')
-check(key('DOWN') == 'zap:down', 'chrome hidden: DOWN is the next lower one')
-check(key('RIGHT') == 'zap:prev', 'chrome hidden: RIGHT is previous-channel')
-check(key('LEFT') == 'zap:list', 'chrome hidden: LEFT opens the quick list')
+check(key('UP') == 'zap:arrow-up', 'chrome hidden: UP goes to Dart')
+check(key('DOWN') == 'zap:arrow-down', 'chrome hidden: DOWN goes to Dart')
+check(key('RIGHT') == 'zap:right', 'chrome hidden: RIGHT goes to Dart')
+check(key('LEFT') == 'zap:left', 'chrome hidden: LEFT goes to Dart')
 check(key('LEFT', false, {chromeVisible = true}) == nil,
   'chrome visible: LEFT stays seek')
 local _, left_swallow = key('LEFT', true)
@@ -818,7 +866,7 @@ check(key('PGUP', false, {chromeVisible = true}) == 'zap:up',
   'PGUP zaps whether the chrome is up or not')
 check(key('PGDWN', false, {chromeVisible = true}) == 'zap:down',
   'PGDWN zaps whether the chrome is up or not')
-check(key('UP', true) == 'zap:up', 'a held UP keeps zapping (that is scanning)')
+check(key('UP', true) == 'zap:arrow-up', 'a held UP keeps zapping')
 local _, right_swallow = key('RIGHT', true)
 check(right_swallow == true, 'a held RIGHT is swallowed, not toggled repeatedly')
 
@@ -863,14 +911,14 @@ local function open_key(name, is_repeat, chrome_visible)
   return key(name, is_repeat, {list = OPEN, chromeVisible = chrome_visible})
 end
 
-check(open_key('UP') == 'zap:move:-1', 'open: UP moves the highlight up')
-check(open_key('DOWN') == 'zap:move:1', 'open: DOWN moves it down')
-check(open_key('UP', true) == 'zap:move:-1',
+check(open_key('UP') == 'zap:arrow-up', 'open: UP goes to Dart')
+check(open_key('DOWN') == 'zap:arrow-down', 'open: DOWN goes to Dart')
+check(open_key('UP', true) == 'zap:arrow-up',
   'open: a held UP keeps moving (repeat is how a list is scanned)')
-check(open_key('UP', false, true) == 'zap:move:-1',
+check(open_key('UP', false, true) == 'zap:arrow-up',
   'open: the list owns the arrows whether the chrome is up or not')
-check(open_key('LEFT') == 'zap:back', 'open: LEFT is one rung up the stack')
-check(open_key('RIGHT') == 'zap:descend', 'open: RIGHT descends')
+check(open_key('LEFT') == 'zap:left', 'open: LEFT goes to Dart')
+check(open_key('RIGHT') == 'zap:right', 'open: RIGHT goes to Dart')
 local _, open_left_swallow = open_key('LEFT', true)
 check(open_left_swallow == true,
   'open: a held LEFT is swallowed rather than tearing through the stack')
@@ -894,9 +942,9 @@ check(open_key('f') == nil, 'open: an unrelated key is left alone')
 -- A closed push is not an open one: the arrows must revert with nothing
 -- unbound (the policy is consulted per press, so the next push is enough).
 local CLOSED = quick_list({rows = channel_rows, open = false})
-check(key('UP', false, {list = CLOSED}) == 'zap:up',
+check(key('UP', false, {list = CLOSED}) == 'zap:arrow-up',
   'a closed list hands the arrows straight back to channel up/down')
-check(key('LEFT', false, {list = CLOSED}) == 'zap:list',
+check(key('LEFT', false, {list = CLOSED}) == 'zap:left',
   'and LEFT goes back to opening it')
 
 local polish_state = {}

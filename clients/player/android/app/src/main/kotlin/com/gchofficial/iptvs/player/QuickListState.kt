@@ -65,6 +65,7 @@ data class QuickListRow(
     val kind: QuickListRowKind,
     /** The dimmer second line: a now-playing title, or `HH:mm – HH:mm`. */
     val secondary: String? = null,
+    val upcoming: String? = null,
     /** `ON NOW` / `CATCH-UP`, or null. */
     val badge: String? = null,
     val selected: Boolean = false,
@@ -103,6 +104,7 @@ data class QuickListState(
     val emptyLabel: String? = null,
     /** Bumped on every real change, so an animation restarts on one. */
     val revision: Int = 0,
+    val followsPlayback: Boolean = false,
 ) {
     /**
      * The cursor's offset inside [rows], or -1 when the window doesn't hold it
@@ -160,6 +162,7 @@ data class QuickListState(
                 loading = args["loading"] as? Boolean ?: false,
                 emptyLabel = (args["emptyLabel"] as? String)?.takeIf { it.isNotBlank() },
                 revision = intOf(args["revision"]) ?: 0,
+                followsPlayback = args["followsPlayback"] as? Boolean ?: false,
             )
         }
 
@@ -171,6 +174,7 @@ data class QuickListState(
                 label = (map["label"] as? String).orEmpty(),
                 kind = QuickListRowKind.fromWire(map["kind"] as? String),
                 secondary = (map["secondary"] as? String)?.takeIf { it.isNotBlank() },
+                upcoming = (map["upcoming"] as? String)?.takeIf { it.isNotBlank() },
                 badge = (map["badge"] as? String)?.takeIf { it.isNotBlank() },
                 selected = map["selected"] as? Boolean ?: false,
                 playing = map["playing"] as? Boolean ?: false,

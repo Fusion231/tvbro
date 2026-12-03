@@ -32,6 +32,18 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       (widget.service == null ? DvrScheduler.instance : null);
   List<DvrSchedule> get _schedules => _scheduler?.schedules ?? const [];
   int get _itemCount => _schedules.length + _service.recordings.length;
+  List<(String, List<Object>)> get _sections {
+    final schedules = _schedules;
+    return <(String, List<Object>)>[
+      (
+        'Scheduled recordings',
+        schedules.where((item) => item.isPending).toList(),
+      ),
+      ('Saved recordings', _service.recordings),
+      ('Schedule history', schedules.where((item) => !item.isPending).toList()),
+    ].where((section) => section.$2.isNotEmpty).toList();
+  }
+
   final ScrollController _listController = ScrollController();
   final FocusNode _listFocusNode = FocusNode(debugLabel: 'recordings.list');
   final GlobalKey _headerKey = GlobalKey(debugLabel: 'recordings.header');
@@ -42,6 +54,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
   int _selectedIndex = 0;
   bool _deleteColumn = false;
   double _rowExtent = 120;
+  double _sectionExtent = 48;
 
   @override
   void initState() {
@@ -191,31 +204,23 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    final recordings = _service.recordings;
-    final schedules = _schedules;
-    final count = recordings.length + schedules.length;
-    if (count == 0) return KeyEventResult.ignored;
+    final entries = _sections.expand((section) => section.$2).toList();
+    if (entries.isEmpty) return KeyEventResult.ignored;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowDown) {
-      _select(_selectedIndex + 1, count);
+      _select(_selectedIndex + 1, entries.length);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      _select(_selectedIndex - 1, count);
+      _select(_selectedIndex - 1, entries.length);
       return KeyEventResult.handled;
     }
+    final entry = entries[_selectedIndex.clamp(0, entries.length - 1)];
     if (key == LogicalKeyboardKey.arrowRight) {
-      if (_selectedIndex < schedules.length) {
-        if (!schedules[_selectedIndex].isPending) {
-          setState(() => _deleteColumn = true);
-        }
-        return KeyEventResult.handled;
-      }
-      final recording =
-          recordings[(_selectedIndex - schedules.length)
-              .clamp(0, recordings.length - 1)
-              .toInt()];
-      if (recording.status != DvrRecordingStatus.recording) {
+      final canDelete = entry is DvrSchedule
+          ? !entry.isPending
+          : (entry as DvrRecording).status != DvrRecordingStatus.recording;
+      if (canDelete) {
         setState(() => _deleteColumn = true);
       }
       return KeyEventResult.handled;
@@ -228,19 +233,15 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
         key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.space) {
-      if (_selectedIndex < schedules.length) {
-        final schedule = schedules[_selectedIndex];
-        if (_deleteColumn && !schedule.isPending) {
-          unawaited(_removeSchedule(schedule));
-        } else if (schedule.isPending) {
-          unawaited(_cancelSchedule(schedule));
+      if (entry is DvrSchedule) {
+        if (entry.isPending) {
+          unawaited(_cancelSchedule(entry));
+        } else if (_deleteColumn) {
+          unawaited(_removeSchedule(entry));
         }
         return KeyEventResult.handled;
       }
-      final recording =
-          recordings[(_selectedIndex - schedules.length)
-              .clamp(0, recordings.length - 1)
-              .toInt()];
+      final recording = entry as DvrRecording;
       if (_deleteColumn) {
         unawaited(_confirmDelete(recording));
       } else if (recording.status == DvrRecordingStatus.recording) {
@@ -265,8 +266,22 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       if (!mounted || !_listController.hasClients) return;
       final header = _headerKey.currentContext?.findRenderObject();
       final headerExtent = header is RenderBox ? header.size.height : 0.0;
-      final target = headerExtent + next * _rowExtent;
+      var top = headerExtent + next * _rowExtent;
+      var end = 0;
+      for (final section in _sections) {
+        top += _sectionExtent;
+        end += section.$2.length;
+        if (next < end) break;
+      }
       final position = _listController.position;
+      final offset = position.pixels;
+      final bottom = top + _rowExtent;
+      final target = top < offset
+          ? top
+          : bottom > offset + position.viewportDimension
+          ? bottom - position.viewportDimension
+          : offset;
+      if (target == offset) return;
       _listController.animateTo(
         target.clamp(0.0, position.maxScrollExtent).toDouble(),
         duration: const Duration(milliseconds: 140),
@@ -280,7 +295,12 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       AppAppearance(child: Builder(builder: _buildScreen));
 
   Widget _buildScreen(BuildContext context) {
-    _rowExtent = _recordingRowExtent(context);
+    final textScale = (MediaQuery.textScalerOf(context).scale(16) / 16).clamp(
+      1.0,
+      2.0,
+    );
+    _rowExtent = 112 * textScale;
+    _sectionExtent = 48 * textScale;
     if (_loading) {
       return Scaffold(
         appBar: AppBar(title: Text(tr('Recordings'))),
@@ -316,9 +336,6 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       );
     }
 
-    final recordings = _service.recordings;
-    final schedules = _schedules;
-    final activeSession = _service.activeSession;
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('Recordings')),
@@ -326,10 +343,18 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Center(
-              child: Text(
-                tr('Saved on this device'),
-                style: Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: AppColors.textLo),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.48,
+                ),
+                child: Text(
+                  tr('Saved on this device'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: AppColors.textLo),
+                ),
               ),
             ),
           ),
@@ -337,141 +362,44 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       ),
       body: SafeArea(
         top: false,
-        child: Center(
+        child: Align(
+          alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1120),
-            child: Focus(
-              focusNode: _listFocusNode,
-              autofocus: true,
-              onKeyEvent: _onListKey,
-              child: CustomScrollView(
-                controller: _listController,
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: Column(
-                      key: _headerKey,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _StorageSummary(service: _service),
-                        if (schedules.any((schedule) => schedule.isPending))
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              tr(
-                                Platform.isIOS
-                                    ? 'On iOS, scheduled starts and ongoing captures may be interrupted if TVBro is backgrounded or suspended. Keep TVBro open in the foreground; missed starts and partial recordings are checked after reopening.'
-                                    : 'Scheduled recording requires TVBro to remain running and the device awake. Missed starts are reported here after restart.',
-                              ),
-                            ),
-                          ),
-                        if (_service.notificationSuppressed &&
-                            _service.activeRecording != null)
-                          const _NotificationNotice(),
-                        if (activeSession != null)
-                          _TimeshiftCard(
-                            session: activeSession,
-                            working: _working,
-                            onStop: _stopTimeshift,
-                          ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                          child: Row(
-                            children: [
-                              Text(
-                                schedules.isEmpty
-                                    ? tr('Saved recordings')
-                                    : tr('Scheduled & saved recordings'),
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const Spacer(),
-                              if (recordings.isNotEmpty)
-                                Text(
-                                  tr(
-                                    recordings.length == 1
-                                        ? '{count} item'
-                                        : '{count} items',
-                                    {'count': recordings.length},
-                                  ),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(color: AppColors.textLo),
-                                ),
-                            ],
-                          ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 860 && textScale <= 1.3;
+                  final storage = _StorageSummary(
+                    service: _service,
+                    hasPending: _schedules.any(
+                      (schedule) => schedule.isPending,
+                    ),
+                  );
+                  final list = _buildList(
+                    context,
+                    storage: wide ? null : storage,
+                    showActionLabels:
+                        constraints.maxWidth >= 540 && textScale <= 1.3,
+                  );
+                  if (!wide) return list;
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: list),
+                      const SizedBox(width: 20),
+                      SizedBox(
+                        width: 310,
+                        child: SingleChildScrollView(
+                          primary: false,
+                          padding: const EdgeInsets.only(top: 32, bottom: 16),
+                          child: storage,
                         ),
-                      ],
-                    ),
-                  ),
-                  if (_itemCount == 0)
-                    const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _EmptyRecordings(),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      sliver: SliverFixedExtentList(
-                        itemExtent: _rowExtent,
-                        delegate: SliverChildBuilderDelegate((context, index) {
-                          if (index < schedules.length) {
-                            final schedule = schedules[index];
-                            return _ScheduleRow(
-                              schedule: schedule,
-                              selected:
-                                  _listFocusNode.hasFocus &&
-                                  index == _selectedIndex,
-                              deleteColumn:
-                                  _deleteColumn && index == _selectedIndex,
-                              working: _working,
-                              onSelect: () {
-                                setState(() {
-                                  _selectedIndex = index;
-                                  _deleteColumn = false;
-                                });
-                                _listFocusNode.requestFocus();
-                              },
-                              onCancel: () =>
-                                  unawaited(_cancelSchedule(schedule)),
-                              onRemove: () =>
-                                  unawaited(_removeSchedule(schedule)),
-                            );
-                          }
-                          final recording =
-                              recordings[index - schedules.length];
-                          return _RecordingRow(
-                            recording: recording,
-                            selected:
-                                _listFocusNode.hasFocus &&
-                                index == _selectedIndex,
-                            deleteColumn:
-                                _deleteColumn && index == _selectedIndex,
-                            working: _working,
-                            canPlay: _canPlay(recording),
-                            title: _displayTitle(recording),
-                            onSelect: () {
-                              setState(() {
-                                _selectedIndex = index;
-                                _deleteColumn = false;
-                              });
-                              _listFocusNode.requestFocus();
-                              if (_canPlay(recording)) {
-                                unawaited(_playRecording(recording));
-                              } else if (recording.status ==
-                                  DvrRecordingStatus.recording) {
-                                unawaited(_stopRecording(recording));
-                              }
-                            },
-                            onPlay: () => unawaited(_playRecording(recording)),
-                            onStop: () => unawaited(_stopRecording(recording)),
-                            onDelete: () =>
-                                unawaited(_confirmDelete(recording)),
-                          );
-                        }, childCount: _itemCount),
                       ),
-                    ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -479,69 +407,236 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       ),
     );
   }
-}
 
-double _recordingRowExtent(BuildContext context) {
-  final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-  return 120 * scale.clamp(1.0, 2.0);
+  Widget _buildList(
+    BuildContext context, {
+    required Widget? storage,
+    required bool showActionLabels,
+  }) {
+    final activeSession = _service.activeSession;
+    final sections = _sections;
+    final slivers = <Widget>[
+      SliverToBoxAdapter(
+        child: Column(
+          key: _headerKey,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (storage != null && sections.isEmpty) storage,
+            if (_service.notificationSuppressed &&
+                _service.activeRecording != null)
+              const _NotificationNotice(),
+            if (activeSession != null)
+              _TimeshiftCard(
+                session: activeSession,
+                working: _working,
+                onStop: _stopTimeshift,
+              ),
+          ],
+        ),
+      ),
+    ];
+    var offset = 0;
+    for (final (label, items) in sections) {
+      final firstIndex = offset;
+      offset += items.length;
+      slivers.addAll([
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: _sectionExtent,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  tr(label),
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            ),
+          ),
+        ),
+        SliverFixedExtentList(
+          itemExtent: _rowExtent,
+          delegate: SliverChildBuilderDelegate(
+            (context, index) =>
+                _buildRow(items[index], firstIndex + index, showActionLabels),
+            childCount: items.length,
+          ),
+        ),
+      ]);
+    }
+    if (sections.isEmpty) {
+      slivers.add(
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: _EmptyRecordings(),
+        ),
+      );
+    } else if (storage != null) {
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.only(top: 16),
+          sliver: SliverToBoxAdapter(child: storage),
+        ),
+      );
+    }
+    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 16)));
+
+    return Focus(
+      focusNode: _listFocusNode,
+      autofocus: true,
+      onKeyEvent: _onListKey,
+      onFocusChange: (_) {
+        if (mounted) setState(() {});
+      },
+      child: CustomScrollView(controller: _listController, slivers: slivers),
+    );
+  }
+
+  Widget _buildRow(Object item, int index, bool showActionLabels) {
+    final selected = _listFocusNode.hasFocus && index == _selectedIndex;
+
+    void select() {
+      setState(() {
+        _selectedIndex = index;
+        _deleteColumn = false;
+      });
+      _listFocusNode.requestFocus();
+    }
+
+    if (item is DvrSchedule) {
+      return _ScheduleRow(
+        schedule: item,
+        selected: selected,
+        deleteColumn: _deleteColumn,
+        working: _working,
+        showActionLabels: showActionLabels,
+        onSelect: select,
+        onCancel: () => unawaited(_cancelSchedule(item)),
+        onRemove: () => unawaited(_removeSchedule(item)),
+      );
+    }
+    final recording = item as DvrRecording;
+    return _RecordingRow(
+      recording: recording,
+      selected: selected,
+      deleteColumn: _deleteColumn,
+      working: _working,
+      canPlay: _canPlay(recording),
+      title: _displayTitle(recording),
+      showActionLabels: showActionLabels,
+      onSelect: () {
+        select();
+        if (_canPlay(recording)) {
+          unawaited(_playRecording(recording));
+        } else if (recording.status == DvrRecordingStatus.recording) {
+          unawaited(_stopRecording(recording));
+        }
+      },
+      onPlay: () => unawaited(_playRecording(recording)),
+      onStop: () => unawaited(_stopRecording(recording)),
+      onDelete: () => unawaited(_confirmDelete(recording)),
+    );
+  }
 }
 
 class _StorageSummary extends StatelessWidget {
-  const _StorageSummary({required this.service});
+  const _StorageSummary({required this.service, required this.hasPending});
 
   final DvrService service;
+  final bool hasPending;
 
   @override
   Widget build(BuildContext context) {
     final quota = service.recordingQuotaBytes;
     final used = service.recordingBytes;
     final ratio = quota <= 0 ? 0.0 : (used / quota).clamp(0.0, 1.0).toDouble();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppAppearance.surface,
-          borderRadius: BorderRadius.circular(AppAppearance.radius),
-          border: Border.all(color: AppAppearance.line),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.storage_outlined, color: AppColors.accent),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    tr('Recording storage  {used} / {quota}', {
-                      'used': _formatBytes(used),
-                      'quota': _formatBytes(quota),
-                    }),
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
+    final theme = Theme.of(context).textTheme;
+    final secondary = theme.bodySmall?.copyWith(color: AppColors.textLo);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppAppearance.surface,
+        borderRadius: BorderRadius.circular(AppAppearance.radius),
+        border: Border.all(color: AppAppearance.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const _EntryIcon(Icons.storage_outlined),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('Recording storage'), style: theme.titleMedium),
+                    Text(
+                      tr('{used} of {quota}', {
+                        'used': _formatBytes(used),
+                        'quota': _formatBytes(quota),
+                      }),
+                      style: secondary,
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: ratio,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          const SizedBox(height: 12),
+          const Divider(),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.info_outline, size: 18, color: AppColors.textLo),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  tr(
+                    'Multiple streams on the same account may cause buffering or interrupt recording.',
+                  ),
+                  style: secondary,
+                ),
+              ),
+            ],
+          ),
+          if (hasPending) ...[
             const SizedBox(height: 10),
-            LinearProgressIndicator(value: ratio),
-            const SizedBox(height: 8),
             Text(
-              tr('Timeshift keeps up to {duration} or {size} in temporary local storage.', {
-                'duration': _formatDuration(service.settings.maxBufferDuration),
-                'size': _formatBytes(service.settings.maxBufferBytes),
-              }),
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: AppColors.textLo),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              tr('Recordings start and stop at complete stream segments; the first or last few seconds may differ from the button time.'),
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: AppColors.textLo),
+              tr(
+                Platform.isIOS
+                    ? 'On iOS, scheduled starts and ongoing captures may be interrupted if TVBro is backgrounded or suspended. Keep TVBro open in the foreground; missed starts and partial recordings are checked after reopening.'
+                    : 'Scheduled recording requires TVBro to remain running and the device awake. Missed starts are reported here after restart.',
+              ),
+              style: secondary,
             ),
           ],
-        ),
+          const SizedBox(height: 10),
+          Text(
+            tr(
+              'Timeshift keeps up to {duration} or {size} in temporary local storage.',
+              {
+                'duration': _formatDuration(service.settings.maxBufferDuration),
+                'size': _formatBytes(service.settings.maxBufferBytes),
+              },
+            ),
+            style: secondary,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            tr(
+              'Recordings start and stop at complete stream segments; the first or last few seconds may differ from the button time.',
+            ),
+            style: secondary,
+          ),
+        ],
       ),
     );
   }
@@ -552,7 +647,7 @@ class _NotificationNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    padding: const EdgeInsets.only(bottom: 8),
     child: Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -598,7 +693,7 @@ class _TimeshiftCard extends StatelessWidget {
             DvrCaptureState.failed => tr('Unavailable'),
           };
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
@@ -686,6 +781,7 @@ class _RecordingRow extends StatelessWidget {
     required this.working,
     required this.canPlay,
     required this.title,
+    required this.showActionLabels,
     required this.onSelect,
     required this.onPlay,
     required this.onStop,
@@ -698,6 +794,7 @@ class _RecordingRow extends StatelessWidget {
   final bool working;
   final bool canPlay;
   final String title;
+  final bool showActionLabels;
   final VoidCallback onSelect;
   final VoidCallback onPlay;
   final VoidCallback onStop;
@@ -706,121 +803,67 @@ class _RecordingRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final recordingNow = recording.status == DvrRecordingStatus.recording;
-    final canDelete = !recordingNow;
+    final failed = recording.status == DvrRecordingStatus.failed;
     final duration = recordingNow
         ? DateTime.now().difference(recording.startedAt)
         : recording.duration;
     final status = switch (recording.status) {
       DvrRecordingStatus.recording => tr('RECORDING'),
       DvrRecordingStatus.completed =>
-        recording.hasMedia
-            ? (recording.hasGaps ? tr('SAVED · GAPS') : tr('SAVED'))
-            : tr('NO MEDIA'),
+        !recording.hasMedia
+            ? tr('NO MEDIA')
+            : recording.hasGaps
+            ? tr('SAVED · GAPS')
+            : null,
       DvrRecordingStatus.interrupted =>
-        recording.hasMedia ? tr('INTERRUPTED · PARTIAL') : tr('INTERRUPTED · NO MEDIA'),
+        recording.hasMedia
+            ? tr('INTERRUPTED · PARTIAL')
+            : tr('INTERRUPTED · NO MEDIA'),
       DvrRecordingStatus.failed =>
         recording.hasMedia ? tr('FAILED · PARTIAL') : tr('FAILED'),
     };
     final icon = switch (recording.status) {
       DvrRecordingStatus.recording => Icons.fiber_manual_record,
-      DvrRecordingStatus.completed => Icons.video_file_outlined,
+      DvrRecordingStatus.completed => Icons.adjust,
       DvrRecordingStatus.interrupted => Icons.warning_amber_rounded,
       DvrRecordingStatus.failed => Icons.error_outline,
     };
+    final details = failed && recording.error != null
+        ? '$status · ${tr(recording.error!)}'
+        : status;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: selected ? AppAppearance.focusFill : AppAppearance.surface,
-          borderRadius: BorderRadius.circular(AppAppearance.radius),
-          border: Border.all(
-            color: selected ? Colors.white : AppAppearance.line,
-            width: selected ? 2 : 1,
+    return _LibraryRow(
+      icon: icon,
+      title: title,
+      metadata: [
+        recording.channelName,
+        _libraryDate(context, recording.startedAt.toLocal()),
+        _formatDuration(duration),
+        _formatBytes(recording.bytes),
+      ].join(' · '),
+      details: details,
+      detailColor: failed ? AppColors.danger : AppColors.textLo,
+      selected: selected,
+      onSelect: onSelect,
+      actions: [
+        _RowAction(
+          icon: recordingNow ? Icons.stop_circle_outlined : Icons.play_arrow,
+          label: recordingNow ? tr('Stop recording') : tr('Play recording'),
+          text: showActionLabels && !recordingNow ? tr('Play') : null,
+          selected: selected && !deleteColumn,
+          primary: !recordingNow,
+          enabled: !working && (recordingNow || canPlay),
+          onPressed: recordingNow ? onStop : onPlay,
+        ),
+        if (!recordingNow)
+          _RowAction(
+            icon: Icons.delete_outline,
+            label: tr('Delete recording'),
+            selected: selected && deleteColumn,
+            enabled: !working,
+            onPressed: onDelete,
           ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                canRequestFocus: false,
-                borderRadius: BorderRadius.circular(AppAppearance.radius),
-                onTap: onSelect,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-                  child: Row(
-                    children: [
-                      Icon(icon, color: AppColors.accent),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              recording.channelName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: AppColors.textLo),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '$status  ·  ${_formatDateTime(recording.startedAt)}  ·  ${_formatDuration(duration)}  ·  ${_formatBytes(recording.bytes)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(
-                                    color:
-                                        recording.status ==
-                                            DvrRecordingStatus.failed
-                                        ? AppColors.danger
-                                        : AppColors.textLo,
-                                  ),
-                            ),
-                            if (recording.status == DvrRecordingStatus.failed &&
-                                recording.error != null)
-                              Text(
-                                tr(recording.error!),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(color: AppColors.danger),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            _RowAction(
-              icon: recordingNow
-                  ? Icons.stop_circle_outlined
-                  : Icons.play_arrow,
-              label: recordingNow ? tr('Stop recording') : tr('Play recording'),
-              selected: selected && !deleteColumn,
-              enabled: !working && (recordingNow || canPlay),
-              onPressed: recordingNow ? onStop : onPlay,
-            ),
-            _RowAction(
-              icon: Icons.delete_outline,
-              label: tr('Delete recording'),
-              selected: selected && deleteColumn,
-              enabled: !working && canDelete,
-              onPressed: onDelete,
-            ),
-          ],
-        ),
-      ),
+      ],
     );
   }
 }
@@ -831,6 +874,7 @@ class _ScheduleRow extends StatelessWidget {
     required this.selected,
     required this.deleteColumn,
     required this.working,
+    required this.showActionLabels,
     required this.onSelect,
     required this.onCancel,
     required this.onRemove,
@@ -840,6 +884,7 @@ class _ScheduleRow extends StatelessWidget {
   final bool selected;
   final bool deleteColumn;
   final bool working;
+  final bool showActionLabels;
   final VoidCallback onSelect;
   final VoidCallback onCancel;
   final VoidCallback onRemove;
@@ -847,7 +892,7 @@ class _ScheduleRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = switch (schedule.status) {
-      DvrScheduleStatus.scheduled => tr('SCHEDULED'),
+      DvrScheduleStatus.scheduled => null,
       DvrScheduleStatus.starting => tr('STARTING'),
       DvrScheduleStatus.recording => tr('RECORDING'),
       DvrScheduleStatus.completed => tr('COMPLETED'),
@@ -857,23 +902,92 @@ class _ScheduleRow extends StatelessWidget {
       DvrScheduleStatus.cancelled => tr('CANCELLED'),
       DvrScheduleStatus.conflict => tr('CONFLICT'),
     };
-    final details =
-        schedule.error ??
-        (schedule.startedLate
-            ? tr('Started late; the beginning may be missing.')
-            : tr('Padding: {before} min before · {after} min after{repeat}', {
-                'before': schedule.startPadding.inMinutes,
-                'after': schedule.endPadding.inMinutes,
-                'repeat': schedule.isRecurring ? tr(' · Repeats weekly') : '',
-              }));
+    final details = [
+      ?status,
+      if (schedule.error case final error?)
+        tr(error)
+      else if (schedule.startedLate)
+        tr('Started late; the beginning may be missing.')
+      else if (schedule.startPadding != Duration.zero ||
+          schedule.endPadding != Duration.zero ||
+          schedule.isRecurring)
+        tr('Padding: {before} min before · {after} min after{repeat}', {
+          'before': schedule.startPadding.inMinutes,
+          'after': schedule.endPadding.inMinutes,
+          'repeat': schedule.isRecurring ? tr(' · Repeats weekly') : '',
+        }),
+    ];
+    return _LibraryRow(
+      icon: schedule.isActive
+          ? Icons.fiber_manual_record
+          : Icons.event_outlined,
+      title: schedule.title,
+      metadata:
+          '${schedule.channelName} · ${_scheduleWindow(context, schedule)}',
+      details: details.isEmpty ? null : details.join(' · '),
+      detailColor: schedule.error == null ? AppColors.textLo : AppColors.danger,
+      selected: selected,
+      onSelect: onSelect,
+      actions: [
+        if (schedule.isPending)
+          _RowAction(
+            icon: schedule.isActive
+                ? Icons.stop_circle_outlined
+                : Icons.cancel_outlined,
+            label: schedule.isActive
+                ? tr('Stop scheduled recording')
+                : tr('Cancel schedule'),
+            text: showActionLabels && !schedule.isActive ? tr('Cancel') : null,
+            selected: selected,
+            enabled: !working,
+            onPressed: onCancel,
+          )
+        else
+          _RowAction(
+            icon: Icons.delete_outline,
+            label: tr('Remove schedule history'),
+            selected: selected && deleteColumn,
+            enabled: !working,
+            onPressed: onRemove,
+          ),
+      ],
+    );
+  }
+}
+
+class _LibraryRow extends StatelessWidget {
+  const _LibraryRow({
+    required this.icon,
+    required this.title,
+    required this.metadata,
+    required this.details,
+    required this.detailColor,
+    required this.selected,
+    required this.onSelect,
+    required this.actions,
+  });
+
+  final IconData icon;
+  final String title;
+  final String metadata;
+  final String? details;
+  final Color detailColor;
+  final bool selected;
+  final VoidCallback onSelect;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: selected ? AppAppearance.focusFill : AppAppearance.surface,
+      child: Material(
+        color: selected ? AppAppearance.raised : AppAppearance.surface,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppAppearance.radius),
-          border: Border.all(
-            color: selected ? Colors.white : AppAppearance.line,
+          side: BorderSide(
+            color: selected ? AppColors.accent : AppAppearance.line,
             width: selected ? 2 : 1,
           ),
         ),
@@ -884,15 +998,10 @@ class _ScheduleRow extends StatelessWidget {
                 canRequestFocus: false,
                 onTap: onSelect,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                   child: Row(
                     children: [
-                      Icon(
-                        schedule.isActive
-                            ? Icons.fiber_manual_record
-                            : Icons.schedule,
-                        color: AppColors.accent,
-                      ),
+                      _EntryIcon(icon),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -900,30 +1009,31 @@ class _ScheduleRow extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              schedule.title,
+                              title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall,
+                              style: text.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
+                            const SizedBox(height: 4),
                             Text(
-                              '$status · ${schedule.channelName}',
-                              maxLines: 1,
+                              metadata,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
+                              style: text.bodySmall?.copyWith(
+                                color: AppColors.textLo,
+                              ),
                             ),
-                            Text(
-                              '${_formatDateTime(schedule.startsAt)} → ${_formatDateTime(schedule.endsAt)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall,
-                            ),
-                            Text(
-                              tr(details),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(color: AppColors.textLo),
-                            ),
+                            if (details case final label?)
+                              Text(
+                                label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.labelSmall?.copyWith(
+                                  color: detailColor,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -932,27 +1042,30 @@ class _ScheduleRow extends StatelessWidget {
                 ),
               ),
             ),
-            _RowAction(
-              icon: Icons.cancel_outlined,
-              label: schedule.isActive
-                  ? tr('Stop scheduled recording')
-                  : tr('Cancel schedule'),
-              selected: selected && !deleteColumn,
-              enabled: !working && schedule.isPending,
-              onPressed: onCancel,
-            ),
-            _RowAction(
-              icon: Icons.delete_outline,
-              label: tr('Remove schedule history'),
-              selected: selected && deleteColumn,
-              enabled: !working && !schedule.isPending,
-              onPressed: onRemove,
-            ),
+            for (final action in actions)
+              Padding(padding: const EdgeInsets.only(right: 8), child: action),
           ],
         ),
       ),
     );
   }
+}
+
+class _EntryIcon extends StatelessWidget {
+  const _EntryIcon(this.icon);
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 44,
+    height: 44,
+    decoration: BoxDecoration(
+      color: AppAppearance.raised,
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Icon(icon, size: 23, color: AppColors.textHi),
+  );
 }
 
 class _RowAction extends StatelessWidget {
@@ -962,43 +1075,67 @@ class _RowAction extends StatelessWidget {
     required this.selected,
     required this.enabled,
     required this.onPressed,
+    this.text,
+    this.primary = false,
   });
 
   final IconData icon;
   final String label;
+  final String? text;
+  final bool primary;
   final bool selected;
   final bool enabled;
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    enabled: enabled,
-    label: label,
-    child: Tooltip(
+  Widget build(BuildContext context) {
+    final filled = selected && primary && enabled;
+    final foreground = enabled ? Colors.white : AppColors.textLo;
+    return Tooltip(
       message: label,
-      child: InkWell(
-        canRequestFocus: false,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        label: label,
         onTap: enabled ? onPressed : null,
-        child: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: selected ? AppColors.accent.withValues(alpha: 0.18) : null,
-            border: selected
-                ? Border.all(color: AppColors.accent, width: 2)
-                : null,
+        excludeSemantics: true,
+        child: Material(
+          color: filled ? AppColors.accentFill : Colors.transparent,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(8),
+            side: BorderSide(
+              color: selected && !filled
+                  ? AppColors.accent
+                  : AppAppearance.line,
+              width: selected && !filled ? 2 : 1,
+            ),
           ),
-          child: Icon(
-            icon,
-            color: enabled ? AppColors.textHi : AppColors.textLo,
-            size: 22,
+          child: InkWell(
+            canRequestFocus: false,
+            borderRadius: BorderRadius.circular(8),
+            onTap: enabled ? onPressed : null,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              padding: EdgeInsets.symmetric(horizontal: text == null ? 8 : 12),
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (text == null || primary)
+                    Icon(icon, size: 20, color: foreground),
+                  if (text case final label?) ...[
+                    if (primary) const SizedBox(width: 6),
+                    Text(label, style: TextStyle(color: foreground)),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 String _formatBytes(int bytes) {
@@ -1019,13 +1156,29 @@ String _formatDuration(Duration value) {
   return '${two(minutes)}:${two(remaining)}';
 }
 
-String _formatDateTime(DateTime value) {
-  final local = value.toLocal();
-  if (AppLanguageController.instance.locale.languageCode == 'pl') {
-    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} ${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-  }
-  final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
-  final minute = local.minute.toString().padLeft(2, '0');
-  final period = local.hour < 12 ? 'AM' : 'PM';
-  return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} $hour:$minute $period';
+String _libraryDate(BuildContext context, DateTime local) {
+  final today = DateTime.now();
+  if (DateUtils.isSameDay(today, local)) return tr('Today');
+  final locale = MaterialLocalizations.of(context);
+  return today.year == local.year
+      ? locale.formatShortMonthDay(local)
+      : locale.formatShortDate(local);
+}
+
+String _scheduleWindow(BuildContext context, DvrSchedule schedule) {
+  final start = schedule.startsAt.toLocal();
+  final end = schedule.endsAt.toLocal();
+  final locale = MaterialLocalizations.of(context);
+  final use24Hours = MediaQuery.alwaysUse24HourFormatOf(context);
+  final startTime = locale.formatTimeOfDay(
+    TimeOfDay.fromDateTime(start),
+    alwaysUse24HourFormat: use24Hours,
+  );
+  final endTime = locale.formatTimeOfDay(
+    TimeOfDay.fromDateTime(end),
+    alwaysUse24HourFormat: use24Hours,
+  );
+  final first = '${_libraryDate(context, start)}, $startTime';
+  if (DateUtils.isSameDay(start, end)) return '$first–$endTime';
+  return '$first – ${_libraryDate(context, end)}, $endTime';
 }

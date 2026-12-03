@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -68,8 +69,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final source = _MovieSource();
     final repo = LibraryRepository(
-      source: _MovieSource(),
+      source: source,
       db: db,
       metadataProviders: const [],
       autoEnrichMetadata: false,
@@ -121,8 +123,11 @@ void main() {
         () => find.byType(MediaDetailsSheet).evaluate().isNotEmpty,
       );
       await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Loading provider details…').hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('media.details.play')));
       await _pumpUntil(tester, () => nativeCalls.contains('createSurface'));
+      expect(source.providerDetails.isCompleted, isFalse);
+      source.providerDetails.complete();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.byType(PlayerScreen), findsOneWidget);
@@ -168,6 +173,7 @@ void main() {
       expect(find.byType(ModalBarrier).evaluate().length, rootBarrierCount);
       expect(tester.takeException(), isNull);
     } finally {
+      if (!source.providerDetails.isCompleted) source.providerDetails.complete();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() => db.epgIngest.cancelAndWait());
       await tester.pump(const Duration(seconds: 11));
@@ -189,6 +195,14 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() ready) async {
 }
 
 class _MovieSource extends DemoSource {
+  final providerDetails = Completer<void>();
+
+  @override
+  Future<MediaItem> mediaDetails(MediaItem item) async {
+    await providerDetails.future;
+    return item;
+  }
+
   @override
   Future<List<MediaCategory>> mediaCategories(ContentKind kind) async =>
       const [];

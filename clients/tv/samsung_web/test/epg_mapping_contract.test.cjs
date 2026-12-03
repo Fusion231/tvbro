@@ -31,6 +31,31 @@ function response(request) {
     ['alpha', 'manual'].map(id => '<programme channel="' + id + '" start="20261020100000 +0000" stop="20261020110000 +0000"><title>' + id + '</title></programme>').join('') + '</tv>';
 }
 
+test('cached coverage reports half-open intervals with corrections and never fetches a guide', async () => {
+  const kit = fixture(request => request.url.endsWith('/list')
+    ? '#EXTM3U\n#EXTINF:-1 tvg-id="alpha",Alpha\nhttps://streams.fixture/live/a.ts\n' +
+      '#EXTINF:-1 tvg-id="manual",Manual\nhttps://streams.fixture/live/b.ts\n' +
+      '#EXTINF:-1 tvg-id="unknown",Unmatched\nhttps://streams.fixture/live/c.ts\n'
+    : response(request));
+  try {
+    await kit.invoke('connect');
+    const channels = await kit.invoke('channels');
+    const [alpha, manual, unmatched] = ['Alpha', 'Manual', 'Unmatched'].map(name => channels.find(row => row.name === name).id);
+    const at = '2026-10-20T11:00:00.000Z';
+    assert.equal(await kit.invoke('epgCoverageCached', {channels, at}), null);
+    assert.equal(kit.requests.filter(row => row.url.endsWith('/guide')).length, 0);
+    await kit.invoke('epg', {channels});
+    await kit.invoke('epgMapping.set', {overrides: [{channelId: alpha, offsetMinutes: 60}]});
+    const coverage = await kit.invoke('epgCoverageCached', {channels, at});
+    assert.equal(coverage.inspected, true);
+    assert.equal(coverage.channels[alpha], 'current');
+    assert.equal(coverage.channels[manual], 'outside');
+    assert.equal(coverage.channels[unmatched], undefined);
+    assert.equal(coverage.latestStop, '2026-10-20T12:00:00.000Z');
+    assert.equal(kit.requests.filter(row => row.url.endsWith('/guide')).length, 1);
+  } finally { await kit.source.dispose(); }
+});
+
 test('manual EPG binding changes cached results, resets to automatic and preserves guide download reuse', async () => {
   const kit = fixture();
   try {

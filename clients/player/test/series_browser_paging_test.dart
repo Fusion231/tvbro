@@ -58,7 +58,7 @@ void main() {
               kind: ContentKind.series,
             ),
             favorite: false,
-            onToggleFavorite: () {},
+            onToggleFavorite: () async => false,
             onPlay: null,
             onPlayEpisode: (_) {},
           ),
@@ -88,15 +88,12 @@ void main() {
   ) async {
     await showSeries(tester);
     expect(source.seasonPages, [1]);
-    expect(source.episodePages, isEmpty);
+    await pumpUntil(tester, find.byKey(episodesMore));
+    expect(source.episodePages, ['s1:1']);
 
     await activate(tester, find.byKey(seasonsMore));
     await pumpUntil(tester, find.text('Season 2'));
     expect(source.seasonPages, [1, 2]);
-    expect(source.episodePages, isEmpty);
-
-    await activate(tester, find.text('Season 1'));
-    await pumpUntil(tester, find.byKey(episodesMore));
     expect(source.episodePages, ['s1:1']);
     final more = find.byKey(episodesMore);
     await activate(tester, more);
@@ -145,7 +142,6 @@ void main() {
       await showSeries(tester);
       await activate(tester, find.byKey(seasonsMore));
       await pumpUntil(tester, find.text('Season 2'));
-      await activate(tester, find.text('Season 1'));
       await pumpUntil(tester, find.byKey(episodesMore));
 
       source.hold();
@@ -178,7 +174,9 @@ void main() {
       );
       expect(state!.loadedPages, 1);
 
-      await activate(tester, find.text('Season 2'));
+      expect(find.byKey(episodesMore), findsNothing);
+      await activate(tester, find.text('Season 1'));
+      await pumpUntil(tester, find.byKey(episodesMore));
       await activate(tester, find.byKey(episodesMore));
       await pumpUntil(tester, find.text('Episodes: 2'));
       expect(source.episodePages.where((page) => page.startsWith('s1:')), [
@@ -211,7 +209,6 @@ void main() {
     expect(find.text('No seasons found'), findsOneWidget);
     await activate(tester, find.byKey(seasonsMore));
     await pumpUntil(tester, find.text('Season 2'));
-    await activate(tester, find.text('Season 2'));
     final more = find.byKey(const ValueKey('media.season:s2.loadMore'));
     await pumpUntil(tester, more);
     expect(find.text('No episodes found'), findsOneWidget);

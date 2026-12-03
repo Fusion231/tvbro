@@ -23,13 +23,14 @@ function harness() {
       setAttribute(key,value){attrs[key]=value;},removeAttribute(key){delete attrs[key];},getAttribute(key){return attrs[key];},
       getBoundingClientRect(){metrics.bounds++;return {top:this.onscreen?10:3000,bottom:this.onscreen?100:3100,left:0,right:100};},
       set src(value){requests.push({url:value,time:now,node:this});},
+      dispatchEvent(event){this.emit(event.type);},
       emit(event){for(const fn of [...(listeners[event]||[])]) fn.call(this);}};
     nodes.push(node);return node;
   }
   const env={artworkScheduled:false,artworkTimer:null,artworkFlights:{},artworkInFlight:0,
     artworkHosts:{},artworkFailures:{},Date:{now:()=>now},window:{innerHeight:1080,innerWidth:1920},
     document:{hidden:false,body:{},createElement:element,querySelectorAll:()=>nodes.filter(n=>n.getAttribute('data-artwork-src'))},
-    view:{player:false},dialogs:[],element,visible:n=>{metrics.visible++;return !n.hidden;},afterLoadingPaint:()=>Promise.resolve(),
+    view:{player:false},dialogs:[],element,Event,visible:n=>{metrics.visible++;return !n.hidden;},afterLoadingPaint:()=>Promise.resolve(),
     setTimeout(fn,delay){timers.set(++timerId,{fn,at:now+delay});return timerId;},clearTimeout:id=>timers.delete(id)};
   vm.createContext(env);vm.runInContext(functions,env);
   return {env,requests,nodes,metrics,
@@ -88,4 +89,48 @@ test('TMDB thumbnail fallback passes through the same rate gate exactly once',as
   n.emit('error');await h.tick();assert.equal(h.requests.length,2);
   await h.tick(1000);assert.match(h.requests[1].url,/\/original\//);
   n.emit('error');await h.tick(5000);assert.equal(h.requests.length,2);
+});
+
+test('episode stills use a sharper CDN variant and fall back to the catalogue image', async () => {
+  const h=harness(), url='https://image.tmdb.org/t/p/w185/episode.jpg';
+  const node=h.env.image(url,'episode-image',{appendChild(){}});
+  await h.tick();
+  assert.equal(h.requests[0].url,'https://image.tmdb.org/t/p/w780/episode.jpg');
+  node.emit('error'); await h.tick();
+  assert.equal(h.requests[1].url,url);
+});
+
+test('TVmaze details use the original only when it belongs to the same image host', () => {
+  const h=harness(), url='https://static.tvmaze.com/medium/episode.jpg';
+  const original='https://static.tvmaze.com/original/episode.jpg';
+  const image={medium:url,original};
+  const item={kind:'episode',extra:{metadata:{tvmaze:{image}}}};
+  assert.equal(h.env.artworkUrl(url,'episode-image',item),original);
+  assert.equal(h.env.artworkUrl(url,'media-poster',item),url);
+  image.original='https://example.test/episode.jpg';
+  assert.equal(h.env.artworkUrl(url,'episode-image',item),url);
+});
+
+test('a missing or stalled cast portrait tries the next available image',async()=>{
+  const h=harness(), urls=['https://images.fixture/role.jpg','https://commons.fixture/portrait.jpg'];
+  const portrait=h.env.image('https://images.fixture/actor.jpg','details-person-photo',{appendChild(){}},null,urls);
+  await h.tick();portrait.emit('error');await h.tick();
+  assert.equal(h.requests[1].url,urls[0]);
+  await h.tick(15000);
+  assert.equal(h.requests[2].url,urls[1]);
+  assert.equal(portrait.hidden,false);
+  portrait.emit('error');await h.tick();
+  assert.equal(portrait.hidden,true);
+});
+
+test('reopening details skips a recently failed portrait and uses its available alternative',async()=>{
+  const h=harness(), primary='https://images.fixture/actor.jpg', alternative='https://images.fixture/role.jpg';
+  const castPhoto=()=>h.env.image(primary,'details-person-photo',{appendChild(){}},null,[alternative]);
+  const first=castPhoto();
+  await h.tick();first.emit('error');await h.tick();first.emit('load');
+  const reopened=castPhoto();
+  await h.tick();await h.tick();
+  assert.equal(h.requests.length,3);
+  assert.equal(h.requests[2].node,reopened);
+  assert.equal(h.requests[2].url,alternative);
 });

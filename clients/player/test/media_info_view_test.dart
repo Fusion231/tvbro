@@ -60,6 +60,7 @@ class _InfoRepository implements LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async => MediaLibrarySnapshot(
     kind: kind,
     categories: const [],
@@ -152,7 +153,7 @@ void main() {
                   repo: repo ?? _InfoRepository(),
                   item: item,
                   favorite: false,
-                  onToggleFavorite: () {},
+                  onToggleFavorite: () async => false,
                   onPlay: item.kind == ContentKind.movie ? () {} : null,
                   onPlayEpisode: (_) {},
                 ),
@@ -180,10 +181,33 @@ void main() {
         .focusNode!;
   }
 
+  testWidgets('a long movie title leaves room for the primary action on a TV', (
+    tester,
+  ) async {
+    await openDetails(tester, _providerMovie.copyWith(
+      title: 'PL - Igrzyska śmierci: Wschód słońca w dniu dożynek (2026) '
+          'Kino Dubbing — wersja rozszerzona',
+    ));
+    final title = tester.widget<Text>(
+      find.byKey(const ValueKey('media.details.title')),
+    );
+    expect(title.maxLines, 2);
+    final play = find.byKey(const ValueKey('media.details.play'));
+    expect(tester.getRect(play).bottom, lessThan(325));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('provider movie shows cast and meaningful extra information', (
     tester,
   ) async {
-    await openDetails(tester, _providerMovie);
+    await openDetails(tester, _providerMovie.copyWith(extra: {
+      ..._providerMovie.extra,
+      'metadata': const {'wikimedia': {
+        'writers': ['A Writer'],
+        'producers': ['A Producer'],
+        'awards_won': ['Golden Lion'],
+      }},
+    }));
     final information = find.byKey(const ValueKey('media.details.information'));
     for (final text in [
       'Original title',
@@ -192,6 +216,12 @@ void main() {
       'Drama, Adventure',
       'Director',
       'Alicja Reżyser',
+      'Screenplay',
+      'A Writer',
+      'Producers',
+      'A Producer',
+      'Awards won',
+      'Golden Lion',
       'Country',
       'Poland',
       'Release date',
@@ -215,6 +245,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('series shows available cast, writers, producers and awards', (
+    tester,
+  ) async {
+    await openDetails(
+      tester,
+      const MediaItem(
+        id: 'series-credits',
+        title: 'Series with credits',
+        kind: ContentKind.series,
+        extra: {
+          'cast': ['Series Actor'],
+          'writers': ['Series Writer'],
+          'producers': ['Series Producer'],
+          'awards_won': ['Series Award'],
+        },
+      ),
+    );
+    expect(find.text('Series Actor'), findsOneWidget);
+    expect(find.text('Series Writer'), findsOneWidget);
+    expect(find.text('Series Producer'), findsOneWidget);
+    expect(find.text('Series Award'), findsOneWidget);
+  });
+
   testWidgets('remote can reach a synopsis without any other metadata', (
     tester,
   ) async {
@@ -236,7 +289,9 @@ void main() {
     );
     favorite.focusNode!.requestFocus();
     await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
 
     expect(
@@ -377,9 +432,7 @@ void main() {
       expect(find.text(label), findsNothing);
     }
     expect(
-      find.text(
-        'Showing IPTV provider details. Add TMDB or TVDB in Settings → Metadata for more information.',
-      ),
+      find.textContaining('Showing IPTV provider details.'),
       findsOneWidget,
     );
     expect(find.byTooltip('Refresh metadata'), findsNothing);
@@ -396,9 +449,7 @@ void main() {
     );
     await openDetails(tester, _providerMovie, repo: repo);
     expect(
-      find.text(
-        'Showing IPTV provider details. Add TMDB or TVDB in Settings → Metadata for more information.',
-      ),
+      find.textContaining('Showing IPTV provider details.'),
       findsOneWidget,
     );
     expect(find.byTooltip('Refresh metadata'), findsNothing);
@@ -417,11 +468,73 @@ void main() {
     );
     expect(find.byTooltip('Refresh metadata'), findsNothing);
     expect(
-      find.text(
-        'Showing IPTV provider details. Add TMDB or TVDB in Settings → Metadata for more information.',
+      find.textContaining('Showing IPTV provider details.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('free movie metadata displays Wikipedia and poster attribution', (
+    tester,
+  ) async {
+    await openDetails(
+      tester,
+      _providerMovie.copyWith(
+        extra: {
+          'metadata': {
+            'wikimedia': {
+              'id': 'Q42',
+              'cast': ['Anna Kowalska'],
+              'cast_photos': {
+                'anna kowalska': {
+                  'photo_url': 'https://thumb.wikimedia.org/anna.jpg',
+                  'commons_url':
+                      'https://commons.wikimedia.org/wiki/File:Anna.jpg',
+                  'commons_artist': 'Portrait Artist',
+                  'commons_license': 'CC BY 3.0',
+                  'commons_license_url':
+                      'https://creativecommons.org/licenses/by/3.0/',
+                },
+              },
+              'wikipedia_url': 'https://pl.wikipedia.org/wiki/Film',
+              'commons_url':
+                  'https://commons.wikimedia.org/wiki/File:Poster.jpg',
+              'commons_artist': 'Poster Artist',
+              'commons_license': 'CC BY 4.0',
+              'commons_license_url':
+                  'https://creativecommons.org/licenses/by/4.0/',
+            },
+          },
+        },
+      ),
+      repo: _InfoRepository(
+        metadataProviders: const [_InfoMetadataProvider('wikimedia')],
+      ),
+    );
+    expect(
+      find.widgetWithText(TextButton, 'Wikipedia (excerpt)'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'CC BY-SA 4.0'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Wikidata'), findsOneWidget);
+    expect(
+      find.widgetWithText(TextButton, 'Wikimedia Commons · Poster Artist'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'CC BY 4.0'), findsOneWidget);
+    expect(
+      find.widgetWithText(TextButton, 'Anna Kowalska · Portrait Artist'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'CC BY 3.0'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is CachedNetworkImage &&
+            widget.imageUrl == 'https://thumb.wikimedia.org/anna.jpg',
       ),
       findsOneWidget,
     );
+    expect(find.byTooltip('Refresh metadata'), findsNothing);
   });
 
   testWidgets('free movie metadata displays Wikipedia and poster attribution', (
@@ -748,5 +861,31 @@ void main() {
     expect(tester.getTopLeft(close), closePosition);
     expect(find.text('Actor 0'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('moving focus between visible cast rows keeps the page still', (
+    tester,
+  ) async {
+    await openDetails(
+      tester,
+      _providerMovie.copyWith(extra: {
+        'cast': [for (var i = 0; i < 20; i++) 'Actor $i'],
+      }),
+    );
+    final scroll = tester.widget<SingleChildScrollView>(
+      find.byKey(const ValueKey('media.details.scroll')),
+    ).controller!;
+    final actor = find.byKey(const ValueKey('media.details.cast.8'));
+    await Scrollable.ensureVisible(tester.element(actor), alignment: 0.25);
+    final offset = scroll.offset;
+    informationFocus(tester, 'media.details.cast.8').requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(
+      focusRouteKey(FocusManager.instance.primaryFocus),
+      'media.details.cast.11',
+    );
+    expect(scroll.offset, closeTo(offset, 0.5));
   });
 }

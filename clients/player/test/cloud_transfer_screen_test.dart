@@ -125,17 +125,67 @@ void main() {
   testWidgets('paired entry asks for a direction without choosing a profile', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(390, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await store.setAll([_localSource]);
     await openTransfer(tester);
     expect(find.text('Supporter in Google Play'), findsNothing);
-    expect(find.byKey(const ValueKey('sync-download')), findsOneWidget);
-    expect(find.byKey(const ValueKey('sync-upload')), findsOneWidget);
+    final download = find.byKey(const ValueKey('sync-download'));
+    final upload = find.byKey(const ValueKey('sync-upload'));
+    expect(
+      tester.getTopLeft(upload).dy,
+      greaterThan(tester.getTopLeft(download).dy),
+    );
+    expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('cloud-profile-cloud-a')), findsNothing);
     expect(find.byKey(const ValueKey('transfer-submit')), findsNothing);
     expect(sync.selected, isNull);
     expect(sync.selections, isEmpty);
     expect(sync.pulls, 0);
     expect((await store.list()).single.id, _localSource.id);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('wide account screen explains pairing and checks it on demand', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    sync.paired = false;
+    await store.setAll([_localSource]);
+    await openTransfer(tester);
+
+    final code = find.text('ABCD2345');
+    final benefits = find.text('What you can transfer');
+    expect(benefits.hitTestable(), findsOneWidget);
+    expect(
+      tester.getCenter(benefits).dx,
+      greaterThan(tester.getCenter(code).dx),
+    );
+
+    final check = find.text('Check connection');
+    expect(tester.getRect(check).bottom, lessThan(540));
+    sync.claimed = true;
+    await tester.tap(check.hitTestable());
+    await tester.pumpAndSettle();
+    expect(sync.pairingChecks, 1);
+    expect(code, findsNothing);
+    final download = find.byKey(const ValueKey('sync-download'));
+    final upload = find.byKey(const ValueKey('sync-upload'));
+    expect(tester.getTopLeft(download).dy, tester.getTopLeft(upload).dy);
+    expect(
+      tester.getCenter(upload).dx,
+      greaterThan(tester.getCenter(download).dx),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a profile on this device'), findsOneWidget);
+    expect(sync.pulls, 0);
     await tester.pumpWidget(const SizedBox());
   });
 

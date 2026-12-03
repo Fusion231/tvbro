@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // The image provider exposes this cache interface for replacing I/O in tests.
 // ignore: depend_on_referenced_packages
@@ -167,7 +168,7 @@ void main() {
             repo: repo,
             item: _series,
             favorite: false,
-            onToggleFavorite: () {},
+            onToggleFavorite: () async => false,
             onPlay: null,
             onPlayEpisode: onPlayEpisode ?? (_) {},
             onPlayEpisodeFromStart: onPlayEpisodeFromStart,
@@ -176,13 +177,14 @@ void main() {
       ),
     );
     await pumpUntil(tester, find.text('Season 1'));
+    await pumpUntil(tester, find.text('Episodes: 3'));
   }
 
   Finder primary() => find.byKey(const ValueKey('media.details.play'));
   Finder summary() =>
       find.byKey(const ValueKey('media.details.seriesProgress'));
 
-  testWidgets('collapsed series shows watched history and the next episode', (
+  testWidgets('series shows watched history and the next episode', (
     tester,
   ) async {
     await seedSeason(tester);
@@ -194,7 +196,6 @@ void main() {
     expect(summary(), findsOneWidget);
     expect(find.text('Watched episodes: 1'), findsOneWidget);
     expect(find.text('Last watched: S1E1, Big Buck Bunny'), findsOneWidget);
-    expect(find.text('1. Big Buck Bunny'), findsNothing);
     expect(find.text('View episodes'), findsOneWidget);
     expect(
       find.descendant(of: primary(), matching: find.text('Play S1E2')),
@@ -209,6 +210,66 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final (label, checkpoint, finished, season, episode, title) in [
+    ('unstarted', null, false, 1, 'bbb', 'Big Buck Bunny'),
+    (
+      'in progress',
+      'sintel_trailer_episode',
+      false,
+      2,
+      'sintel_trailer_episode',
+      'Sintel · Trailer',
+    ),
+    ('finished episode', 'bbb', true, 1, 'bipbop', 'Apple BipBop'),
+  ]) {
+    testWidgets('$label series opens one season and Down selects $title', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      if (checkpoint != null) {
+        await seedSeason(tester, index: season - 1);
+        await save(tester, checkpoint, finished: finished);
+      }
+      source.episodeLoads.clear();
+      MediaItem? played;
+      await open(tester, onPlayEpisode: (item) => played = item);
+
+      final selected = find.byKey(
+        ValueKey('media.season.episodes.demo-series-1:season:$season'),
+      );
+      await pumpUntil(tester, find.text('Episodes: 3'));
+      expect(selected, findsOneWidget);
+      expect(
+        find.byKey(
+          ValueKey('media.season.episodes.demo-series-1:season:${3 - season}'),
+        ),
+        findsNothing,
+      );
+      expect(
+        source.episodeLoads,
+        checkpoint == null ? ['demo-series-1:season:1'] : isEmpty,
+      );
+      expect(played, isNull);
+
+      final seasonButton = tester.widget<OutlinedButton>(
+        find.byKey(ValueKey('media.season.demo-series-1:season:$season')),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus, same(seasonButton.focusNode));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(played, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(played?.id, episode);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'resume hands off the episode and checkpoint advances the summary',
@@ -250,7 +311,7 @@ void main() {
     },
   );
 
-  testWidgets('finished season prepares its successor without expanding it', (
+  testWidgets('finished season opens its successor on the first episode', (
     tester,
   ) async {
     final firstSeason = await seedSeason(tester);
@@ -258,7 +319,8 @@ void main() {
       await save(tester, episode.id);
     }
     source.episodeLoads.clear();
-    await open(tester);
+    MediaItem? played;
+    await open(tester, onPlayEpisode: (episode) => played = episode);
     await pumpUntil(
       tester,
       find.text('Next episode: S2E1, Apple BipBop · HEVC'),
@@ -268,7 +330,15 @@ void main() {
     expect(find.text('Last watched: S1E3, Tears of Steel'), findsOneWidget);
     expect(find.text('Play S2E1'), findsOneWidget);
     expect(source.episodeLoads, ['demo-series-1:season:2']);
-    expect(find.text('1. Apple BipBop · HEVC'), findsNothing);
+    await pumpUntil(tester, find.text('1. Apple BipBop · HEVC'));
+    expect(find.text('1. Big Buck Bunny'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(played?.id, 'bipbop_hevc_episode');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -370,6 +440,7 @@ void main() {
       await save(tester, id);
     }
     await pumpUntil(tester, find.text('Watched episodes: 6'));
+    await pumpUntil(tester, find.text('Watched'));
     expect(find.text('All available episodes watched'), findsNothing);
     expect(find.text('View episodes'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -400,9 +471,6 @@ void main() {
     await pumpUntil(tester, find.text('Watched episodes: 3'));
     expect(find.text('Play S2E1'), findsNothing);
 
-    await tester.ensureVisible(find.text('Season 1'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Season 1'));
     await pumpUntil(tester, find.text('Load page 2'));
     expect(source.episodeLoads, isEmpty);
     await tester.ensureVisible(find.text('Load page 2'));

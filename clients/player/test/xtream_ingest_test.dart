@@ -8,6 +8,43 @@ import 'package:iptvs/sources/xtream_source.dart';
 import 'support/workload_fixtures.dart';
 
 void main() {
+  test('Xtream ratings use one 10-point scale for movies and series', () {
+    for (final kind in [ContentKind.movie, ContentKind.series]) {
+      final items = mapMediaItemsFromDecoded([
+        {'id': '1', 'rating_5based': '3,7'},
+        {'id': '2', 'rating': '0', 'rating_5based': '4'},
+        {'id': '3', 'rating': '8.5', 'rating_5based': '4'},
+        {'id': '4', 'rating': 'Infinity', 'rating_5based': '8'},
+      ], kind);
+      expect(items.map((item) => item.rating), [7.4, 8, 8.5, null]);
+    }
+  });
+
+  test('saved Xtream scores retain metadata ratings and recover their original scale', () {
+    const item = MediaItem(
+      id: 'one',
+      title: 'Movie',
+      kind: ContentKind.movie,
+      rating: 4,
+      extra: {'rating_5based': '4'},
+    );
+    expect(fillXtreamMediaRating(item).rating, 8);
+    expect(fillXtreamMediaRating(item.copyWith(
+      rating: 4,
+      extra: {...item.extra, 'metadata': {'tmdb': {'vote_average': 4}}},
+    )).rating, 4);
+    expect(fillXtreamMediaRating(const MediaItem(
+      id: 'two',
+      title: 'Series',
+      kind: ContentKind.series,
+      extra: {
+        'details': {
+          'info': {'rating_5based': 3.5},
+        },
+      },
+    )).rating, 7);
+  });
+
   test('catalog covers take precedence over generic stream icons', () {
     for (final kind in [ContentKind.movie, ContentKind.series]) {
       final item = mapMediaItemsFromDecoded([
@@ -299,12 +336,17 @@ void main() {
                 },
               },
               {'id': '3', 'title': 'No episode metadata'},
+              {
+                'id': '4',
+                'title': 'Nested clock',
+                'info': {'duration_secs': 47, 'duration': '00:47:00'},
+              },
             ],
           },
         ),
       );
 
-      expect(episodes, hasLength(3));
+      expect(episodes, hasLength(4));
       expect(episodes[0].poster, 'https://images.test/episode.jpg');
       expect(episodes[0].description, 'Episode synopsis');
       expect(episodes[0].durationSeconds, 1495);
@@ -316,6 +358,7 @@ void main() {
       expect(episodes[2].poster, 'https://images.test/season.jpg');
       expect(episodes[2].description, isNull);
       expect(episodes[2].durationSeconds, isNull);
+      expect(episodes[3].durationSeconds, 2820);
     });
 
     test('normalizes detail artwork lists for movies and series', () async {

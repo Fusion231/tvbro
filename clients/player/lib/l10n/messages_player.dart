@@ -140,7 +140,13 @@ const Map<String, String> polishPlayerMessages = {
       'Lokalna pamięć nagrań jest niedostępna.',
   'Saved on this device': 'Zapisane na tym urządzeniu',
   'Scheduled recording requires TVBro to remain running and the device awake. Missed starts are reported here after restart.': 'Zaplanowane nagrywanie wymaga uruchomionego TVBro i wybudzonego urządzenia. Pominięte nagrania pojawią się tutaj po ponownym uruchomieniu.',
-  'Saved recordings': 'Zapisane nagrania',
+  'Scheduled recordings': 'Zaplanowane',
+  'Saved recordings': 'Zapisane',
+  'Schedule history': 'Historia harmonogramu',
+  'Recording storage': 'Pamięć nagrań',
+  '{used} of {quota}': '{used} z {quota}',
+  'Multiple streams on the same account may cause buffering or interrupt recording.':
+      'Kilka strumieni z tego samego konta może powodować zacinanie lub przerwanie nagrania.',
   'Scheduled & saved recordings': 'Zaplanowane i zapisane nagrania',
   '{count} item': 'Liczba nagrań: {count}',
   '{count} items': 'Liczba nagrań: {count}',
@@ -421,4 +427,65 @@ const Map<String, String> polishPlayerMessages = {
       'Nie udało się ponownie uzyskać adresu kanału.',
   'The player closed before local playback started.':
       'Odtwarzacz został zamknięty przed rozpoczęciem lokalnego odtwarzania.',
+  'MultiView': 'MultiView',
+  'Choose a channel': 'Wybierz kanał',
+  'Channel name': 'Nazwa kanału',
+  'No matching channels': 'Nie znaleziono kanałów',
+  'No other channels are available.': 'Brak innych dostępnych kanałów.',
+  'Add second channel': 'Dodaj drugi kanał',
+  'Choose channel': 'Wybierz kanał',
+  'Change channel': 'Zmień kanał',
+  'Change': 'Zmień',
+  'Choose what to play': 'Wybierz, co chcesz odtworzyć',
+  'Choose content': 'Wybierz treść',
+  'Movie': 'Film',
+  'Episode': 'Odcinek',
+  'Playback finished': 'Odtwarzanie zakończone',
+  'This title is already playing.': 'Ten tytuł jest już odtwarzany.',
+  'Could not play this title. Try again.':
+      'Nie udało się odtworzyć tego tytułu. Spróbuj ponownie.',
+  'Change first channel': 'Zmień pierwszy kanał',
+  'Change second channel': 'Zmień drugi kanał',
+  'Search channels': 'Szukaj kanału',
+  'Currently playing': 'Aktualnie odtwarzany',
+  'Close picker': 'Zamknij wybór kanału',
+  'Layout': 'Układ',
+  'Turn on sound': 'Włącz dźwięk',
+  'Sound on': 'Dźwięk włączony',
+  'Sound': 'Dźwięk',
+  'Sound: {channel}': 'Dźwięk: {channel}',
+  'No audio selected': 'Nie wybrano dźwięku',
+  'Full screen': 'Pełny ekran',
+  'Return to MultiView': 'Wróć do MultiView',
+  'Live channel': 'Kanał na żywo',
+  'MultiView access is no longer available. The first channel is still playing.':
+      'Dostęp do MultiView wygasł. Pierwszy kanał nadal jest odtwarzany.',
+  'This channel is already playing.': 'Ten kanał jest już odtwarzany.',
+  'A channel is still starting. Try again in a moment.':
+      'Kanał nadal się uruchamia. Spróbuj ponownie za chwilę.',
+  'Wait a moment before trying this channel again.':
+      'Odczekaj chwilę przed ponowną próbą uruchomienia kanału.',
+  'MultiView access is required.': 'Dostęp do MultiView wymaga Supportera.',
+  'The provider limit was reached. Free a connection or choose another channel.':
+      'Osiągnięto limit połączeń dostawcy. Zwolnij połączenie lub wybierz inny kanał.',
+  'The provider refused this channel. Try again later.':
+      'Dostawca odmówił dostępu do kanału. Spróbuj ponownie później.',
+  'The channel took too long to open. Try again.':
+      'Uruchamianie kanału trwało zbyt długo. Spróbuj ponownie.',
+  'Channel start was cancelled.': 'Uruchamianie kanału anulowano.',
+  'MultiView is closed.': 'MultiView jest zamknięty.',
+  'Could not start this channel. Try again.':
+      'Nie udało się uruchomić kanału. Spróbuj ponownie.',
+  'The live stream was interrupted. Try again.':
+      'Transmisja została przerwana. Spróbuj ponownie.',
+  'Back to first channel': 'Wróć do pierwszego kanału',
+  'Could not change the audio channel.': 'Nie udało się zmienić kanału dźwięku.',
+  'Could not close the other channel. Try again or return to MultiView.':
+      'Nie udało się zamknąć drugiego kanału. Spróbuj ponownie lub wróć do MultiView.',
+  'Could not close the other channel. Try again.':
+      'Nie udało się zamknąć drugiego kanału. Spróbuj ponownie.',
+  'Use arrows to select a panel. Enter opens actions. Back returns.':
+      'Strzałkami wybierz panel. Enter otwiera akcje. Wstecz wraca.',
+  'Tap a panel to select it and use the actions below.':
+      'Dotknij panelu, aby go wybrać i użyć akcji poniżej.',
 };

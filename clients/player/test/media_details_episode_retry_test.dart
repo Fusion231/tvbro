@@ -19,6 +19,7 @@ const season = MediaItem(
   parentId: 'qa-series',
   title: 'QA Season',
   kind: ContentKind.season,
+  seasonNumber: 1,
 );
 const episode = MediaItem(
   id: 'qa-episode',
@@ -39,7 +40,7 @@ void main() {
               repo: repo,
               item: series,
               favorite: false,
-              onToggleFavorite: () {},
+              onToggleFavorite: () async => false,
               onPlay: null,
             ),
           ),
@@ -87,7 +88,7 @@ void main() {
               repo: repo,
               item: series,
               favorite: false,
-              onToggleFavorite: () {},
+              onToggleFavorite: () async => false,
               onPlay: null,
             ),
           ),
@@ -95,9 +96,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final header = find.text('QA Season');
+      expect(find.text('Season 1'), findsOneWidget);
       await tester.ensureVisible(header);
-      await tester.tap(header);
-      await tester.pumpAndSettle();
       final error = find.textContaining('Could not load episodes');
       expect(error, findsOneWidget);
       expect(repo.episodeRequests, 1);
@@ -144,6 +144,7 @@ class _RecoveringRepository extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
     if (kind == ContentKind.episode) {
       episodeRequests++;
@@ -185,6 +186,7 @@ class _BackfillRepository extends _RecoveringRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
     final snapshot = await super.loadMedia(
       kind,
@@ -192,6 +194,7 @@ class _BackfillRepository extends _RecoveringRepository {
       parent: parent,
       forceRefresh: forceRefresh,
       enrichChildren: enrichChildren,
+      onCachedPreview: onCachedPreview,
     );
     return kind == ContentKind.season && release.isCompleted
         ? snapshot.copyWith(items: [season.copyWith(title: 'Updated season')])

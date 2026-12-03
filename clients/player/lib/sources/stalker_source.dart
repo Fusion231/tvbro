@@ -169,14 +169,15 @@ class StalkerSource
   final int? catchupMaxDays;
 
   /// Extra XMLTV guides layered *under* the portal's own `get_epg_info`, in
-  /// priority order. See [mergeEpgGuides]: a channel is served by the first
-  /// guide that carries it, never by two at once.
+  /// priority order. [mergeEpgGuides] lets them fill missing channels and
+  /// non-overlapping gaps around the current time.
   ///
   /// These matter more here than elsewhere. Stalker channels carry no
   /// `tvg-id` at all, so an extra guide reaches them purely through
   /// [buildChannelNameIndex] — the name-matching path is not a fallback on this
   /// provider, it is the only path.
   final List<String> extraEpgUrls;
+  final Duration epgOffset;
   @override
   final epgMapping = EpgMappingSession();
 
@@ -216,6 +217,7 @@ class StalkerSource
     required this.mac,
     this.maximumStreams,
     this.extraEpgUrls = const [],
+    this.epgOffset = Duration.zero,
     this.profile = MagProfile.mag250,
     this.lang = 'en',
     this.timezone = 'Europe/Bucharest',
@@ -365,7 +367,7 @@ class StalkerSource
     // unix seconds). Resolve at play time — the archive URL is as short-lived as
     // the live one it's built from.
     final live = await resolve(channel);
-    final url = archiveUrl(live.url, programme.start, DateTime.now());
+    final url = archiveUrl(live.url, programme.start.subtract(epgOffset), DateTime.now());
     _debug('resolved archive id=${channel.id} url=${_redactUrl(url)}');
     return StreamInfo(url: url, headers: live.headers, isLive: false, providerAccount: streamAccount);
   }
@@ -384,7 +386,7 @@ class StalkerSource
   @override
   Future<List<Programme>> epg(List<Channel> channels) async {
     final out = <Programme>[];
-    await for (final batch in mergeEpgGuides(_guideFeeds(channels, null))) {
+    await for (final batch in mergeEpgGuides(_guideFeeds(channels, null), timeOffset: epgOffset)) {
       out.addAll(batch);
     }
     return out;
@@ -400,7 +402,7 @@ class StalkerSource
     // single list either way — returning null keeps a Stalker source with no
     // extra guides on the code path it has always taken.
     if (feeds.length <= 1) return null;
-    return mergeEpgGuides(feeds, token: token);
+    return mergeEpgGuides(feeds, token: token, timeOffset: epgOffset);
   }
 
   /// The portal's own guide first, then any user-added XMLTV top-ups.

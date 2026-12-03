@@ -65,6 +65,7 @@ struct QuickListRow {
   std::wstring label;
   // The dimmer second line, or empty.
   std::wstring secondary;
+  std::wstring upcoming;
   // `ON NOW` / `CATCH-UP`, or empty.
   std::wstring badge;
   QuickListRowKind kind = QuickListRowKind::kChannel;
@@ -85,6 +86,7 @@ struct QuickListState {
   // **`false` is a tear-down instruction, not an absence**: a closed list is
   // still pushed, on every controller notification.
   bool open = false;
+  bool follows_playback = false;
   QuickListMode mode = QuickListMode::kChannels;
   std::wstring heading;
   // The window: at most `kZapWindowRows` (40) rows starting at
@@ -108,6 +110,21 @@ struct QuickListState {
   int SelectedInWindow() const {
     const int offset = selected_index - window_start;
     return offset >= 0 && offset < static_cast<int>(rows.size()) ? offset : -1;
+  }
+
+  bool ShowsPlaybackRows() const {
+    return follows_playback && mode == QuickListMode::kChannels;
+  }
+
+  // Slots are fixed around the active row, including empty slots at an edge.
+  const QuickListRow *PlaybackRowAt(int offset) const {
+    const int selected = SelectedInWindow();
+    if (!ShowsPlaybackRows() || selected < 0 || offset < -2 || offset > 2) {
+      return nullptr;
+    }
+    const int index = selected + offset;
+    return index >= 0 && index < static_cast<int>(rows.size()) ? &rows[index]
+                                                               : nullptr;
   }
 };
 

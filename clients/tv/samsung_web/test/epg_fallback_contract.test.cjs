@@ -67,6 +67,31 @@ test('successful XMLTV never probes per-channel API', async () => {
   finally {await source.dispose();}
 });
 
+test('only an explicitly selected channel gets short EPG when bulk XMLTV is empty', async () => {
+  const kit=fixture(200),source=kit.create();
+  try {
+    assert.deepEqual(await invoke(source,'epg',{channels,selectedChannelOnly:true}),[]);
+    assert.equal(kit.calls.length,1);
+    const [first,second]=await Promise.all([
+      invoke(source,'epgSelected',{channel:channels[0]}),
+      invoke(source,'epgSelected',{channel:channels[0]})
+    ]);
+    assert.equal(first[0].title,'Wiadomości'); assert.deepEqual(second,first);
+    assert.deepEqual(await invoke(source,'epgSelected',{channel:channels[1]}),[]);
+    assert.deepEqual(kit.calls.map(c=>c.id),[null,'1']);
+  } finally {await source.dispose();}
+});
+
+test('an unavailable bulk guide does not fan out from a browsing window',async()=>{
+  const kit=fixture(502),source=kit.create();
+  try {
+    const result=await invoke(source,'epg',{channels,selectedChannelOnly:true});
+    assert.equal(result.status,502); assert.equal(kit.calls.length,1);
+    const opened=await invoke(source,'epgSelected',{channel:channels[0]});
+    assert.equal(opened[0].title,'Wiadomości'); assert.equal(kit.calls.length,2);
+  } finally {await source.dispose();}
+});
+
 test('hardware budget does not change the guide refusal cache key or retry deadline', async () => {
   const kit=fixture(429),source=kit.create();
   try {

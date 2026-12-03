@@ -11,34 +11,44 @@ const acorn = require('acorn');
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' &&
-  ['chooseCloudProfile', 'pairingAction', 'reloadSetupProfile'].includes(node.id.name)).map(node => source.slice(node.start, node.end)).join('\n');
+  ['chooseCloudProfile', 'pairingAction', 'renderPairing', 'confirmAction', 'reloadSetupProfile'].includes(node.id.name)).map(node => source.slice(node.start, node.end)).join('\n');
 
-function harness({sources = [], paired = false, onboarding = false, profiles = []} = {}) {
+function harness({sources = [], paired = false, onboarding = false, profiles = [], render = false} = {}) {
   const calls = [], dialogs = [], nodes = {}, applied = [];
-  let completed = 0, download;
-  const view = {screen:'pairing', sources, pairingOnboarding:onboarding, pairingRequest:0, pairingState:{}, pairingBusy:false};
+  let completed = 0, download, focused;
+  function node(label) {
+    return {textContent:label, children:[], appendChild(child) { this.children.push(child); },
+      querySelector() { return this.firstChild; }, querySelectorAll() { return this.children; },
+      get firstChild() { return this.children[0]; },
+      setAttribute() {}, getAttribute() {}, removeAttribute() {}};
+  }
+  const view = {screen:'pairing', sources, pairingPaired:paired, pairingOnboarding:onboarding, pairingRequest:0, pairingState:{}, pairingBusy:false};
   const environment = {
-    view, Promise, array:value => Array.isArray(value) ? value : [], t:value => value,
-    byId:id => nodes[id] || (nodes[id] = {}), text:(node,value) => { node.textContent = value; },
-    afterLoadingPaint:() => Promise.resolve(), stopPairingWatch() {}, status() {}, focus() {},
+    view, Promise, array:value => Array.isArray(value) ? value : [], t:(value,args={}) => value.replace(/\{(\w+)\}/g,(_,key) => args[key]),
+    byId:id => nodes[id] || (nodes[id] = node()), text:(node,value) => { node.textContent = value; },
+    afterLoadingPaint:() => Promise.resolve(), stopPairingWatch() {}, schedulePairingWatch() {}, status() {}, focus(target) { focused = target; },
     cancelled:() => new Error('cancelled'), message:error => error.message,
     report:error => { throw error; },
-    renderPairing(data) { view.pairingState = data; if (typeof data.paired === 'boolean') view.pairingPaired = data.paired; if (data.code) view.pairingCode = data.code; },
+    core: {pairingQrDataUri: () => 'data:image/svg+xml,qr'},
     applyBootstrap:data => applied.push(data), continuePairing:() => { completed++; },
-    refreshBootstrap:() => Promise.resolve(), renderSources() {}, closeDialog() {}, dialogButton() {},
-    dialog() { const record = {body:{appendChild() {}},actions:{firstChild:{}},error:{}}; dialogs.push(record); return record; },
-    element:() => ({appendChild() {},querySelector() {return {};}}), button:() => ({}),
+    refreshBootstrap:() => Promise.resolve(), renderSources() {},
+    closeDialog() { const record = dialogs.pop(); if (record) record.closed = true; },
+    dialogButton(record,label,action) { const result = {...node(label),click:action}; record.actions.appendChild(result); return result; },
+    dialog(title) { const record = {title,body:node(),actions:node(),error:node()}; dialogs.push(record); return record; },
+    element:(tag,className,label) => node(label), button:(label,className,action) => ({...node(label),click:action}),
     query(action,args) {
       calls.push({action,args});
       if (action === 'pairing.get') return Promise.resolve({paired});
       if (action === 'pairing.start') return Promise.resolve({code:'ABCD2345',paired:false});
       if (action === 'pairing.profiles') return Promise.resolve(profiles);
+      if (action === 'pairing.pull' || action === 'pairing.push') return Promise.resolve({paired:true});
       if (action === 'pairing.download') return new Promise(resolve => { download = resolve; });
       throw new Error('Unexpected UI action: ' + action);
     }
   };
   vm.createContext(environment); vm.runInContext(handlers, environment);
-  return {environment,view,calls,dialogs,applied,get completed() {return completed;},finishDownload:data => download(data)};
+  if (!render) environment.renderPairing = data => { view.pairingState = data; if (typeof data.paired === 'boolean') view.pairingPaired = data.paired; if (data.code) view.pairingCode = data.code; };
+  return {environment,view,calls,dialogs,applied,nodes,get focused() {return focused;},get completed() {return completed;},finishDownload:data => download(data)};
 }
 
 test('first pairing from an empty account screen starts full onboarding automatically', async () => {
@@ -48,13 +58,18 @@ test('first pairing from an empty account screen starts full onboarding automati
   assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get','pairing.start']);
 });
 
-test('local playlists and already paired accounts retain manual transfer management', async () => {
-  for (const options of [{sources:[{id:'local'}]}, {paired:true}]) {
-    const kit = harness(options);
-    await kit.environment.pairingAction('get');
-    assert.equal(kit.view.pairingOnboarding, false);
-    assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get']);
-  }
+test('pairing with local playlists generates a code but leaves the device in manual transfer mode', async () => {
+  const kit = harness({sources:[{id:'local'}]});
+  await kit.environment.pairingAction('get');
+  assert.equal(kit.view.pairingOnboarding, false);
+  assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get','pairing.start']);
+});
+
+test('an already paired account retains manual transfer management', async () => {
+  const kit = harness({paired:true});
+  await kit.environment.pairingAction('get');
+  assert.equal(kit.view.pairingOnboarding, false);
+  assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get']);
 });
 
 test('a sole onboarding profile waits for its complete download before continuing', async () => {
@@ -77,6 +92,37 @@ test('multiple onboarding profiles still wait for an explicit choice', async () 
   await kit.environment.pairingAction('get');
   assert.equal(kit.dialogs.length, 1); assert.equal(kit.completed, 0);
   assert.deepEqual(kit.calls.map(call => call.action), ['pairing.get','pairing.profiles']);
+});
+
+test('the account presents pairing QR before connection and transfer actions after connecting', () => {
+  const kit = harness({render:true});
+  kit.environment.renderPairing({paired:false,code:'ABCD2345',panelUrl:'https://panel.fixture/'});
+  assert.equal(kit.nodes['pairing-account-intro'].hidden,false);
+  assert.equal(kit.nodes['pairing-qr'].src,'data:image/svg+xml,qr');
+  assert.equal(kit.nodes['pairing-transfers'].hidden,true);
+  assert.equal(kit.focused,kit.nodes['pairing-check']);
+  kit.environment.renderPairing({paired:true});
+  assert.equal(kit.nodes['pairing-account-intro'].hidden,true);
+  assert.equal(kit.nodes['pairing-transfers'].hidden,false);
+  assert.equal(kit.nodes['pairing-qr'].hidden,true);
+  assert.equal(kit.nodes['pairing-push'].hidden,false);
+  assert.equal(kit.nodes['pairing-choose-profile'].hidden,true);
+  assert.equal(kit.focused,kit.nodes['pairing-pull']);
+});
+
+for (const direction of ['pull','push']) test('manual '+direction+' confirms before transferring the chosen profile', async () => {
+  const kit = harness({paired:true,profiles:[{id:'cloud',name:'My cloud profile',pinSet:true}]});
+  await kit.environment.pairingAction(direction);
+  assert.deepEqual(kit.calls.map(call => call.action),['pairing.profiles']);
+  kit.dialogs.at(-1).body.firstChild.firstChild.click();
+  const confirmation = kit.dialogs.at(-1);
+  assert.equal(kit.focused.textContent,'Cancel');
+  assert.match(confirmation.body.firstChild.textContent,/My cloud profile/);
+  assert.deepEqual(kit.calls.map(call => call.action),['pairing.profiles']);
+  confirmation.actions.firstChild.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(kit.calls.at(-1))),{action:'pairing.'+direction,args:{profileId:'cloud'}});
+  assert.equal(kit.calls.some(call => call.action === 'pairing.selectProfile'),false);
 });
 
 test('onboarding recovery downloads the same cloud profile and loads the returned source', async () => {

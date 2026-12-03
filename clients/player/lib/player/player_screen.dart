@@ -13,9 +13,11 @@ import '../data/app_database.dart';
 import '../data/diagnostics_log.dart';
 import '../data/provider_image_cache.dart';
 import '../data/provider_stream_gate.dart';
+import '../data/supporter_access.dart';
 import '../dvr/dvr_service.dart';
 import '../l10n/app_localizations.dart';
 import '../widgets/provider_stream_warning.dart';
+import '../widgets/supporter_gate.dart';
 import 'adaptive_buffer.dart';
 import 'aspect_mode.dart';
 import 'buffer_preset.dart';
@@ -630,6 +632,12 @@ Future<void> persistNativePlaybackProgress(
   if (arguments['flush'] == true) playback.db.notifyPlaybackCheckpoint();
 }
 
+typedef MultiViewPlaybackHandoff = ({
+  String itemId,
+  StreamInfo stream,
+  Duration position,
+});
+
 /// Plays a resolved [StreamInfo] using media_kit (libmpv under the hood, so it
 /// handles HEVC / AC-3 / MPEG-TS that an HTML video element can't). Controls
 /// are media_kit's adaptive set, themed to match the app.
@@ -673,6 +681,7 @@ class PlayerScreen extends StatefulWidget {
   /// start. Null for live streams (never persisted) and untracked playback.
   final PlaybackContext? playback;
   final ValueChanged<PlaybackContext>? onPlaybackStarted;
+  final bool showMultiView;
 
   /// Ordered episodes from this series. Resolve selection in place when the
   /// host supplies [resolveEpisode], preserving the route, player and surface.
@@ -689,7 +698,8 @@ class PlayerScreen extends StatefulWidget {
   /// return). Both are only wired for live channels; when [onSetFavorite] is
   /// null the star isn't shown.
   final bool favoriteInitial;
-  final Future<void> Function(bool favorite)? onSetFavorite;
+  final Future<bool> Function(bool favorite, {required bool promptForSupporter})?
+  onSetFavorite;
 
   /// In-player live channel zapping. When non-null this route is on a live
   /// channel that can be changed **without leaving the player**, and the
@@ -769,6 +779,7 @@ class PlayerScreen extends StatefulWidget {
     this.zap,
     this.playback,
     this.onPlaybackStarted,
+    this.showMultiView = false,
     this.episodes = const [],
     this.resolveEpisode,
     this.favoriteInitial = false,
@@ -805,6 +816,24 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen>
     with WidgetsBindingObserver {
+  bool get _canOpenMultiView =>
+      widget.showMultiView && !_isLive && _playback != null;
+
+  MultiViewPlaybackHandoff _multiViewHandoff(Duration position) => (
+    itemId: _playback!.itemId,
+    stream: _stream,
+    position: position.isNegative ? Duration.zero : position,
+  );
+
+  Future<void> _openMultiView() async {
+    if (!_canOpenMultiView || _episodeSwitching || _exitStarted) return;
+    await _exitAndPop(
+      multiView: _multiViewHandoff(
+        _seeks.pendingTarget ?? _player.state.position,
+      ),
+    );
+  }
+
   late final Object _providerStreamOwner =
       widget.providerStreamOwner ?? Object();
   String? _admittedProviderAccountId;
@@ -1114,9 +1143,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       _dvrSession == null &&
       (Platform.isWindows || Platform.isAndroid);
 
-  // Live-channel favorite state for the overlay star (embedded path); the
-  // Android native overlay tracks its own copy and reports back on close.
+  // Both overlays show the last committed favorite state.
   late bool _favorite = widget.zap?.isFavorite ?? widget.favoriteInitial;
+  bool _changingFavorite = false;
+  bool _favoriteOfferVisible = false;
   bool get _canFavorite =>
       _isLive && (widget.zap != null || widget.onSetFavorite != null);
 
@@ -1124,13 +1154,39 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// — through the zap controller when one exists, so a star pressed after
   /// three zaps is stored against that channel's own source rather than the
   /// one the route was launched with.
-  Future<void> _writeFavorite(bool value) async {
+  Future<bool?> _writeFavorite(
+    bool value, {
+    bool promptForSupporter = true,
+  }) async {
+    if (!_canFavorite || _changingFavorite || _exitStarted) return null;
     final zap = _zap;
-    if (zap != null) {
-      await zap.setFavorite(value);
-      return;
+    final playing = zap?.playing;
+    _changingFavorite = true;
+    try {
+      if (promptForSupporter &&
+          _usesWindowsNativeSurface &&
+          !await SupporterAccess.instance.allows(SupporterFeature.favorites)) {
+        if (!mounted || zap?.playing != playing) return null;
+        _favoriteOfferVisible = true;
+        await _syncNativeControlState();
+      }
+      if (!mounted || _exitStarted || zap?.playing != playing) return null;
+      final saved = zap != null
+          ? await zap.setFavorite(value, promptForSupporter: promptForSupporter)
+          : await widget.onSetFavorite?.call(
+              value,
+              promptForSupporter: promptForSupporter,
+            );
+      if (!mounted || _exitStarted || zap?.playing != playing || saved == null) {
+        return null;
+      }
+      if (_favorite != saved) setState(() => _favorite = saved);
+      return saved;
+    } finally {
+      _changingFavorite = false;
+      _favoriteOfferVisible = false;
+      if (mounted && !_exitStarted) await _syncNativeControlState();
     }
-    await widget.onSetFavorite?.call(value);
   }
 
   /// Persists an aspect-mode label against the *owning* source of the channel
@@ -2784,12 +2840,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final zap = _zap;
     if (zap == null || !_isLive) return false;
     if (command.kind == ZapCommandKind.favorite) {
-      // The native overlay owns its own star and reports the new state; this
-      // side has to follow it, or the *next* `zapTo` payload would push a
-      // stale `isFavorite` back and undo the toggle on the surface that made
-      // it. (The close-time `RESULT_FAVORITE` is the other, idempotent half.)
-      final value = command.value == 1;
-      if (_favorite != value && mounted) setState(() => _favorite = value);
+      unawaited(_writeFavorite(command.value == 1));
+      return true;
     }
     return zap.handleCommand(command);
   }
@@ -2821,10 +2873,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     return !(_usesWindowsNativeSurface || _separateEngineOwnsPlayback);
   }
 
-  /// Whether the in-player quick list is on screen. While it is, the arrows
-  /// belong to **it** rather than to channel up/down — the list is the thing
-  /// the user is looking at, and nothing may change channel behind it except
-  /// an explicit OK on a row (see [LiveZapController.handleCommand]).
+  /// Whether the in-player quick list is on screen.
   bool get _zapListOpen => _zap?.quickListOpen ?? false;
 
   /// A zap keypress deliberately does **not** call [_handlePlaybackInput]:
@@ -3078,6 +3127,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_sourceName != null) 'sourceName': _sourceName,
     'headers': stream.headers,
     'isLive': stream.isLive,
+    'showMultiView': _canOpenMultiView,
     if (widget.episodes.isNotEmpty) ...{
       'currentEpisodeId': _playback?.itemId,
       'episodes': [
@@ -3471,6 +3521,18 @@ class _PlayerScreenState extends State<PlayerScreen>
           ? args['command']?.toString()
           : args?.toString();
       if (command != null) await _handleNativeControlCommand(command);
+    } else if (call.method == 'nativeFavorite') {
+      final args = call.arguments;
+      if (!Platform.isAndroid ||
+          !_nativePlaybackLaunched ||
+          _nativeCloseReceived ||
+          args is! Map ||
+          args['nativeOpenId'] != _nativeOpenId) {
+        return null;
+      }
+      final value = args['favorite'];
+      if (value is! bool) return null;
+      return _writeFavorite(value, promptForSupporter: false);
     } else if (call.method == 'nativeZap') {
       // The inbound half of the zap wire contract. The native surface names a
       // *command*, never a channel — it holds no list and no cursor (see
@@ -3750,12 +3812,18 @@ class _PlayerScreenState extends State<PlayerScreen>
             if (positionMs >= 10000) playback.db.notifyPlaybackCheckpoint();
           }
         }
-        // The native overlay's final favorite state — persist it (awaited, like
-        // the position, so the channel list re-read after the pop sees it).
         final favorite = args['favorite'];
         if (favorite is bool && favorite != _favorite) {
-          _favorite = favorite;
           await _writeFavorite(favorite);
+        }
+        final favoriteAfterSupporter = args['favoriteAfterSupporter'];
+        if (!inactivityReset &&
+            !_exitStarted &&
+            mounted &&
+            _canFavorite &&
+            favoriteAfterSupporter is bool &&
+            await requireSupporter(context, SupporterFeature.favorites)) {
+          await _writeFavorite(favoriteAfterSupporter, promptForSupporter: false);
         }
         // The aspect the user left the native overlay in. Persisted the same
         // way a change made on this side is, so the two surfaces cannot end up
@@ -3782,7 +3850,21 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
         }
       }
-      await _finishNativePlayback(selectedEpisode: selectedEpisode);
+      final multiView = args is Map &&
+          args['openMultiView'] == true &&
+          _canOpenMultiView
+          ? _multiViewHandoff(
+              Duration(
+                milliseconds: (args['positionMs'] as num?)?.toInt() ??
+                    playback?.resumeFrom?.inMilliseconds ??
+                    0,
+              ),
+            )
+          : null;
+      await _finishNativePlayback(
+        selectedEpisode: selectedEpisode,
+        multiView: multiView,
+      );
     }
   }
 
@@ -3796,7 +3878,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// contract is that Swift sends `engineFailed` *instead of* `nativeClosed`,
   /// so this is belt-and-braces — but honoring a straggler would tear down the
   /// playback the fallback just recovered.
-  Future<void> _finishNativePlayback({MediaItem? selectedEpisode}) async {
+  Future<void> _finishNativePlayback({
+    MediaItem? selectedEpisode,
+    MultiViewPlaybackHandoff? multiView,
+  }) async {
     if ((!Platform.isAndroid && !Platform.isIOS) || !mounted) return;
     if (_iosEngineFallbackStarted) return;
     if (_exitStarted) return;
@@ -3805,7 +3890,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _preferenceWrites;
     if (!mounted) return;
     if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop(selectedEpisode);
+      Navigator.of(context).pop(multiView ?? selectedEpisode);
     } else {
       setState(() => _nativePlaybackLaunched = false);
     }
@@ -4413,7 +4498,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       case 'goLive':
         await _goToLive();
       case 'favorite':
-        _toggleFavorite();
+        await _toggleFavorite();
         await _pushLinuxOverlayState();
       case 'audio':
         await session.command(const ['cycle', 'audio']);
@@ -4444,7 +4529,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _showNativeControls({bool scheduleHide = true}) {
-    if (!_usesWindowsNativeSurface) return;
+    if (!_usesWindowsNativeSurface || _favoriteOfferVisible) return;
     if (mounted && !_nativeControlsVisible) {
       setState(() => _nativeControlsVisible = true);
     } else {
@@ -4480,6 +4565,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_embeddedSurfaceKey.currentState?.handleTvKey(key) ?? false);
 
   Future<void> _handleNativeControlCommand(String command) async {
+    if (command == 'openMultiView') {
+      await _openMultiView();
+      return;
+    }
     if (command == 'previousEpisode' || command == 'nextEpisode') {
       if (_isLive) return;
       final current = widget.episodes.indexWhere(
@@ -4606,7 +4695,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       case 'favorite':
         // Dart owns the favorites store; toggle it and the trailing sync below
         // pushes the new state back to the overlay star.
-        _toggleFavorite();
+        await _toggleFavorite();
         break;
       case 'show':
         break;
@@ -4916,13 +5005,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _syncNativeControlState() async {
     if (!_drivesNativeControlState) return;
-    if (Platform.isWindows &&
-        _nativeErrorSurfaceHidden !=
-            (_error != null || _providerStreamWarningVisible)) {
-      _nativeErrorSurfaceHidden = _error != null || _providerStreamWarningVisible;
+    final hideNativeSurface =
+        _error != null || _providerStreamWarningVisible || _favoriteOfferVisible;
+    if (Platform.isWindows && _nativeErrorSurfaceHidden != hideNativeSurface) {
+      _nativeErrorSurfaceHidden = hideNativeSurface;
       try {
-        // Child HWNDs sit above Flutter. Expose the shared Back/Retry error
-        // overlay without destroying the HWND or changing fullscreen.
+        // Child HWNDs sit above Flutter. Expose Flutter dialogs without
+        // destroying the HWND or changing fullscreen.
         await _nativeHdrPlayer.invokeMethod<bool>(
           'setSurfaceVisible',
           !_nativeErrorSurfaceHidden,
@@ -4931,6 +5020,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _nativeErrorSurfaceHidden = false;
       }
     }
+    if (_favoriteOfferVisible) return;
     final episodeIndex = widget.episodes.indexWhere(
       (episode) => episode.id == _playback?.itemId,
     );
@@ -4946,6 +5036,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           // presented controller's own `AvPlayerEngine` is, and these keys would
           // be both wrong and ignored.
           if (Platform.isWindows) ...{
+            'showMultiView': _canOpenMultiView,
             'showEpisodeControls': !_isLive && episodeIndex >= 0,
             'canPreviousEpisode': !_isLive && episodeIndex > 0,
             'canNextEpisode':
@@ -5434,6 +5525,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       onGoLive: _goToLive,
       onCycleAspect: _cycleNativeAspect,
       onPlaybackSettings: _showPlaybackSettings,
+      onOpenMultiView: _canOpenMultiView
+          ? () => unawaited(_openMultiView())
+          : null,
     );
   }
 
@@ -6137,21 +6231,30 @@ class _PlayerScreenState extends State<PlayerScreen>
     unawaited(_exitAndPop());
   }
 
-  Future<void> _exitAndPop({MediaItem? selectedEpisode}) async {
+  Future<void> _exitAndPop({
+    MediaItem? selectedEpisode,
+    MultiViewPlaybackHandoff? multiView,
+  }) async {
     if (_exitStarted) return;
     _exitStarted = true;
     _episodeGeneration++;
     _seeks.reset();
     _naturalVodProgress = Duration.zero;
     try {
-      await _performExitAndPop(selectedEpisode: selectedEpisode);
+      await _performExitAndPop(
+        selectedEpisode: selectedEpisode,
+        multiView: multiView,
+      );
     } catch (_) {
       _exitStarted = false;
       rethrow;
     }
   }
 
-  Future<void> _performExitAndPop({MediaItem? selectedEpisode}) async {
+  Future<void> _performExitAndPop({
+    MediaItem? selectedEpisode,
+    MultiViewPlaybackHandoff? multiView,
+  }) async {
     await _preferenceWrites;
     // Hand the window back before leaving. `defaultEnterNativeFullscreen` has
     // no owner but this route, so skipping it would strand the whole app
@@ -6177,15 +6280,14 @@ class _PlayerScreenState extends State<PlayerScreen>
       _scheduleWindowsNativeTeardown(prepared: true);
     }
     if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop(selectedEpisode ?? _didWindowsHotSwap);
+      Navigator.of(context).pop(
+        multiView ?? selectedEpisode ?? _didWindowsHotSwap,
+      );
     }
   }
 
-  void _toggleFavorite() {
-    if (!_canFavorite) return;
-    final next = !_favorite;
-    setState(() => _favorite = next);
-    unawaited(_writeFavorite(next));
+  Future<void> _toggleFavorite() async {
+    await _writeFavorite(!_favorite);
   }
 
   void _seekBy(int seconds) {
@@ -6277,24 +6379,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             _openingPlayback = false;
             _player.pause();
           },
-          // Live + chrome hidden: Left opens the quick list (Phase 6 — not
-          // consumed yet, so it falls through and simply reveals the chrome)
-          // and Right is the "last channel" toggle. Both are free on live
-          // today: `_seekBy` early-returns for a live stream, so these were
-          // dead keys there.
           const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-            // Left opens the quick list, and once it is open Left is how the
-            // mode stack is climbed back up (schedule → channels →
-            // categories → closed) — the same peel-one-rung shape the live
-            // tab's Back ladder uses, and the mirror of Right descending it.
             if (_zapArrowKeysActive &&
-                _handleZapInput(
-                  ZapCommand(
-                    _zapListOpen
-                        ? ZapCommandKind.back
-                        : ZapCommandKind.openList,
-                  ),
-                )) {
+                _handleZapInput(const ZapCommand(ZapCommandKind.arrowLeft))) {
               return;
             }
             if (_handleTvRemoteKey(LogicalKeyboardKey.arrowLeft)) return;
@@ -6303,13 +6390,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
           const SingleActivator(LogicalKeyboardKey.arrowRight): () {
             if (_zapArrowKeysActive &&
-                _handleZapInput(
-                  ZapCommand(
-                    _zapListOpen
-                        ? ZapCommandKind.descend
-                        : ZapCommandKind.previousChannel,
-                  ),
-                )) {
+                _handleZapInput(const ZapCommand(ZapCommandKind.arrowRight))) {
               return;
             }
             if (_handleTvRemoteKey(LogicalKeyboardKey.arrowRight)) return;
@@ -6349,22 +6430,13 @@ class _PlayerScreenState extends State<PlayerScreen>
               _handlePlaybackInput();
               _embeddedSurfaceKey.currentState?.toggleOverlayFavorite();
             },
-            // Up/Down zap channels on a live stream **only while the chrome
+            // Up/Down select channels on a live stream **only while the chrome
             // is hidden**; with the bars on screen they stay volume, so the
             // control is never lost — just contextual, the same way the
             // native overlays hand the arrows to their control rows.
             const SingleActivator(LogicalKeyboardKey.arrowUp): () {
-              // Over an open quick list the arrows move the **cursor**, and
-              // they move it the way it looks: Up is one row up the list
-              // (`zap:move:-1`), not "channel up", which is the next row
-              // *down*. The dedicated CHANNEL_UP/PAGE_UP keys keep their own
-              // list-order meaning — see `_handleQuickListCommand`.
               if (_zapArrowKeysActive &&
-                  _handleZapInput(
-                    _zapListOpen
-                        ? const ZapCommand(ZapCommandKind.move, -1)
-                        : const ZapCommand(ZapCommandKind.channelUp),
-                  )) {
+                  _handleZapInput(const ZapCommand(ZapCommandKind.arrowUp))) {
                 return;
               }
               if (_handleTvRemoteKey(LogicalKeyboardKey.arrowUp)) return;
@@ -6373,11 +6445,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             },
             const SingleActivator(LogicalKeyboardKey.arrowDown): () {
               if (_zapArrowKeysActive &&
-                  _handleZapInput(
-                    _zapListOpen
-                        ? const ZapCommand(ZapCommandKind.move, 1)
-                        : const ZapCommand(ZapCommandKind.channelDown),
-                  )) {
+                  _handleZapInput(const ZapCommand(ZapCommandKind.arrowDown))) {
                 return;
               }
               if (_handleTvRemoteKey(LogicalKeyboardKey.arrowDown)) return;
@@ -6401,7 +6469,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   const ZapCommand(ZapCommandKind.previousChannel),
                 ),
             // GUIDE is a dedicated key with no other meaning on this screen,
-            // so — unlike Left — it opens the quick list whether the chrome
+            // so — unlike the arrows — it opens the quick list whether the chrome
             // is up or not. Pressed again it closes it, because a dedicated
             // key that does nothing the second time reads as a dead remote.
             const SingleActivator(LogicalKeyboardKey.guide): _toggleQuickList,

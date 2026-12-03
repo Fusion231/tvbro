@@ -11,6 +11,7 @@ import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/metadata_provider.dart';
 import 'package:iptvs/data/source_store.dart';
+import 'package:iptvs/data/supporter_access.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/favorites_tab_view.dart';
 import 'package:iptvs/screens/global_search_view.dart';
@@ -21,6 +22,18 @@ import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/theme.dart';
 import 'package:iptvs/widgets/routed_focus_node.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
+
+class _FavoritesAccess extends SupporterAccess {
+  _FavoritesAccess({this.active = true}) : super(configured: true);
+
+  bool active;
+
+  @override
+  Future<bool> allows(SupporterFeature feature) async => active;
+
+  @override
+  Future<bool> refresh(SupporterFeature feature) async => active;
+}
 
 const _active = SourceConfig(
   id: 'active',
@@ -261,6 +274,7 @@ void main() {
     WidgetTester tester, {
     bool openLive = true,
     MetadataProvider? metadataProvider,
+    SupporterAccess? supporterAccess,
   }) async {
     tester.view.physicalSize = const Size(960, 540);
     tester.view.devicePixelRatio = 1;
@@ -281,6 +295,7 @@ void main() {
           ),
           config: _active,
           store: store,
+          supporterAccess: supporterAccess ?? _FavoritesAccess(),
         ),
       ),
     );
@@ -339,7 +354,7 @@ void main() {
     await until(tester, movie);
     await tester.tap(movie);
     await until(tester, sheet);
-    expect(find.text('Provider synopsis'), findsOneWidget);
+    await until(tester, find.text('Provider synopsis'));
     expect(enriched, findsNothing);
     expect(find.widgetWithText(FilledButton, 'Play'), findsOneWidget);
 
@@ -351,7 +366,7 @@ void main() {
     await until(tester, movie.hitTestable());
     await tester.tap(movie);
     await until(tester, sheet);
-    expect(find.text('Provider synopsis'), findsOneWidget);
+    await until(tester, find.text('Provider synopsis'));
     expect(source.detailsOpened, 1);
 
     metadata.result.complete(
@@ -371,13 +386,13 @@ void main() {
     await until(tester, movie.hitTestable());
     await tester.tap(movie);
     await until(tester, sheet);
-    expect(enriched, findsOneWidget);
+    await until(tester, enriched);
     await until(tester, find.textContaining('TMDB ·'));
     expect(source.detailsOpened, 1);
     expect(metadata.searches, 1);
   }, requiresMediaKit: false);
 
-  navigationTest('cancelling provider details skips optional enrichment', (
+  navigationTest('closing the open dialog during provider loading skips enrichment', (
     tester,
   ) async {
     final metadata = _SlowDetailsMetadata();
@@ -387,17 +402,63 @@ void main() {
     final movie = favoriteText(_localMovie.title);
     await until(tester, movie);
     await tester.tap(movie);
-    await until(tester, find.text('Cancel'));
+    final sheet = find.byType(MediaDetailsSheet);
+    await until(tester, sheet);
+    final progress = find.text('Loading provider details…');
+    expect(progress.hitTestable(), findsOneWidget);
+    expect(find.text('Provider synopsis'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Play')).onPressed, isNotNull);
     for (var frame = 0; frame < 50 && source.detailsOpened == 0; frame++) {
       await drain(tester);
     }
     expect(source.detailsOpened, 1);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.byTooltip('Close details'));
     await until(tester, movie.hitTestable());
     providerDetails.complete();
     await drain(tester);
     expect(find.byType(MediaDetailsSheet), findsNothing);
     expect(metadata.searches, 0);
+  }, requiresMediaKit: false);
+
+  navigationTest('provider details fill the open dialog when ready', (
+    tester,
+  ) async {
+    final providerDetails = source.providerDetails = Completer<void>();
+    await pumpScreen(tester, openLive: false);
+    await openSection(tester, 'Favorites');
+    final movie = favoriteText(_localMovie.title);
+    await until(tester, movie);
+    await tester.tap(movie);
+    final progress = find.text('Loading provider details…');
+    await until(tester, progress);
+    final sheet = find.byType(MediaDetailsSheet);
+    final state = tester.state(sheet);
+    providerDetails.complete();
+    await until(tester, find.text('Provider synopsis'));
+    expect(tester.state(sheet), same(state));
+    expect(progress, findsNothing);
+  }, requiresMediaKit: false);
+
+  navigationTest('Favorites opens the Supporter offer and restores saved entries on activation', (
+    tester,
+  ) async {
+    if (!Platform.isWindows && !Platform.isAndroid) {
+      markTestSkipped('Favorites require Supporter on Windows and Android');
+      return;
+    }
+    final access = _FavoritesAccess(active: false);
+    await pumpScreen(tester, openLive: false, supporterAccess: access);
+    await openSection(tester, 'Favorites');
+    await until(tester, find.text('TVBro Supporter'));
+    expect(favoriteText(_localMovie.title), findsNothing);
+    access.active = true;
+    final existing = find.text('I already have Supporter');
+    if (existing.evaluate().isNotEmpty) {
+      await tester.tap(existing);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Refresh access'));
+    await until(tester, favoriteText(_localMovie.title));
   }, requiresMediaKit: false);
 
   navigationTest('Favorites returns through Home to the Series catalogue', (
@@ -552,15 +613,14 @@ void main() {
     );
     expect(details.repo.source.id, _foreign.id);
     expect(details.item.id, _localMovie.id);
-    expect(details.favorite, isTrue);
     expect(source.detailsOpened, 0);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(MediaDetailsSheet),
-        matching: find.text('In favorites'),
-      ),
+    final savedStar = find.descendant(
+      of: find.byType(MediaDetailsSheet),
+      matching: find.text('In favorites'),
     );
+    await until(tester, savedStar);
+    await tester.tap(savedStar);
     await drain(tester);
     final foreignFavorite = await tester.runAsync(
       () => db.isFavorite(_foreign.id, ContentKind.movie, _foreignMovie.id),

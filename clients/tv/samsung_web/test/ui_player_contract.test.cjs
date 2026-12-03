@@ -9,7 +9,7 @@ const acorn = require('acorn');
 
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
-const names = ['playContent', 'playerChannels', 'rememberReadyPlayer', 'channelIndex', 'showPlayerZap', 'cancelPlayerZap',
+const names = ['playContent', 'loadSelectedChannelGuide', 'playerChannels', 'rememberReadyPlayer', 'channelIndex', 'showPlayerZap', 'cancelPlayerZap',
   'commitZap', 'zap', 'zapDigit', 'previousPlayerChannel', 'openPlayerChannels',
   'showChrome', 'updatePlayer', 'updatePlayerTimeline', 'updatePlayerHint', 'time', 'clock', 'onKey', 'back', 'dialog',
   'cancelSeekIntent', 'flushSeekIntent', 'renderEpisodeControls', 'changeEpisode', 'advanceCompletedEpisode',
@@ -30,6 +30,7 @@ function harness(count = 161) {
   function node() {
     return {hidden:false, disabled:false, style:{}, children:[], value:'', offsetWidth:100, offsetHeight:40, attributes:{},
       setAttribute(name, value) { this.attributes[name] = String(value); },
+      removeAttribute(name) { delete this.attributes[name]; },
       getBoundingClientRect() { return this.bounds || {left:0,right:100,width:100}; },
       appendChild(child) { this.children.push(child); return child; },
       get firstChild() { return this.children[0]; }};
@@ -37,7 +38,7 @@ function harness(count = 161) {
   const channels = Array.from({length:count}, (_, index) => ({id:'provider-' + index, name:'Channel ' + (index + 1)}));
   const view = {player:true, playerReady:true, chrome:false, channel:channels[0], sourceId:'source',
     source:{id:'source'}, profile:{id:'profile'}, channels, filtered:channels, screen:'catalog',
-    playbackRequest:0, playingState:{playing:true, isLive:true, duration:0, position:0}};
+    playbackRequest:0, nowNext:{}, playingState:{playing:true, isLive:true, duration:0, position:0}};
   const env = {view, calls, dialogs, Promise, Date, Math, Number, String, Object,
     playerZapTimer:null, playerZapFeedbackTimer:null, playerZapPending:null, playerZapDigits:'', previousPlayer:null,
     readyPlayer:{channel:channels[0],sourceId:'source',profileId:'profile'},
@@ -49,11 +50,11 @@ function harness(count = 161) {
     text(target, value) { target.textContent = String(value); },
     t(value, args) { return value.replace(/\{(\w+)\}/g, (_, key) => args[key]); },
     cap() { return true; },
-    element() { return node(); },
+    element(tag, className, label) { return Object.assign(node(), {className, textContent:label}); },
     clear(target) { target.children = []; },
-    button(label, className, action) { const target = node(); target.textContent = label; target.className = className; target.click = action; return target; },
+    button(label, className, action) { const target = node(); target.setAttribute('data-nav', ''); target.textContent = label; target.className = className; target.click = action; return target; },
     dialogButton(record, label, action) { const target = env.button(label, '', action); record.actions.appendChild(target); return target; },
-    closeDialog() { dialogs.pop(); view.chrome = true; },
+    closeDialog() { if (!dialogs.pop().followsPlayback) view.chrome = true; },
     focus(target) { env.document.activeElement = target; },
     visible(target) { return target && !target.hidden && !target.disabled; },
     cancelPreviewIdleTimer() {}, syncPreviewIdleTimer() {}, renderNowNext() {},
@@ -73,6 +74,7 @@ function harness(count = 161) {
         if (env.openPlayback) return env.openPlayback(args);
         view.playingState = Object.assign({}, view.playingState, {currentItem:args.channel});
       }
+      if (action === 'guide.selected') return Promise.resolve([]);
       return Promise.resolve();
     },
     platform:{getState() { return view.playingState; }, seek() { calls.push(['seek']); },
@@ -297,14 +299,14 @@ for (const kind of ['m3u', 'xtream']) {
   });
 }
 
-test('live startup and later buffering keep controls hidden so consecutive arrows still zap', async () => {
+test('live startup and later buffering keep controls hidden while browsing channels', async () => {
   const kit = harness(); let finishFirst;
   kit.env.openPlayback = args => {
     if (args.channel.id === 'provider-1') return new Promise(resolve => { finishFirst = resolve; });
     kit.env.updatePlayer({isLive:true,playing:true,buffering:false,nativeState:'PLAYING'});
     return Promise.resolve();
   };
-  kit.press(38); await kit.expire(600);
+  kit.press(40); kit.press(13); await kit.settle();
   const states = [
     {nativeState:'NONE',playing:false,buffering:false},
     {nativeState:'IDLE',playing:false,buffering:true},
@@ -314,9 +316,12 @@ test('live startup and later buffering keep controls hidden so consecutive arrow
   for (const state of states) {
     kit.env.updatePlayer({isLive:true,...state});
     assert.equal(kit.view.chrome,false,state.nativeState+' must not reveal controls');
-    assert.equal(kit.env.document.activeElement,null,'loading must not move focus to the transport');
+    assert.equal(kit.dialogs.length,0,'OK must close the channel panel');
   }
-  kit.press(38); await kit.expire(600);
+  kit.press(40); await kit.expire(600);
+  assert.equal(kit.env.document.activeElement.id,'player-channel-2');
+  assert.equal(kit.plays().length,1);
+  kit.press(13); await kit.settle();
   assert.equal(kit.plays().length,2);
   assert.equal(kit.plays()[1][1].channel.id,'provider-2');
   assert.equal(kit.calls.some(row => row[0] === 'move'),false);
@@ -324,7 +329,7 @@ test('live startup and later buffering keep controls hidden so consecutive arrow
   finishFirst(); await kit.settle();
   for (const state of states) kit.env.updatePlayer({isLive:true,...state});
   assert.equal(kit.view.chrome,false,'later live rebuffering must preserve arrow zapping');
-  kit.press(40); await kit.expire(600);
+  kit.press(38); kit.press(13); await kit.settle();
   assert.equal(kit.plays().at(-1)[1].channel.id,'provider-1');
   finishFirst(); await kit.settle();
 });
@@ -400,7 +405,7 @@ test('previous channel swaps successful channels and respects profile isolation'
   const kit = harness();
   await kit.env.playContent({channel:kit.view.channels[1],sourceId:'source',keepChromeHidden:true});
   assert.equal(kit.env.previousPlayer.channel.id, 'provider-0');
-  kit.press(39); await kit.settle();
+  kit.press(10190); await kit.settle();
   assert.equal(kit.plays().at(-1)[1].channel.id, 'provider-0');
   assert.equal(kit.env.previousPlayer.channel.id, 'provider-1');
   kit.press(10190); await kit.settle();
@@ -423,9 +428,9 @@ test('previous channel remembers the last ready channel when an intermediate res
   assert.equal(kit.plays().at(-1)[1].channel.id, 'provider-0');
 });
 
-test('quick channel list mounts a bounded window and changes channel only after selection', async () => {
+test('guide key opens a bounded channel browser that tunes on selection', async () => {
   const kit = harness(2000); kit.view.channel = kit.view.channels[1000];
-  kit.press(37);
+  kit.press(458);
   const record = kit.dialogs[0], list = record.body.firstChild;
   assert.equal(record.playerChannels, true); assert.equal(list.children.length, 21);
   assert.equal(kit.env.document.activeElement.id, 'player-channel-1000');
@@ -437,6 +442,102 @@ test('quick channel list mounts a bounded window and changes channel only after 
   list.children[11].click(); await kit.settle();
   assert.equal(kit.plays()[0][1].channel.id, 'provider-1001');
   assert.equal(kit.dialogs.length, 0);
+});
+
+test('live arrows move the highlight and only OK tunes the channel', async () => {
+  const kit = harness(3);
+  kit.view.channel = kit.view.channels[1];
+  kit.press(39);
+  const record = kit.dialogs[0];
+  assert.equal(record.playerChannels, true);
+  kit.press(37);
+  assert.equal(kit.dialogs[0], record);
+  assert.equal(kit.plays().length, 0);
+  kit.press(10009);
+  assert.equal(kit.dialogs.length, 0);
+  assert.equal(kit.view.chrome, false);
+
+  kit.press(38);
+  assert.equal(kit.env.document.activeElement.id, 'player-channel-0');
+  kit.press(38, true);
+  assert.equal(kit.env.document.activeElement.id, 'player-channel-0');
+  kit.press(40);
+  assert.equal(kit.env.document.activeElement.id, 'player-channel-1');
+  kit.press(40);
+  assert.equal(kit.env.document.activeElement.id, 'player-channel-2');
+  await kit.expire(600);
+  assert.equal(kit.plays().length, 0);
+  kit.press(10009);
+  assert.equal(kit.dialogs.length, 0);
+  assert.equal(kit.plays().length, 0);
+
+  kit.press(40);
+  assert.equal(kit.env.document.activeElement.id, 'player-channel-2');
+  kit.press(13);
+  await kit.settle();
+  assert.equal(kit.dialogs.length, 0);
+  assert.deepEqual(kit.plays().map(row => row[1].channel.id), ['provider-2']);
+});
+
+test('the arrow overlay keeps the active channel between two slots per side', () => {
+  const kit = harness(7);
+  kit.press(39);
+  const record = kit.dialogs[0], list = record.body.firstChild;
+  const slots = () => list.children.map(node => node.id || null);
+  assert.deepEqual(slots(), [null, null, 'player-channel-0', 'player-channel-1', 'player-channel-2']);
+  assert.equal(kit.env.document.activeElement, list.children[2]);
+  assert.equal(record.node.firstChild.hidden, true);
+  assert.equal(record.actions.children.length, 0);
+  kit.press(38);
+  assert.deepEqual(slots(), [null, null, 'player-channel-0', 'player-channel-1', 'player-channel-2']);
+  for (let i = 0; i < 7; i++) kit.press(40);
+  assert.deepEqual(slots(), ['player-channel-4', 'player-channel-5', 'player-channel-6', null, null]);
+  assert.equal(kit.env.document.activeElement, list.children[2]);
+});
+
+test('only the highlighted channel shows programme details in the arrow overlay', () => {
+  const kit = harness(3), start = new Date(2099, 0, 1, 20, 15).toISOString();
+  kit.view.nowNext['provider-0'] = {now:{title:'Under the Ice'}, next:{start,title:'Ocean Life'}};
+  kit.view.nowNext['provider-1'] = {next:{start,title:'Field Notes'}};
+  kit.press(39);
+  const list = kit.dialogs[0].body.firstChild;
+  const labels = index => list.children[index].children.map(node => node.textContent);
+  assert.deepEqual(labels(2), ['Channel 1', 'Under the Ice', 'Next 20:15 · Ocean Life']);
+  assert.deepEqual(labels(3), ['Channel 2']);
+  kit.press(40);
+  assert.deepEqual(labels(1), ['Channel 1']);
+  assert.deepEqual(labels(2), ['Channel 2', 'Next 20:15 · Field Notes']);
+  kit.press(40);
+  assert.deepEqual(labels(2), ['Channel 3']);
+});
+
+test('the arrow overlay for one channel keeps the center card when either vertical arrow is pressed', () => {
+  const kit = harness(1);
+  kit.press(38);
+  const list = kit.dialogs[0].body.firstChild, card = list.children[2];
+  assert.deepEqual(list.children.map(node => node.id || null), [null, null, 'player-channel-0', null, null]);
+  kit.press(40);
+  assert.equal(kit.env.document.activeElement, card);
+  assert.equal(kit.timers.size, 0);
+});
+
+test('only the arrow overlay center card is in the keyboard focus order', () => {
+  const kit = harness(7);
+  kit.view.channel = kit.view.channels[3];
+  kit.press(39);
+  const rows = kit.dialogs[0].body.firstChild.children;
+  assert.deepEqual(rows.filter(row => 'data-nav' in row.attributes).map(row => row.id), ['player-channel-3']);
+  assert.deepEqual(rows.map(row => row.attributes.tabindex), ['-1', '-1', undefined, '-1', '-1']);
+});
+
+test('a pointer click on an arrow overlay neighbor closes the overlay and opens that channel', async () => {
+  const kit = harness(7);
+  kit.press(39);
+  kit.dialogs[0].body.firstChild.children[4].click();
+  await kit.settle();
+  assert.equal(kit.dialogs.length, 0);
+  assert.equal(kit.view.chrome, false);
+  assert.equal(kit.plays()[0][1].channel.id, 'provider-2');
 });
 
 test('fullscreen object is presented before open and receives its final rectangle after paint', async () => {

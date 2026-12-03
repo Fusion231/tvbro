@@ -71,6 +71,35 @@ void main() {
     expect(favorites.ids(ContentKind.live), {'bbb'});
   });
 
+  test('adding and removing a favorite both require approval', () async {
+    var allowed = false;
+    var checks = 0;
+    Future<bool> confirmChange() async {
+      checks++;
+      return allowed;
+    }
+
+    Future<void> toggle() => favorites.toggle(
+      ContentKind.movie, 'movie', confirmChange: confirmChange,
+    );
+
+    await toggle();
+    await favorites.load(ContentKind.movie);
+    expect(favorites.ids(ContentKind.movie), isEmpty);
+    allowed = true;
+    await toggle();
+    expect(favorites.ids(ContentKind.movie), {'movie'});
+    allowed = false;
+    await toggle();
+    await favorites.load(ContentKind.movie);
+    expect(favorites.ids(ContentKind.movie), {'movie'});
+    allowed = true;
+    await toggle();
+    await favorites.load(ContentKind.movie);
+    expect(favorites.ids(ContentKind.movie), isEmpty);
+    expect(checks, 4);
+  });
+
   test('overlapping taps on different ids retain both favorites', () async {
     final controlledDb = _ControlledFavoriteDatabase();
     final controller = FavoritesController(

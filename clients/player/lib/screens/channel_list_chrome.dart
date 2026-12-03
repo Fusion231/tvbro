@@ -8,6 +8,7 @@ import '../l10n/app_localizations.dart';
 import '../theme.dart';
 import '../widgets/routed_focus_node.dart';
 import '../widgets/tv_text_field.dart';
+import 'category_sidebar_row.dart';
 
 const _toolbarControlHeight = 40.0;
 
@@ -470,7 +471,7 @@ class MediaCategoryBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final width = isTelevision
-        ? (size.width * 0.20).clamp(164.0, 220.0)
+        ? (size.width * 0.20).clamp(184.0, 220.0)
         : (196.0 + (size.width - 960).clamp(0.0, 400.0) * 0.10)
               .clamp(196.0, 236.0);
     return SizedBox(
@@ -528,21 +529,21 @@ class MediaCategoryBar extends StatelessWidget {
                   ),
                 ),
               ),
+              _MediaCategoryChip(
+                key: const ValueKey('media.category.all'),
+                id: null,
+                label: tr('All categories'),
+                selected: value == null,
+                onTap: () => onChanged(null),
+              ),
+              const SizedBox(height: 4),
               Expanded(
                 child: SingleChildScrollView(
                   primary: false,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _MediaCategoryChip(
-                        key: const ValueKey('media.category.all'),
-                        id: null,
-                        label: tr('All categories'),
-                        selected: value == null,
-                        onTap: () => onChanged(null),
-                      ),
-                      for (final category in categories) ...[
-                        const SizedBox(height: 6),
+                      for (final category in categories)
                         _MediaCategoryChip(
                           key: ValueKey('media.category.${category.id}'),
                           id: category.id,
@@ -550,7 +551,6 @@ class MediaCategoryBar extends StatelessWidget {
                           selected: value == category.id,
                           onTap: () => onChanged(category.id),
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -587,7 +587,7 @@ class _MediaCategoryChipState extends State<_MediaCategoryChip> {
 
   void _onFocusChange(bool focused) {
     if (mounted) setState(() => _focused = focused);
-    if (!focused) return;
+    if (!focused || widget.id == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_node.hasFocus) return;
       Scrollable.ensureVisible(
@@ -609,61 +609,24 @@ class _MediaCategoryChipState extends State<_MediaCategoryChip> {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: widget.label,
-      button: true,
-      selected: widget.selected,
-      onTap: widget.onTap,
-      excludeSemantics: true,
-      child: FocusableActionDetector(
-        focusNode: _node,
-        onFocusChange: _onFocusChange,
-        mouseCursor: SystemMouseCursors.click,
-        actions: {
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              widget.onTap();
-              return null;
-            },
-          ),
-        },
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: appMotion(context, const Duration(milliseconds: 120)),
-            constraints: const BoxConstraints(minHeight: 44),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: widget.selected
-                  ? AppColors.accent.withValues(alpha: 0.18)
-                  : _focused
-                  ? AppColors.panelHi
-                  : AppColors.panel,
-              borderRadius: BorderRadius.circular(AppRadius.control),
-              border: Border.all(
-                color: _focused
-                    ? AppColors.accent
-                    : widget.selected
-                    ? AppColors.accent.withValues(alpha: 0.45)
-                    : AppColors.line,
-                width: 2,
-              ),
-            ),
-            child: Text(
-              widget.label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: widget.selected || _focused
-                    ? AppColors.textHi
-                    : AppColors.textLo,
-                fontSize: 13,
-                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w600,
-                height: 1.3,
-              ),
-            ),
-          ),
+    return FocusableActionDetector(
+      focusNode: _node,
+      onFocusChange: _onFocusChange,
+      mouseCursor: SystemMouseCursors.click,
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onTap();
+            return null;
+          },
         ),
+      },
+      child: CategorySidebarRow(
+        id: widget.id,
+        label: widget.label,
+        selected: widget.selected,
+        focused: _focused,
+        onTap: widget.onTap,
       ),
     );
   }

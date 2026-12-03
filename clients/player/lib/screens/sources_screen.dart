@@ -1505,11 +1505,9 @@ class MetadataSettingsScreen extends StatefulWidget {
 }
 
 class _MetadataSettingsScreenState extends State<MetadataSettingsScreen> {
-  final _tmdb = TextEditingController();
   final _tvdb = TextEditingController();
   final _tvdbPin = TextEditingController();
   final _mdblist = TextEditingController();
-  String _provider = 'tmdb';
   bool _autoEnrich = true;
   bool _loading = true;
   bool _saving = false;
@@ -1522,7 +1520,6 @@ class _MetadataSettingsScreenState extends State<MetadataSettingsScreen> {
 
   @override
   void dispose() {
-    _tmdb.dispose();
     _tvdb.dispose();
     _tvdbPin.dispose();
     _mdblist.dispose();
@@ -1533,8 +1530,6 @@ class _MetadataSettingsScreenState extends State<MetadataSettingsScreen> {
     final config = await widget.store.metadataConfig();
     if (!mounted) return;
     setState(() {
-      _provider = config.preferredVisualProvider;
-      _tmdb.text = config.tmdbApiKey;
       _tvdb.text = config.tvdbApiKey;
       _tvdbPin.text = config.tvdbPin;
       _mdblist.text = config.mdblistApiKey;
@@ -1547,8 +1542,7 @@ class _MetadataSettingsScreenState extends State<MetadataSettingsScreen> {
     setState(() => _saving = true);
     await widget.store.saveMetadataConfig(
       MetadataConfig(
-        provider: _provider,
-        tmdbApiKey: MetadataConfig.normalizeTmdbCredential(_tmdb.text),
+        provider: 'tvdb',
         tvdbApiKey: _tvdb.text.trim(),
         tvdbPin: _tvdbPin.text.trim(),
         mdblistApiKey: _mdblist.text.trim(),
@@ -1664,41 +1658,12 @@ class _MetadataSettingsScreenState extends State<MetadataSettingsScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        tr(
-                          'Pick the preferred poster/details provider. The other configured visual provider is used as fallback; MDBList adds ratings when possible.',
-                        ),
-                        style: TextStyle(color: AppColors.textLo),
-                      ),
-                      const SizedBox(height: 16),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'tmdb', label: Text('TMDB')),
-                          ButtonSegment(value: 'tvdb', label: Text('TVDB')),
-                        ],
-                        selected: {_provider},
-                        onSelectionChanged: (value) =>
-                            setState(() => _provider = value.first),
-                      ),
-                      const SizedBox(height: 16),
-                      TvTextField(
-                        controller: _tmdb,
-                        label: tr('TMDB API credential'),
-                        hintText: tr(
-                          'Paste a v3 API key or v4 Read Access Token',
-                        ),
-                        obscureText: true,
-                        autofocus: true,
-                        textInputAction: TextInputAction.next,
-                      ),
-                      const SizedBox(height: 12),
                       TvTextField(
                         controller: _tvdb,
                         label: tr('TVDB API key'),
-                        hintText: tr(
-                          'Used as preferred or fallback visual provider',
-                        ),
+                        hintText: tr('TheTVDB project API key'),
                         obscureText: true,
+                        autofocus: true,
                         textInputAction: TextInputAction.next,
                       ),
                       const SizedBox(height: 12),

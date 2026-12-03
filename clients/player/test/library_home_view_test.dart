@@ -16,6 +16,8 @@ void main() {
     WidgetTester tester, {
     required Size size,
     bool television = false,
+    PreferredSizeWidget? appBar,
+    HomeNetworkStatus? networkStatus,
     ValueChanged<ContentKind>? onSelected,
     VoidCallback? onFavoritesSelected,
   }) async {
@@ -38,12 +40,13 @@ void main() {
       MaterialApp(
         theme: AppTheme.dark,
         home: Scaffold(
-          appBar: AppBar(title: const Text('TVBro')),
+          appBar: appBar ?? AppBar(title: const Text('TVBro')),
           body: LibraryHomeView(
             focusNodes: focusNodes,
             onSelected: onSelected ?? (_) {},
             favoritesFocusNode: favoritesFocusNode,
             onFavoritesSelected: onFavoritesSelected ?? () {},
+            networkStatus: networkStatus,
           ),
         ),
       ),
@@ -124,6 +127,76 @@ void main() {
     expect(series.left, greaterThan(movies.right));
     expect(favorites.left, greaterThan(series.right));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV Home uses the width of a 1920dp window', (tester) async {
+    await pumpHome(tester, size: const Size(1920, 1080), television: true);
+
+    final first = tester.getRect(find.byKey(const ValueKey('home-live')));
+    final last = tester.getRect(find.byKey(const ValueKey('home-favorites')));
+    expect(first.left, lessThanOrEqualTo(16));
+    expect(last.right, greaterThanOrEqualTo(1904));
+  });
+
+  testWidgets('TV Home moves up to the profile or through Wi-Fi in one press', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('iptvs/network_status');
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    final settings = FocusNode();
+    addTearDown(settings.dispose);
+    var changedProfile = false;
+    final home = await pumpHome(
+      tester,
+      size: const Size(960, 540),
+      television: true,
+      appBar: AppBar(
+        leading: ProfileAvatarButton(
+          profileName: 'Living room',
+          colorIndex: 0,
+          onChangeProfile: () => changedProfile = true,
+          onProfileSettings: null,
+        ),
+        actions: [
+          TextButton(
+            focusNode: settings,
+            onPressed: () {},
+            child: const Text('Settings'),
+          ),
+        ],
+      ),
+      networkStatus: const HomeNetworkStatus(),
+    );
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeSuccessEnvelope('wifi'),
+      null,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Change profile'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(changedProfile, isTrue);
+
+    home.favorites.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<HomeNetworkStatus>(),
+      isNotNull,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(settings.hasPrimaryFocus, isTrue);
   });
 
   testWidgets('non-TV Home stays wide at 800dp', (tester) async {

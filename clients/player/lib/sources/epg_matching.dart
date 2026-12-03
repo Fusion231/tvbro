@@ -147,6 +147,16 @@ final RegExp _resolutionSuffix = RegExp(
 /// Requires an explicit `:` or `|` separator and a 2–3 letter tag. A bare
 /// leading word is **not** stripped — `Film Now` must not become `Now`.
 final RegExp _leadingCountryTag = RegExp(r'^\s*\|?\s*([a-z]{2,3})\s*[:|]\s*');
+final RegExp _regionalGuideTag = RegExp(
+  r'^\s*\|?\s*([a-z]{2,3})(-vip)?\s*[:|]\s*',
+);
+final RegExp _guideCountrySuffix = RegExp(r'\.([a-z]{2})$');
+final RegExp _guideQualitySuffix = RegExp(
+  r'\.(?:hd|hdtv|fhd|sd|uhd|4k|8k)(\.[a-z]{2})$',
+  caseSensitive: false,
+);
+final RegExp _vipRawSuffix = RegExp(r'\s+raw\s*$', caseSensitive: false);
+final RegExp _numberedPpvSuffix = RegExp(r'\bppv\s*(?=\d+\s*$)');
 
 /// Collapse a channel name to a comparison key, or `''` when nothing
 /// identifying survives (an all-punctuation or quality-token-only name), which
@@ -196,12 +206,70 @@ String normalizeChannelName(String raw) {
 /// it can never take a guide away from a channel that had one.
 const int kMaxNameMatchGroup = 8;
 
-Map<String, List<String>> buildChannelNameIndex(List<Channel> channels) {
+// A separate key space keeps explicit aliases distinct from normalised names
+// and lets both travel through the XMLTV parser and manual-mapping filter.
+String _tvgNameKey(String name) =>
+    'tvg-name:${name.trim().toLowerCase().replaceAll('_', ' ')}';
+
+Map<String, List<String>> buildTvgNameIndex(List<Channel> channels) {
   final index = <String, List<String>>{};
+  for (final channel in channels) {
+    final name = channel.extra['tvgName'];
+    if (name is String && name.trim().isNotEmpty) {
+      (index[_tvgNameKey(name)] ??= []).add(channel.id);
+    }
+  }
+  index.removeWhere((_, ids) => ids.length > kMaxNameMatchGroup);
+  return index;
+}
+
+Map<String, List<String>> buildChannelNameIndex(
+  List<Channel> channels, {
+  Map<String, List<String>> explicitNames = const {},
+}) {
+  final index = <String, List<String>>{...explicitNames};
+  final rawVariants = <(String, String, String, String), List<String>>{};
   for (final c in channels) {
     final key = normalizeChannelName(c.name);
     if (key.isEmpty) continue;
     (index[key] ??= <String>[]).add(c.id);
+
+    if (!_vipRawSuffix.hasMatch(c.name)) continue;
+    final name = c.name.toLowerCase();
+    final tag = _regionalGuideTag.firstMatch(name);
+    final tvgId = c.extra['tvgId'];
+    final logo = c.logo;
+    if (tag == null ||
+        tag[2] == null ||
+        tvgId is! String ||
+        tvgId.trim().isEmpty ||
+        logo == null ||
+        logo.trim().isEmpty) {
+      continue;
+    }
+    final station = name.substring(tag.end).replaceFirst(_vipRawSuffix, '');
+    final base = normalizeChannelName(
+      station.replaceFirst(_numberedPpvSuffix, ''),
+    );
+    if (base.isNotEmpty) {
+      (rawVariants[(tag[1]!, tvgId, logo, base)] ??= []).add(c.id);
+    }
+  }
+  // An ordinary variant corroborates the RAW label for a differently keyed guide.
+  for (final c in channels) {
+    if (rawVariants.isEmpty) break;
+    final tvgId = c.extra['tvgId'];
+    final logo = c.logo;
+    if (tvgId is! String || logo == null) continue;
+    final tag = _regionalGuideTag.firstMatch(c.name.toLowerCase());
+    if (tag == null || tag[2] != null) continue;
+    final key = normalizeChannelName(c.name);
+    final variants = rawVariants.remove((tag[1]!, tvgId, logo, key));
+    if (variants == null) continue;
+    final ids = index[key]!;
+    if (ids.length + variants.length <= kMaxNameMatchGroup) {
+      ids.addAll(variants);
+    }
   }
   index.removeWhere((_, ids) => ids.length > kMaxNameMatchGroup);
   return index;
@@ -210,32 +278,96 @@ Map<String, List<String>> buildChannelNameIndex(List<Channel> channels) {
 /// The name index to use for a source carrying [extraCount] user-added guides
 /// — empty when there are none.
 ///
-/// **Name matching is for user-added guides only; a provider's own guide stays
-/// on exact `tvg-id` matching.** Two reasons, and both are about not changing
-/// what already works.
-///
-/// *Behaviour.* A provider's guide and its playlist come from the same panel,
-/// so their ids agree by construction and names add nothing an id missed except
-/// guesses. Turning it on there would silently change the EPG of every existing
-/// install on upgrade: channels that had no guide can acquire one from a
-/// same-normalised-name channel, and since programmes are stored per
-/// `channel_id`, one guide entry claiming several of our rows multiplies a
-/// ~10^6-programme ingest. Neither is something the user asked for by adding a
-/// guide, because they added none.
-///
-/// *Cost.* [buildChannelNameIndex] is O(channels) with per-channel string work,
-/// and it runs on the main isolate. Building it unconditionally would put
-/// provider-sized map work on the UI thread on every EPG refresh for every
-/// user. Gated, it
-/// is paid only by users who opted in by adding a guide.
+/// Additional guides use unqualified names because their IDs may differ.
 Map<String, List<String>> epgNameIndexFor(
   List<Channel> channels, {
   required int extraCount,
 }) => extraCount <= 0 ? const {} : buildChannelNameIndex(channels);
 
+/// A provider guide may list a station even when its playlist omitted the ID.
+/// Same-country names can fill missing or obsolete IDs. Declared IDs win.
+Map<String, List<String>> buildPrimaryEpgNameIndex(
+  List<Channel> channels, {
+  Map<String, List<String>> explicitNames = const {},
+}) {
+  final index = <String, List<String>>{...explicitNames};
+  final ordinaryNames = <String>{};
+  final rawVariants = <(String, String)>[];
+  for (final channel in channels) {
+    final name = channel.name.toLowerCase();
+    final tag = _regionalGuideTag.firstMatch(name);
+    if (tag == null) continue;
+    final station = name.substring(tag.end);
+    final key = normalizeChannelName(station);
+    if (key.isEmpty) continue;
+    final regionalKey = '${tag[1]}:$key';
+    (index[regionalKey] ??= []).add(channel.id);
+    if (tag[2] == null) {
+      ordinaryNames.add(regionalKey);
+    } else if (_vipRawSuffix.hasMatch(station)) {
+      final base = normalizeChannelName(station.replaceFirst(_vipRawSuffix, ''));
+      rawVariants.add(('${tag[1]}:$base', channel.id));
+    }
+  }
+  // RAW is only a packaging alias when an ordinary same-country row backs it up.
+  for (final (key, id) in rawVariants) {
+    if (ordinaryNames.contains(key)) index[key]!.add(id);
+  }
+  index.removeWhere((_, ids) => ids.length > kMaxNameMatchGroup);
+  return index;
+}
+
+Iterable<({String key, bool regionAgrees, bool idAgrees})> _guideNameKeys(
+  String id,
+  List<String> names,
+) sync* {
+  final regions = <String>{};
+  final suffix = _guideCountrySuffix.firstMatch(id.toLowerCase());
+  final idRegion = suffix?.group(1);
+  final idName = suffix == null
+      ? null
+      : normalizeChannelName(id.substring(0, suffix.start));
+  var confirmedRawAlias = false;
+  if (idRegion != null) regions.add(idRegion);
+  for (final name in names) {
+    yield (
+      key: normalizeChannelName(name),
+      regionAgrees: false,
+      idAgrees: false,
+    );
+    final lower = name.toLowerCase();
+    final tag = _regionalGuideTag.firstMatch(lower);
+    if (tag != null) {
+      final region = tag[1]!;
+      final label = lower.substring(tag.end);
+      final station = normalizeChannelName(label);
+      regions.add(region);
+      if (region == idRegion && tag[2] != null && _vipRawSuffix.hasMatch(label)) {
+        confirmedRawAlias |=
+            idName == normalizeChannelName(label.replaceFirst(_vipRawSuffix, ''));
+      }
+      yield (
+        key: '$region:$station',
+        regionAgrees: region == idRegion,
+        idAgrees: station == idName,
+      );
+    }
+  }
+  // IDs like PolsatGames.pl or Polsat Café identify the station when the
+  // display name also carries package labels such as RAW or (NA).
+  if (regions.length == 1) {
+    yield (
+      key: '${regions.single}:${idName ?? normalizeChannelName(id)}',
+      regionAgrees: confirmedRawAlias,
+      idAgrees: confirmedRawAlias,
+    );
+  }
+}
+
 /// Resolve explicit guide IDs and fill missing IDs within a resolution family.
 /// Family keys retain the category, region prefix and remaining channel name.
-/// Variants with their own ID always keep it.
+/// Variants with their own ID always keep it. An explicit name also takes
+/// precedence over an inferred family ID.
 Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
   final map = <String, List<String>>{};
   final missing = <(String?, String), List<String>>{};
@@ -251,7 +383,7 @@ Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
     final tvg = c.extra['tvgId']?.toString() ?? '';
     if (tvg.trim().isNotEmpty) {
       (map[tvg] ??= <String>[]).add(c.id);
-    } else {
+    } else if (c.extra['tvgName'] == null) {
       final key = family(c);
       if (key != null) (missing[key] ??= []).add(c.id);
     }
@@ -294,13 +426,16 @@ Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
 ///     it would stack a second schedule on the channel rather than replace the
 ///     first, which is the overlap all of this exists to prevent. See
 ///     [resolve].
-///  2. **A guide channel whose *name* normalises onto ours claims it, but only
+///  2. **A unique guide display name matching a playlist's `tvg-name` wins
+///     before the channel's own display name.** Ties rule out the alias.
+///  3. **A guide channel whose *name* normalises onto ours claims it, but only
 ///     if step 1 left it unclaimed.** So a playlist whose `tvg-id`s are
 ///     provider-specific junk still gets a guide, while a channel the guide
-///     already covers properly is never second-guessed.
-///  3. **An our-channel contested by two guide channels goes to neither.** Two
-///     names that normalise identically are genuinely ambiguous, and picking by
-///     document order would be a coin flip rendered as fact.
+///     already covers properly is never second-guessed. If all competing IDs
+///     differ from the same declared ID only by a resolution suffix, use that ID.
+///  4. **Prefer a corroborated regional name.** The XMLTV ID and display name
+///     must agree on region and station, unless an exact sibling confirms the
+///     station. Ties still go to neither.
 ///
 /// A guide that declares no `<channel>` elements at all (some do skip them)
 /// resolves purely through rule 1 — byte-for-byte the historical behaviour.
@@ -313,7 +448,7 @@ class XmltvChannelResolver {
   /// Our channels' `tvg-id`s (rule 1). Never mutated.
   final Map<String, List<String>> tvgIdToChannelIds;
 
-  /// Our channels by normalised name (rule 2); empty disables name matching.
+  /// Our channels by explicit alias and normalised display name.
   final Map<String, List<String>> nameToChannelIds;
 
   /// Guide channel id → the display names it declared, in document order.
@@ -357,6 +492,17 @@ class XmltvChannelResolver {
   /// True once [resolve] has been called and [declareChannel] is inert.
   bool get isFrozen => _claims != null;
 
+  bool isDeclared(String id) => _declared.containsKey(id);
+
+  List<String> programmeOnlyRegionalCandidates(String id) {
+    final region = _guideCountrySuffix.firstMatch(id.toLowerCase());
+    if (region == null) return const [];
+    final station = normalizeChannelName(id.substring(0, region.start));
+    final candidates = nameToChannelIds['${region[1]}:$station'];
+    if (candidates == null) return const [];
+    return candidates.where((channelId) => !_contested.contains(channelId)).toList();
+  }
+
   /// Retain unmatched declarations for the manual mapper as well. Guides that
   /// omit declarations still expose the ids encountered in programme tags.
   Map<String, List<String>> get catalogue => {
@@ -371,26 +517,33 @@ class XmltvChannelResolver {
   /// Our channel ids taken by rule 2, so an undeclared exact id can't also
   /// take them in [resolve].
   final Set<String> _nameClaimed = {};
+  final Set<String> _contested = {};
 
   Map<String, List<String>> _freeze() {
     final claims = <String, List<String>>{};
+    final nameConflicts = <String, Set<String>>{};
     // Our channel id → the guide channel holding it. An entry survives a
     // contest even though the claim itself is revoked: it marks the channel
     // *taken*, so a third claimant can't quietly pick up what two others were
     // denied.
     final claimedBy = <String, String>{};
 
-    void claim(String guideId, String channelId) {
+    bool claim(String guideId, String channelId, {bool rememberConflict = false}) {
       final existing = claimedBy[channelId];
-      if (existing == guideId) return;
+      if (existing == guideId) return false;
       if (existing != null) {
         // Contested (rule 3): revoke the earlier claim rather than choose.
         claims[existing]?.remove(channelId);
         _nameClaimed.remove(channelId);
-        return;
+        _contested.add(channelId);
+        if (rememberConflict) {
+          (nameConflicts[channelId] ??= {existing}).add(guideId);
+        }
+        return false;
       }
       claimedBy[channelId] = guideId;
       (claims[guideId] ??= <String>[]).add(channelId);
+      return true;
     }
 
     // Rule 1 — exact ids. Iterates the *guide's* declarations, not our
@@ -408,22 +561,68 @@ class XmltvChannelResolver {
     }
     final exactlyClaimed = Set<String>.of(claimedBy.keys);
 
-    // Rule 2 — names, for whatever rule 1 left unclaimed. Contests are settled
-    // by [claim], **not** skipped here: two guide channels whose names
-    // normalise alike must both lose the channel, and a pre-emptive `continue`
-    // would instead hand it to whichever was declared first.
-    for (final entry in _declared.entries) {
-      for (final name in entry.value) {
-        final key = normalizeChannelName(name);
-        if (key.isEmpty) continue;
-        final candidates = nameToChannelIds[key];
-        if (candidates == null) continue;
-        for (final channelId in candidates) {
-          if (exactlyClaimed.contains(channelId)) continue;
-          claim(entry.key, channelId);
-          if (claimedBy[channelId] == entry.key) _nameClaimed.add(channelId);
+    void claimByName(
+      String guideId,
+      List<String> candidates,
+      Set<String> reserved, {
+      bool rememberConflict = false,
+    }) {
+      for (final channelId in candidates) {
+        if (!reserved.contains(channelId) &&
+            claim(guideId, channelId, rememberConflict: rememberConflict)) {
+          _nameClaimed.add(channelId);
         }
       }
+    }
+
+    for (final entry in _declared.entries) {
+      if (nameToChannelIds.isEmpty) break;
+      for (final name in entry.value) {
+        final candidates = nameToChannelIds[_tvgNameKey(name)];
+        if (candidates != null) {
+          claimByName(entry.key, candidates, exactlyClaimed);
+        }
+      }
+    }
+    final explicitlyClaimed = claimedBy.length == exactlyClaimed.length
+        ? exactlyClaimed
+        : Set<String>.of(claimedBy.keys);
+
+    // Let agreement on the station settle regional names before weaker names.
+    final otherNames = <(String, List<String>)>[];
+    for (final entry in _declared.entries) {
+      if (nameToChannelIds.isEmpty) break;
+      for (final (:key, :regionAgrees, :idAgrees) in _guideNameKeys(
+        entry.key,
+        entry.value,
+      )) {
+        final candidates = nameToChannelIds[key];
+        if (candidates == null) continue;
+        if (regionAgrees &&
+            (idAgrees || candidates.any((id) =>
+                exactlyClaimed.contains(id) && claimedBy[id] == entry.key))) {
+          claimByName(entry.key, candidates, explicitlyClaimed);
+        } else {
+          otherNames.add((entry.key, candidates));
+        }
+      }
+    }
+    if (otherNames.isNotEmpty) {
+      final reserved = Set<String>.of(claimedBy.keys);
+      for (final (guideId, candidates) in otherNames) {
+        claimByName(guideId, candidates, reserved, rememberConflict: true);
+      }
+    }
+
+    for (final MapEntry(key: channelId, value: guideIds) in nameConflicts.entries) {
+      final baseIds = {
+        for (final id in guideIds)
+          id.replaceFirstMapped(_guideQualitySuffix, (match) => match[1]!),
+      };
+      if (baseIds.length != 1 || !guideIds.contains(baseIds.single)) continue;
+      (claims[baseIds.single] ??= []).add(channelId);
+      _nameClaimed.add(channelId);
+      _contested.remove(channelId);
     }
 
     claims.removeWhere((_, ids) => ids.isEmpty);

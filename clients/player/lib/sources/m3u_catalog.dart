@@ -70,8 +70,12 @@ class M3uMediaBuilder {
     RegExpMatch? episode;
     for (final (:pattern, :needsVodHint) in _m3uEpisodePatterns) {
       final match = pattern.firstMatch(entry.name);
-      // Live channel names can contain the same shorthand, e.g. 24x7 or 1x2.
-      if (match == null || (needsVodHint && !hasVodHint)) continue;
+      if (match == null) continue;
+      // A terminal 1x02 marker is stronger than live shorthand such as 24x7.
+      final terminalEpisode = match.start > 0 &&
+          match.end == entry.name.length &&
+          match[2]!.length >= 2;
+      if (needsVodHint && !terminalEpisode && !hasVodHint) continue;
       episode = match;
       break;
     }

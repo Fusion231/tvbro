@@ -881,6 +881,57 @@ end
 
 -- ===== The quick list ========================================================
 
+local function draw_playback_list(ass, w, h, list)
+    local rows = quick_list_rows(list)
+    local selected = math.floor(tonumber(list.selectedIndex) or 0)
+        - math.floor(tonumber(list.windowStart) or 0) + 1
+    local active = rows[selected]
+    if type(active) ~= 'table' then return end
+
+    local unit = math.min(h, w / 1.15)
+    local left, right = w * 0.023, w * 0.325
+    local x = left + unit * 0.053
+    local centre = h / 2
+    local content_w = right - x - unit * 0.02
+    local violet = 'FF93A8'
+    local function label(text, y, font_px, color, bold)
+        local size = unit * font_px
+        ass:new_event()
+        ass:append(string.format(
+            '{\\pos(%.2f,%.2f)\\an4\\fnInter\\b%d\\fs%.2f\\bord0\\1c&H%s&\\clip(0,0,%d,%d)}%s',
+            x, y, bold and 1 or 0, size, color, math.floor(x + content_w), math.ceil(h),
+            esc(truncate(tostring(text or ''), size, content_w))))
+    end
+
+    local top, bottom = centre - unit * 0.1, centre + unit * 0.1
+    local border = unit * 0.002
+    rrect(ass, left, top, right, bottom, violet, ALPHA.opaque, unit * 0.025)
+    rrect(ass, left + border, top + border, right - border, bottom - border,
+        '542026', ALPHA.opaque, unit * 0.023)
+    rrect(ass, left + unit * 0.02, top + unit * 0.022,
+        left + unit * 0.027, bottom - unit * 0.022, violet, ALPHA.opaque, unit * 0.0035)
+
+    for offset = -2, 2 do
+        local row = rows[selected + offset]
+        if offset ~= 0 and type(row) == 'table' then
+            local direction = offset < 0 and -1 or 1
+            local distance = math.abs(offset) == 1 and 0.171 or 0.291
+            label(row.label, centre + direction * distance * unit, 0.052, COLOR.white, false)
+        end
+    end
+
+    local current = type(active.secondary) == 'string' and active.secondary ~= '' and active.secondary
+    local upcoming = type(active.upcoming) == 'string' and active.upcoming ~= '' and active.upcoming
+    if current then
+        label(active.label, centre - unit * 0.061, 0.034, violet, true)
+    end
+    local title_y = not current and upcoming and (centre - unit * 0.022) or centre
+    label(current or active.label, title_y, 0.061, COLOR.white, true)
+    if upcoming then
+        label(upcoming, centre + unit * 0.059, 0.032, 'FFCCD8', false)
+    end
+end
+
 -- One row of the list. Every string it draws came off the wire already
 -- formatted (`12 · BBC One`, `20:00 – 21:00`, `ON NOW`, `CATCH-UP`) — this
 -- function decides placement and colour and nothing else, so the four
@@ -897,10 +948,9 @@ local function draw_quick_list_row(ass, x1, x2, top_y, row_h, row, selected)
     end
     local secondary = row.secondary
     if type(secondary) ~= 'string' or secondary == '' then secondary = nil end
-    -- Two rows of text when there is a secondary line, one centred row when
-    -- there isn't (a category row, a programme with no range).
-    local label_cy = secondary and (top_y + row_h * 0.36) or (top_y + row_h / 2)
-    local secondary_cy = top_y + row_h * 0.72
+    local upcoming = type(row.upcoming) == 'string' and row.upcoming ~= '' and row.upcoming
+    local label_cy = top_y + row_h * (upcoming and 0.24 or secondary and 0.36 or 0.5)
+    local secondary_cy = top_y + row_h * (upcoming and 0.52 or 0.72)
 
     local x = x1
     if row.playing == true then
@@ -958,6 +1008,14 @@ local function draw_quick_list_row(ass, x1, x2, top_y, row_h, row, selected)
             '{\\pos(%.2f,%.2f)\\an4\\fnInter\\fs%.2f\\bord0\\1c&H%s&}%s',
             x, secondary_cy, secondary_fs, COLOR.textLo,
             esc(truncate(secondary, secondary_fs, label_w))))
+    end
+    if upcoming then
+        local upcoming_fs = fs(11)
+        ass:new_event()
+        ass:append(string.format(
+            '{\\pos(%.2f,%.2f)\\an4\\fnInter\\fs%.2f\\bord0\\1c&H%s&}%s',
+            x, top_y + row_h * 0.78, upcoming_fs, COLOR.textLo,
+            esc(truncate(upcoming, upcoming_fs, label_w))))
     end
 end
 
@@ -1079,6 +1137,20 @@ local function render()
     local ass = assdraw.ass_new()
     hitboxes = {}
     geo = {}
+    local quick_list = quick_list_block()
+    local playback_list = quick_list and quick_list.followsPlayback == true
+        and (quick_list.mode == nil or quick_list.mode == 'channels')
+    if playback_list then
+        -- ASS has no gradient fill. Narrow bands fade toward the picture.
+        local bands = 36
+        local band_width = w * 0.46 / bands
+        for i = 0, bands - 1 do
+            local remaining = 1 - (i + 0.5) / bands
+            local alpha = 255 - math.floor(178 * remaining ^ 1.3)
+            rrect(ass, i * band_width, 0, (i + 1) * band_width, h,
+                '000000', string.format('%02X', alpha), 0)
+        end
+    end
 
     if visible then
     local live_epg = state.isLive and epg_fields(state) or nil
@@ -1406,8 +1478,9 @@ local function render()
     -- banner it is not the bottom bar's mutually-exclusive counterpart, it is
     -- the on-screen cursor the arrows are moving, and the transport row must
     -- not be able to cover it. Above the chrome, below the reconnect chip.
-    local quick_list = quick_list_block()
-    if quick_list then
+    if playback_list then
+        draw_playback_list(ass, w, h, quick_list)
+    elseif quick_list then
         draw_quick_list(ass, w, h, quick_list)
     end
 
@@ -1606,35 +1679,20 @@ end
 local function zap_key_command(key, is_repeat)
     if not state.isLive then return nil, false end
 
-    -- ===== the quick list owns navigation while it is open =====
-    --
-    -- Every arrow is claimed here regardless of the chrome, because the list
-    -- is on screen and is the only cursor there is: handing Up back to the
-    -- volume control while a highlighted list is being walked would be two
-    -- cursors over one press. The rungs that *peel* (Left/Back/Escape) and
-    -- the ones that commit (OK, Right) swallow their repeats — holding them
-    -- would tear through the mode stack, or fire a fetch per repeat — while
-    -- Up/Down repeat freely, which is how a list is scanned.
-    --
-    -- Escape and Backspace land here *ahead* of `handle_back`, so neither
-    -- peels a chrome layer (and neither reaches the `ESC quit` line in the
-    -- generated input.conf: a forced script binding outranks it) while the
-    -- list has a rung of its own left to give up.
-    if quick_list_block() then
+    local list = quick_list_block()
+    if list or not visible then
+        if key == 'UP' then return 'zap:arrow-up', false end
+        if key == 'DOWN' then return 'zap:arrow-down', false end
+        if key == 'LEFT' or key == 'RIGHT' then
+            if is_repeat then return nil, true end
+            return key == 'LEFT' and 'zap:left' or 'zap:right', false
+        end
+    end
+    if list then
         local list_digit = key:match('^KP(%d)$') or key:match('^(%d)$')
         if list_digit then
             if is_repeat then return nil, true end
             return 'zap:digit:' .. list_digit, false
-        end
-        if key == 'UP' then return 'zap:move:-1', false end
-        if key == 'DOWN' then return 'zap:move:1', false end
-        if key == 'LEFT' then
-            if is_repeat then return nil, true end
-            return 'zap:back', false
-        end
-        if key == 'RIGHT' then
-            if is_repeat then return nil, true end
-            return 'zap:descend', false
         end
         -- The dedicated channel keys keep meaning "the next channel", which
         -- in a list is the next row *down* — Dart decides that, the same as
@@ -1692,32 +1750,6 @@ local function zap_key_command(key, is_repeat)
         end
     end
 
-    -- The arrows are the contested keys: with the chrome up they are volume
-    -- and seek, so zapping only claims them while it is hidden.
-    if visible then return nil, false end
-    if key == 'UP' then return 'zap:up', false end
-    if key == 'DOWN' then return 'zap:down', false end
-    if key == 'RIGHT' then
-        -- Holding it would toggle back and forth; one press, one swap.
-        if is_repeat then return nil, true end
-        return 'zap:prev', false
-    end
-    if key == 'LEFT' then
-        -- Opens the quick list, the counterpart of Android's D-pad Left.
-        -- Swallowed on repeat: holding it must not re-send an open the list
-        -- has already answered.
-        --
-        -- There is no optimistic "the list is open now" mirror here, unlike
-        -- the Windows key ring's `digits_pending`: an mpv key binding is
-        -- asynchronous (it emits and returns; nothing is waiting for a
-        -- consumed/not-consumed answer), so waiting for Dart's `quickList`
-        -- push costs one socket round trip and nothing else — while a mirror
-        -- set on a route that has **no** zap controller, where `zap:list` is
-        -- simply dropped, would claim every arrow into a dead key with no
-        -- push ever coming to clear it.
-        if is_repeat then return nil, true end
-        return 'zap:list', false
-    end
     return nil, false
 end
 

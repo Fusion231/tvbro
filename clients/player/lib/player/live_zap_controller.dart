@@ -89,7 +89,11 @@ abstract class ZapCatalog {
   ({Programme? now, Programme? next}) epgFor(ZapEntry entry);
 
   bool isFavorite(ZapEntry entry);
-  Future<void> setFavorite(ZapEntry entry, bool value);
+  Future<bool> setFavorite(
+    ZapEntry entry,
+    bool value, {
+    required bool promptForSupporter,
+  });
 
   /// The stored aspect-mode label of [entry]'s owning source, and the sink for
   /// a change made in the player. Per owning source, so a cross-source
@@ -391,7 +395,8 @@ class LiveZapController extends ChangeNotifier {
   String? get aspectLabel => catalog.aspectLabelFor(playing);
   BufferPreset get bufferPreset => catalog.bufferPresetFor(playing);
 
-  Future<void> setFavorite(bool value) => catalog.setFavorite(playing, value);
+  Future<bool> setFavorite(bool value, {bool promptForSupporter = true}) =>
+      catalog.setFavorite(playing, value, promptForSupporter: promptForSupporter);
   Future<void> persistAspect(String label) =>
       catalog.persistAspect(playing, label);
 
@@ -435,14 +440,16 @@ class LiveZapController extends ChangeNotifier {
   /// Applies one member of the shared vocabulary. Returns whether it was
   /// consumed, so a surface can fall through to its ordinary key handling.
   bool handleCommand(ZapCommand command) {
-    // **While the quick list is open it owns navigation.** Nothing here can
-    // change channel except an explicit OK on a row: a list on screen that
-    // the user is reading must not have channels changing behind it, and the
-    // dedicated channel keys would otherwise mean one thing on the video and
-    // another over the list. They keep their meaning — "the next/previous
-    // channel in list order" — applied to the cursor instead of to playback.
     if (_listOpen) return _handleQuickListCommand(command);
     switch (command.kind) {
+      case ZapCommandKind.arrowLeft:
+      case ZapCommandKind.arrowRight:
+        openQuickList(followPlayback: true);
+        return true;
+      case ZapCommandKind.arrowUp:
+      case ZapCommandKind.arrowDown:
+        openQuickList(followPlayback: true);
+        return _handleQuickListCommand(command);
       case ZapCommandKind.channelUp:
         channelUp();
         return true;
@@ -495,14 +502,31 @@ class LiveZapController extends ChangeNotifier {
       case ZapCommandKind.move:
         moveQuickList(command.value);
         return true;
-      // The dedicated channel keys move the cursor by one row **in list
-      // order** — `channelUp` is "the next channel", which is the next row
-      // *down*, exactly as it is for playback (see [channelUp]).
-      case ZapCommandKind.channelUp:
+      case ZapCommandKind.arrowLeft:
+        if (!_listFollowsPlayback) quickListBack();
+        return true;
+      case ZapCommandKind.arrowRight:
+        if (!_listFollowsPlayback) descendQuickList();
+        return true;
+      case ZapCommandKind.arrowUp:
+        moveQuickList(-1);
+        return true;
+      case ZapCommandKind.arrowDown:
         moveQuickList(1);
         return true;
+      case ZapCommandKind.channelUp:
+        if (_listFollowsPlayback) {
+          channelUp();
+        } else {
+          moveQuickList(1);
+        }
+        return true;
       case ZapCommandKind.channelDown:
-        moveQuickList(-1);
+        if (_listFollowsPlayback) {
+          channelDown();
+        } else {
+          moveQuickList(-1);
+        }
         return true;
       case ZapCommandKind.activate:
         if (_digitBuffer.isNotEmpty) {
@@ -525,8 +549,7 @@ class LiveZapController extends ChangeNotifier {
         appendDigit(command.value);
         return true;
       case ZapCommandKind.previousChannel:
-        // Consumed and inert: recall is a channel change, and the list is
-        // open precisely because the user is choosing one deliberately.
+        if (_listFollowsPlayback) previousChannel();
         return true;
       case ZapCommandKind.favorite:
         // Still absolute, still about the **playing** channel — the star on
@@ -627,12 +650,8 @@ class LiveZapController extends ChangeNotifier {
       return;
     }
     final target = _entries.indexWhere((e) => e.number == number);
-    // With the quick list open a typed number **moves the cursor**, it does
-    // not zap: the list is on screen so the user can see and confirm what
-    // they picked, and jumping playback out from under an open list is the
-    // one thing the list exists to avoid. Only the channels mode can act on a
-    // channel number at all; in the other two the buffer is simply dropped.
-    if (_listOpen) {
+    // In the GUIDE browser a typed number selects a row for confirmation.
+    if (_listOpen && !_listFollowsPlayback) {
       if (_listMode != ZapQuickListMode.channels) {
         _notify();
         return;
@@ -664,10 +683,6 @@ class LiveZapController extends ChangeNotifier {
     _notify();
   }
 
-  /// Commits a pending cursor move now (used by OK and by teardown paths that
-  /// must not leave a half-applied zap behind).
-  void commitPendingMove() => _settleTimer.flush();
-
   // ── Quick list (Phase 6) ───────────────────────────────────────────────
   //
   // A **mode stack** over one list widget, not a three-column panel:
@@ -679,6 +694,7 @@ class LiveZapController extends ChangeNotifier {
   // cannot be focused, and this list is routinely 250k rows long.
 
   bool _listOpen = false;
+  bool _listFollowsPlayback = false;
   ZapQuickListMode _listMode = ZapQuickListMode.channels;
 
   /// Monotonic, bumped by every mode change, open and close. A fetch that
@@ -731,9 +747,10 @@ class LiveZapController extends ChangeNotifier {
   /// nine times out of ten, and because it is the only one that needs no
   /// fetch at all — the range is already in hand, so the list draws on the
   /// same frame as the keypress.
-  void openQuickList() {
+  void openQuickList({bool followPlayback = false}) {
     if (_listOpen) return;
     _listOpen = true;
+    _listFollowsPlayback = followPlayback;
     _listGeneration++;
     _listLoading = false;
     _listEmptyLabel = null;
@@ -745,6 +762,7 @@ class LiveZapController extends ChangeNotifier {
   void closeQuickList() {
     if (!_listOpen) return;
     _listOpen = false;
+    _listFollowsPlayback = false;
     // Bumped so a fetch still in flight can never publish into a closed list
     // (or, worse, into the next one the user opens).
     _listGeneration++;
@@ -758,6 +776,10 @@ class LiveZapController extends ChangeNotifier {
   /// One rung up the stack; at the top it closes.
   void quickListBack() {
     if (!_listOpen) return;
+    if (_listFollowsPlayback) {
+      closeQuickList();
+      return;
+    }
     switch (_listMode) {
       case ZapQuickListMode.schedule:
         _listGeneration++;
@@ -774,10 +796,10 @@ class LiveZapController extends ChangeNotifier {
     }
   }
 
-  /// One rung down the stack. OK and Right agree everywhere except the
-  /// channels mode, where OK *plays* and Right opens the schedule.
+  /// Opens the schedule from the channel list or activates a row in other modes.
   void descendQuickList() {
     if (!_listOpen) return;
+    _listFollowsPlayback = false;
     switch (_listMode) {
       case ZapQuickListMode.categories:
         activateQuickList();
@@ -791,14 +813,14 @@ class LiveZapController extends ChangeNotifier {
 
   /// Moves the cursor by [delta] rows, **clamped, never wrapped**.
   ///
-  /// Unlike the player's Up/Down (which wrap, because there is nothing to
-  /// escape to on a bare video — docs/tv-navigation.md "In-player
-  /// navigation"), a list on screen has visible ends, and `zap:move` carries
+  /// Unlike dedicated channel keys during playback, a list has visible
+  /// ends. The `zap:move` command carries
   /// an arbitrary signed delta so a page key can move by a screenful: wrapping
   /// a 250k-row list on a PageDown would be a jump the user cannot undo by
   /// pressing the opposite key.
   void moveQuickList(int delta) {
     if (!_listOpen || delta == 0) return;
+    if (_listFollowsPlayback) clearDigits();
     _setQuickListCursor(_quickListCursor + delta);
   }
 
@@ -891,7 +913,9 @@ class LiveZapController extends ChangeNotifier {
     if (_disposed || generation != _listGeneration) return;
     _listLoading = false;
     if (rows.isEmpty) {
-      _showMessage(tr('No channels in {category}', {'category': category.title}));
+      _showMessage(
+        tr('No channels in {category}', {'category': category.title}),
+      );
       return;
     }
     _entries = rows;
@@ -999,6 +1023,7 @@ class LiveZapController extends ChangeNotifier {
       loading: _listLoading,
       emptyLabel: _listLoading ? null : _listEmptyLabel,
       revision: _bannerRevision,
+      followsPlayback: _listFollowsPlayback,
     );
   }
 
@@ -1022,15 +1047,31 @@ class LiveZapController extends ChangeNotifier {
         final entry = _entries[index];
         final guide = catalog.epgFor(entry);
         final number = entry.number;
+        final current = guide.now?.title.trim();
+        final next = guide.next;
+        final upcoming =
+            _listFollowsPlayback &&
+                selected &&
+                next != null &&
+                next.start.isAfter(DateTime.now()) &&
+                next.title.trim().isNotEmpty
+            ? '${tr('Next')} ${zapTimeLabel(next.start.toLocal())} · ${next.title.trim()}'
+            : null;
         return ZapQuickListRow(
           index: index,
           id: entry.channelId,
-          label: number == null ? entry.name : '$number · ${entry.name}',
+          label: _listFollowsPlayback || number == null
+              ? entry.name
+              : '$number · ${entry.name}',
           kind: ZapQuickListRowKind.channel,
-          // The now-playing line the design asks for, falling back to the
-          // owning source — which on a cross-source Favorites range is the
-          // one thing that tells two identically named rows apart.
-          secondary: guide.now?.title ?? entry.sourceName,
+          // GUIDE keeps the owning-source fallback for cross-source Favorites;
+          // the playback strip shows EPG only on the selected channel.
+          secondary: _listFollowsPlayback
+              ? selected && current != null && current.isNotEmpty
+                    ? current
+                    : null
+              : guide.now?.title ?? entry.sourceName,
+          upcoming: upcoming,
           selected: selected,
           playing: entry == _playingEntry,
         );
@@ -1099,6 +1140,7 @@ class LiveZapController extends ChangeNotifier {
   void _moveTo(int target, {bool immediate = false}) {
     if (_disposed) return;
     _index = target;
+    if (_listFollowsPlayback) _channelCursor = target;
     _clearMessage();
     _notify();
     if (immediate) {

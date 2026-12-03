@@ -71,7 +71,8 @@ function open() {
 
 async function main() {
   const playlist = '#EXTM3U x-tvg-url="https://guide.fixture/xml"\n' +
-    '#EXTINF:-1 group-title="TV",News\nhttps://media.fixture/live/1.ts\n' +
+    '#EXTINF:-1 group-title="Z Sports",Sports\nhttps://media.fixture/live/1.ts\n' +
+    '#EXTINF:-1 group-title="A News",News\nhttps://media.fixture/live/2.ts\n' +
     '#EXTINF:-1 group-title="Cinema",Żuraw\nhttps://media.fixture/movie/1.mp4\n' +
     '#EXTINF:-1 group-title="Serials",Show S01E01\nhttps://media.fixture/series/1.mp4\n' +
     Array.from({length:115}, (_, i) =>
@@ -87,6 +88,7 @@ async function main() {
   assert.deepEqual(source.stages, ['processing', 'saving']);
   assert.equal(requests[0].streamPlaylist, true);
   assert.equal(requests[0].maximumBodyBytes, undefined);
+  assert.deepEqual((await source.invoke('categories')).map(row => row.title), ['Z Sports', 'A News']);
   const rows = (await source.invoke('mediaItemsPage', { kind: 'movie', page: 1 })).items;
   assert.equal(rows[0].title, 'Żuraw');
   const firstSearchPage = await source.invoke('mediaItemsPage', { kind:'movie', query:'Match', page:1 });
@@ -100,6 +102,7 @@ async function main() {
 
   const restored = open();
   await restored.invoke('catalogScope', { scope: 'profile' });
+  assert.deepEqual((await restored.invoke('categories')).map(row => row.title), ['Z Sports', 'A News']);
   assert.equal((await restored.invoke('catalogState')).kinds.series.count, 1);
   assert.equal((await restored.invoke('mediaByIds', { kind: 'movie', ids: [rows[0].id] }))[0].title, 'Żuraw');
   const shows = (await restored.invoke('mediaItemsPage', {kind:'series', page:1})).items;

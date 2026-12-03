@@ -70,6 +70,76 @@ void main() {
     expect(info.durationSeconds, 6990);
   });
 
+  test('uses the movie clock when IPTV puts minutes in duration_secs', () {
+    final film = item({
+      'details': {
+        'info': {
+          'duration_secs': '159',
+          'duration': '02:39:00',
+          'runtime': '159',
+        },
+      },
+    }, durationSeconds: 159);
+    expect(MediaInfo.fromItem(film).durationSeconds, 9540);
+    expect(
+      MediaInfo.fromItem(
+        film.copyWith(
+          extra: {
+            'details': {
+              'info': {'duration_secs': '159', 'runtime': '159'},
+            },
+          },
+        ),
+      ).durationSeconds,
+      9540,
+    );
+    expect(
+      MediaInfo.fromItem(film.copyWith(extra: {})).durationSeconds,
+      isNull,
+    );
+    expect(
+      MediaInfo.fromItem(
+        film.copyWith(
+          extra: {
+            'metadata': {
+              'tvdb': {'runtime': 2},
+            },
+          },
+        ),
+      ).durationSeconds,
+      120,
+    );
+  });
+
+  test('country skips language labels and falls back to actual country data', () {
+    final incorrect = item({
+      'details': {
+        'info': {'country': 'English, 日本語, Español'},
+      },
+    });
+    expect(MediaInfo.fromItem(incorrect).countries, isEmpty);
+    final enriched = incorrect.copyWith(extra: {
+      ...incorrect.extra,
+      'metadata': {
+        'tmdb': {
+          'production_countries': [
+            {'name': 'United States'},
+          ],
+        },
+      },
+    });
+    expect(MediaInfo.fromItem(enriched).countries, ['United States']);
+    expect(
+      MediaInfo.fromItem(item({'country': 'English, Canada, PL'})).countries,
+      ['Canada', 'PL'],
+    );
+    expect(
+      MediaInfo.fromItem(item({'country': 'Pусский, Eesti'})).countries,
+      isEmpty,
+    );
+    expect(MediaInfo.fromItem(item({'country': 'Eesti'})).countries, ['Eesti']);
+  });
+
   test('TMDB credits add deduplicated roles and fill missing metadata', () {
     final info = MediaInfo.fromItem(
       item({
@@ -230,9 +300,9 @@ void main() {
 
   test('duration units and item duration fallback are preserved', () {
     for (final entry in <Map<String, dynamic>, int>{
-      {'duration_seconds': '120'}: 120,
-      {'duration': '120'}: 120,
-      {'duration': '02:30'}: 150,
+      {'duration_seconds': '1200'}: 1200,
+      {'duration': '1200'}: 1200,
+      {'duration': '02:30:00'}: 9000,
       {'runtime': '120'}: 7200,
       {'runtime': 0}: 600,
     }.entries) {
@@ -242,5 +312,19 @@ void main() {
         entry.value,
       );
     }
+  });
+
+  test('a short episode keeps its explicitly supplied duration', () {
+    final episode = MediaItem(
+      id: 'episode',
+      title: 'Episode',
+      kind: ContentKind.episode,
+      extra: {'duration_secs': 120},
+    );
+    expect(MediaInfo.fromItem(episode).durationSeconds, 120);
+    final saved = episode.copyWith(durationSeconds: 47, extra: {
+      'info': {'duration_secs': 47, 'duration': '00:47:00'},
+    });
+    expect(MediaInfo.fromItem(saved).durationSeconds, 2820);
   });
 }

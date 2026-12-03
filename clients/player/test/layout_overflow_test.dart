@@ -25,13 +25,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'package:iptvs/data/app_database.dart' show PlaybackPosition;
+import 'package:iptvs/data/device_class.dart' show debugIsTelevision;
 import 'package:iptvs/player/player_overlay.dart';
 import 'package:iptvs/player/zap_quick_list.dart';
+import 'package:iptvs/screens/channel_list_chrome.dart' show MediaCategoryBar;
 import 'package:iptvs/screens/live_focus_coordinator.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
 import 'package:iptvs/screens/media_tab_controller.dart'
@@ -89,6 +92,40 @@ void main() {
       tester.platformDispatcher.clearTextScaleFactorTestValue();
     });
   }
+
+  testWidgets('a compact category row wraps a long provider title', (
+    tester,
+  ) async {
+    const title = 'AKCJA/SENSACJA/KRYMINAŁ';
+    useWindow(tester, const Size(873, 491), 1);
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.centerLeft,
+            child: MediaCategoryBar(
+              value: null,
+              onChanged: (_) {},
+              categories: const [
+                MediaCategory(
+                  id: 'action',
+                  title: '|PL| $title',
+                  kind: ContentKind.movie,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(find.text(title));
+    expect(paragraph.size.height, greaterThan(20));
+    expect(paragraph.didExceedMaxLines, isFalse);
+    expect(tester.takeException(), isNull);
+  });
 
   group('the live channel row fits its extent', () {
     // The heights bracket every branch the live geometry has: below

@@ -61,8 +61,8 @@ async (page) => {
   });
 
   await page.goto(origin);
-  await page.locator('#language-continue').click();
-  await page.locator('#add-profile').click();
+  await page.locator('#language-list [aria-pressed="true"]').click();
+  await page.locator('#profile-location-local').click();
   const name = page.locator('#modal-layer input[type=text]');
   await name.press('Enter');
   await name.fill('Stalker QA');

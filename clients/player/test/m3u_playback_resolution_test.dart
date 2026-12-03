@@ -24,6 +24,46 @@ class _ResolveOnlyDatabase implements AppDatabase {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
+
+  test('a credentialed M3U movie can open one matching Xtream detail record', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    final requests = <Uri>[];
+    server.listen((request) async {
+      requests.add(request.uri);
+      if (request.uri.queryParameters['vod_id'] == '42') {
+        request.response.write('{"info":{"plot":"Opis od dostawcy.","rating":"7,7"}}');
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+      }
+      await request.response.close();
+    });
+    final source = M3uSource(
+      sourceId: 'mixed',
+      playlistUrl: '$base/panel/get.php?username=user&password=test',
+    );
+    addTearDown(source.dispose);
+    MediaItem film(String path) => MediaItem(
+      id:'m3u-stable-id', title:'A film', kind:ContentKind.movie,
+      extra:{'url':'$base/panel/movie/$path'},
+    );
+
+    final details = await source.mediaDetails(film('user/test/42.mp4'));
+    expect(details.id, 'm3u-stable-id');
+    expect(details.description, 'Opis od dostawcy.');
+    expect(requests.single.path, '/panel/player_api.php');
+    expect(requests.single.queryParameters['action'], 'get_vod_info');
+    expect(requests.single.queryParameters['vod_id'], '42');
+    final foreign = film('different/test/42.mp4');
+    expect(await source.mediaDetails(foreign), same(foreign));
+    expect(requests, hasLength(1));
+    final missing = film('user/test/43.mp4');
+    expect(await source.mediaDetails(missing), same(missing));
+    expect(requests, hasLength(2));
+  });
+
 
   test(
     'cached M3U playback reveals one locator without fetching a playlist',

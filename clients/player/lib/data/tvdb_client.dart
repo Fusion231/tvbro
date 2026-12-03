@@ -146,6 +146,15 @@ class TvdbClient implements MetadataProvider {
           _firstString(data, ['overview']) ??
           _firstString(search, ['overview']),
       'country': data['originalCountry'],
+      'writers': [
+        for (final person in people)
+          if (const {'Writer', 'Screenwriter'}.contains(person['peopleType']))
+            person['personName'],
+      ],
+      'producers': [
+        for (final person in people)
+          if (person['peopleType'] == 'Producer') person['personName'],
+      ],
       if (release is Map) 'release_date': release['date'],
       'credits': {
         'cast': [
@@ -253,18 +262,18 @@ class TvdbClient implements MetadataProvider {
   Future<String> _login() async {
     final uri = Uri.parse('$_base/login');
     final operation = HttpOperation(kMetadataJsonWorkload);
-    final request = await operation.wait(_http.postUrl(uri));
-    request.headers.contentType = ContentType.json;
-    request.write(
-      jsonEncode({'apikey': apiKey, if (pin.isNotEmpty) 'pin': pin}),
-    );
-    final response = await operation.wait(request.close());
-    if (response.statusCode != 200) {
-      throw StateError('TVDB HTTP ${response.statusCode} auth=login');
+    final result = await readMetadataResponse(uri, operation, () async {
+      final request = await operation.wait(_http.postUrl(uri));
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({'apikey': apiKey, if (pin.isNotEmpty) 'pin': pin}),
+      );
+      return operation.wait(request.close());
+    });
+    if (result.status != 200) {
+      throw StateError('TVDB HTTP ${result.status} auth=login');
     }
-    final body = jsonDecode(
-      utf8.decode(await operation.readBytes(response), allowMalformed: true),
-    );
+    final body = jsonDecode(utf8.decode(result.bytes, allowMalformed: true));
     final token = body is Map && body['data'] is Map
         ? (body['data'] as Map)['token']?.toString()
         : null;
@@ -280,23 +289,18 @@ class TvdbClient implements MetadataProvider {
     Map<String, String> query = const {},
   ]) async {
     final uri = Uri.parse('$_base$path').replace(queryParameters: query);
+    final token = await _bearerToken();
     final operation = HttpOperation(kMetadataJsonWorkload);
-    final request = await operation.wait(_http.getUrl(uri));
-    request.headers.set(
-      HttpHeaders.authorizationHeader,
-      'Bearer ${await _bearerToken()}',
-    );
-    final response = await operation.wait(request.close());
-    if (response.statusCode == HttpStatus.notFound) {
-      await operation.readBytes(response);
-      return null;
+    final result = await readMetadataResponse(uri, operation, () async {
+      final request = await operation.wait(_http.getUrl(uri));
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      return operation.wait(request.close());
+    });
+    if (result.status == HttpStatus.notFound) return null;
+    if (result.status != 200) {
+      throw StateError('TVDB HTTP ${result.status} path=$path');
     }
-    if (response.statusCode != 200) {
-      throw StateError('TVDB HTTP ${response.statusCode} path=$path');
-    }
-    return jsonDecode(
-      utf8.decode(await operation.readBytes(response), allowMalformed: true),
-    );
+    return jsonDecode(utf8.decode(result.bytes, allowMalformed: true));
   }
 
   Future<List<Map<String, dynamic>>> _seriesEpisodes(

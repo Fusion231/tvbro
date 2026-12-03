@@ -47,8 +47,22 @@ test('canonical details expose the exact Android MediaInfo fields from provider 
   assert.deepEqual(result.info.cast,[{name:'Actor One',role:'Narrator, Hero',photoUrl:'https://image.tmdb.org/t/p/w185/one.jpg'},
     {name:'Actor Two',role:'Guest',photoUrl:null}]);
   assert.equal(result.trailerUrl,'https://www.youtube.com/watch?v=abcdefghijk');
+  assert.equal(result.hasTrailer,true);
   assert.equal(result.sourceTitle,'PL | Source [MULTI AUDIO]');
   assert.ok(result.sourceHints.includes('Multi audio'));
+});
+
+test('canonical details keep the movie clock and bridge alternate cast portraits', async () => {
+  const core = canonical();
+  const commonsPortrait = 'https://upload.wikimedia.org/portrait.jpg';
+  const item = media('movie',{metadata:{tvdb:{characters:[{
+    peopleType:'Actor',personName:'Actor',name:'Lead',
+    personImgURL:'https://images.fixture/actor.jpg',image:'https://images.fixture/role.jpg',
+  }]},wikimedia:{cast_photos:{actor:{photo_url:commonsPortrait}}}}});
+  const result = await details(core,item,{duration_secs:'159',duration:'02:39:00'});
+  assert.equal(result.info.durationSeconds,9540);
+  assert.deepEqual(result.info.cast,[{name:'Actor',role:'Lead',photoUrl:'https://images.fixture/actor.jpg',
+    photoFallbackUrls:['https://images.fixture/role.jpg',commonsPortrait]}]);
 });
 
 test('episode metadata uses known info containers and ignores unrelated episode trees', async () => {
@@ -57,6 +71,7 @@ test('episode metadata uses known info containers and ignores unrelated episode 
     actors:'Episode Actor'},episodes:[{cast:'Unrelated Actor',genre:'Wrong genre'}]}),{});
   assert.deepEqual(result.info.genres,[],'MediaInfo does not recursively inspect arbitrary info/episode maps');
   assert.equal(result.info.cast.length,0);
+  assert.equal(result.hasTrailer,false);
   const nested = await details(core,media('episode',{details:{info:{genre:'Science Fiction',duration_secs:2700,
     actors:'Episode Actor'}},episodes:[{cast:'Unrelated Actor',genre:'Wrong genre'}]}),{});
   assert.deepEqual(nested.info.genres,['Science Fiction']);
@@ -105,7 +120,7 @@ test('visible progress batches one supporter lookup and returns only the selecte
   assert.deepEqual(Object.keys(result.positions).sort(),['episode','movie']);
   assert.equal(result.positions.episode.finished,true); assert.equal(result.positions.movie.progress,0.25);
   const status=await kit.api.query('media.metadataStatus');
-  assert.deepEqual(status,{source:'provider',configured:true,externalLookupsAvailable:false,provider:'tmdb',status:'provider_metadata'});
+  assert.deepEqual(status,{source:'provider',configured:false,externalLookupsAvailable:false,provider:'tvdb',status:'provider_metadata'});
   assert.equal(JSON.stringify(status).includes('fixture-not-real'),false);
   assert.equal(kit.reads(),1,'metadata remains free and does not read supporter or a metadata provider');
 });

@@ -137,21 +137,11 @@ EpgGuideFeed xmltvGuideFeed({
   },
 );
 
-/// Feeds [guides] into one stream, in priority order, with **at most one guide
-/// per channel**.
-///
-/// Not a plain concatenation, and that is the whole point. `programmes` rows
-/// are keyed by `(source_id, channel_id)` with no notion of which guide wrote
-/// them, and `AppDatabase.nowNext`'s "now" half is a bare
-/// `start <= t AND stop > t` scan whose rows are folded into a map by
-/// channel id — last row wins, arbitrarily. Two guides both covering a channel
-/// would therefore make its now-playing programme *nondeterministic*, flipping
-/// between them across refreshes, and would draw overlapping cells in the EPG
-/// grid. So a channel is claimed by the first guide that carries it, and later
-/// guides are filtered against those claims.
-///
-/// Claims are accumulated per guide and merged in only once that guide is
-/// exhausted, so a guide is never filtered against itself.
+typedef _GuideCoverage = ({DateTime? lastStop, DateTime? nextStart, bool current});
+
+/// Keeps the preferred guide and fills gaps around the current time without
+/// overlapping it. A guide that ended earlier still contributes its archive.
+/// Coverage is merged after each feed, so a guide never filters its own rows.
 ///
 /// Failure policy turns on **whether the failing guide had already yielded**.
 ///
@@ -180,8 +170,16 @@ EpgGuideFeed xmltvGuideFeed({
 Stream<List<Programme>> mergeEpgGuides(
   List<EpgGuideFeed> guides, {
   LoadToken? token,
+  Duration timeOffset = Duration.zero,
 }) async* {
-  final claimed = <String>{};
+  final now = DateTime.now().subtract(timeOffset);
+  List<Programme> shifted(List<Programme> batch) => timeOffset == Duration.zero
+      ? batch
+      : [for (final p in batch) Programme(
+          channelId: p.channelId, start: p.start.add(timeOffset),
+          stop: p.stop.add(timeOffset), title: p.title, description: p.description,
+        )];
+  final coverage = <String, _GuideCoverage>{};
   var failures = 0;
   Object? lastError;
   StackTrace? lastStack;
@@ -190,31 +188,55 @@ Stream<List<Programme>> mergeEpgGuides(
     final where = guide.url == null
         ? 'guide ${i + 1}'
         : 'guide ${i + 1} (${redactUrl(guide.url!)})';
-    final fromThisGuide = <String>{};
+    final fromThisGuide = <String, _GuideCoverage>{};
+    void remember(Programme programme) {
+      final id = programme.channelId;
+      final previous = fromThisGuide[id] ?? coverage[id];
+      if (previous?.current == true) return;
+      final last = previous?.lastStop;
+      final next = previous?.nextStart;
+      if (!programme.stop.isAfter(now)) {
+        if (last == null || programme.stop.isAfter(last)) {
+          fromThisGuide[id] = (lastStop: programme.stop, nextStart: next, current: false);
+        }
+      } else if (programme.start.isAfter(now)) {
+        if (next == null || programme.start.isBefore(next)) {
+          fromThisGuide[id] = (lastStop: last, nextStart: programme.start, current: false);
+        }
+      } else {
+        fromThisGuide[id] = (lastStop: last, nextStart: next, current: true);
+      }
+    }
     var kept = 0;
     var dropped = 0;
     var yielded = false;
     try {
       await for (final batch in guide.open()) {
         if (token?.isCancelled ?? false) throw const LoadCancelledException();
-        // The first guide claims everything it carries, so skip the filter
-        // entirely rather than testing an empty set per programme.
+        // The first guide has no earlier programmes to check for overlap.
         if (i == 0) {
-          for (final p in batch) {
-            fromThisGuide.add(p.channelId);
+          if (guides.length > 1) {
+            for (final p in batch) {
+              remember(p);
+            }
           }
           kept += batch.length;
           yielded = true;
-          yield batch;
+          yield shifted(batch);
           continue;
         }
         final out = <Programme>[];
         for (final p in batch) {
-          if (claimed.contains(p.channelId)) {
+          final previous = coverage[p.channelId];
+          if (previous != null &&
+              (previous.current ||
+                  !p.stop.isAfter(now) ||
+                  previous.lastStop?.isAfter(p.start) == true ||
+                  previous.nextStart?.isBefore(p.stop) == true)) {
             dropped++;
             continue;
           }
-          fromThisGuide.add(p.channelId);
+          remember(p);
           out.add(p);
         }
         kept += out.length;
@@ -223,7 +245,7 @@ Stream<List<Programme>> mergeEpgGuides(
         // and, upstream, one ack to the parser isolate.
         if (out.isNotEmpty) {
           yielded = true;
-          yield out;
+          yield shifted(out);
         }
       }
     } on LoadCancelledException {
@@ -244,7 +266,7 @@ Stream<List<Programme>> mergeEpgGuides(
       );
       continue;
     }
-    claimed.addAll(fromThisGuide);
+    coverage.addAll(fromThisGuide);
     if (i > 0 || guides.length > 1) {
       DiagnosticsLog.instance.add(
         'epg',

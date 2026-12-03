@@ -85,18 +85,18 @@ void main() {
 
     tearDown(() => debugIsTelevision = false);
 
-    test('is Fill on a television, whatever shape it reports', () {
-      // A TV screen is a fixed shape that usually matches the content, so Fill
-      // and Fit are identical there — they differ only on 4:3 material, where
-      // filling the screen is what a television viewer expects. A TV also does
-      // not rotate, so the container test below has nothing to add.
-      debugIsTelevision = true;
-      expect(kAspectModes[defaultAspectModeIndex()].label, 'Fill');
-      expect(
-        kAspectModes[defaultAspectModeIndex(container: portraitHandset)].label,
-        'Fill',
-      );
-    });
+    test(
+      'shows the whole frame on a television, whatever shape it reports',
+      () {
+        debugIsTelevision = true;
+        expect(kAspectModes[defaultAspectModeIndex()].label, 'Fit');
+        expect(
+          kAspectModes[defaultAspectModeIndex(container: portraitHandset)]
+              .label,
+          'Fit',
+        );
+      },
+    );
 
     test('uses uncropped framing on a desktop however wide the window is', () {
       // Guarded so it states what it means rather than passing vacuously.
@@ -163,8 +163,8 @@ void main() {
     tearDown(() => debugIsTelevision = false);
 
     test('honours a stored choice over the default', () {
-      debugIsTelevision = true; // default would be Fill
-      expect(kAspectModes[resolveAspectModeIndex('Fit')].label, 'Fit');
+      debugIsTelevision = true;
+      expect(kAspectModes[resolveAspectModeIndex('Fill')].label, 'Fill');
       expect(kAspectModes[resolveAspectModeIndex('4:3')].label, '4:3');
     });
 
@@ -178,13 +178,13 @@ void main() {
 
     test('falls back to the default when nothing is stored', () {
       debugIsTelevision = true;
-      expect(kAspectModes[resolveAspectModeIndex(null)].label, 'Fill');
+      expect(kAspectModes[resolveAspectModeIndex(null)].label, 'Fit');
     });
 
     test('falls back when the stored label is one this build lost', () {
       // Rather than throwing or landing on index 0 by accident.
       debugIsTelevision = true;
-      expect(kAspectModes[resolveAspectModeIndex('Zoom')].label, 'Fill');
+      expect(kAspectModes[resolveAspectModeIndex('Zoom')].label, 'Fit');
     });
 
     test('always returns an index that is in range', () {

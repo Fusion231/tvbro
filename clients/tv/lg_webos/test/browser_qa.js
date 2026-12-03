@@ -43,7 +43,7 @@ async (page) => {
     return {channels:catalog.channels.length, profileRestored:true, favoritesRestored:true};
   }, saved);
   if (requests.length !== downloadsBeforeRestart) throw Error('Restart discarded persisted catalog and downloaded again');
-  await page.locator('#language-continue').click();
+  await page.locator('#language-list [aria-pressed="true"]').click();
   await page.locator('#home-view').waitFor({state:'visible'});
   await page.locator('#home-live').click();
   await page.locator('#catalog-view').waitFor({state:'visible'});

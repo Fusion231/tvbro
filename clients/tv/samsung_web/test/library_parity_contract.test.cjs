@@ -13,7 +13,7 @@ const config={id:sourceId,kind:'m3u',label:'Fixture',fields:{playlistUrl:'https:
 const channels=[{id:'b',name:'Beta',categoryId:'news'},{id:'a',name:'Alpha',categoryId:'news'},{id:'h',name:'Hidden',categoryId:'adult'}];
 const categories=[{id:'news',title:'News'},{id:'adult',title:'Adult'}];
 function deferred(){let resolve;return {promise:new Promise(r=>resolve=r),resolve:value=>resolve(value)};}
-function harness({cloudProfile=false,cloudRoute}={}){
+function harness({cloudProfile=false,cloudRoute,supported=true}={}){
   let state={},next=0;
   const calls={engine:[],open:[],aspect:[],track:[],cloud:[]};
   const store={read:()=>clone(state),get:key=>state[key]===undefined?null:state[key],set:(key,value)=>store.update(s=>{s[key]=value;}),
@@ -39,10 +39,11 @@ function harness({cloudProfile=false,cloudRoute}={}){
   const player={getCapabilities:()=>({}),getTracks:()=>[{type:'AUDIO',index:2,extraInfo:{track_lang:'pol'}},{type:'AUDIO',index:7,extraInfo:{track_lang:'eng'}}],
     setDisplayMode:value=>calls.aspect.push(value),selectTrack:(type,id)=>calls.track.push([type,id]),setSubtitlesEnabled:()=>{},setRect:()=>{},seek:()=>{}};
   let playback={playing:false,buffering:false,position:0,duration:0};
-  const cloud={configured:true,hasSession:()=>cloudProfile,status:()=>Promise.resolve({configured:true,paired:cloudProfile,profileId:cloudProfile?remoteId:null}),
+  const cloud={configured:true,hasSession:()=>cloudProfile||supported,status:()=>Promise.resolve({configured:true,paired:cloudProfile,profileId:cloudProfile?remoteId:null}),
     query(action,args){calls.cloud.push({action,args:clone(args)});if(cloudRoute)return cloudRoute(action,args);
       if(action==='profiles.list')return Promise.resolve([{id:remoteId,name:'Remote',pin:null,updated_at:remoteRevision}]);
-      if(action==='supporter.status')return Promise.resolve({supported:true});
+      if(action==='profiles.select')return Promise.resolve({id:remoteId});
+      if(action==='supporter.status')return Promise.resolve({supported});
       if(action==='push.delta')return Promise.resolve({});
       if(action==='push.playback')return Promise.resolve({available:true,count:args.playbackPositions.length});
       if(action==='pull')return Promise.resolve({profile:{id:remoteId},sources:[clone(config)],managedSourceIds:[sourceId],favorites:[],metadata:{},playbackPositionsAvailable:false});
@@ -52,7 +53,7 @@ function harness({cloudProfile=false,cloudRoute}={}){
     now:()=>Date.parse('2026-10-26T12:00:00Z'),stop:()=>{playback.playing=false;return Promise.resolve();},getState:()=>({...playback}),
     openStream:(stream,rect,preferences)=>{calls.open.push(preferences);playback.playing=true;return Promise.resolve();},onError:()=>{}});
   profiles.add(api);
-  return {api,store,calls,async setup(){await api.query('bootstrap');if(!cloudProfile){await api.query('profiles.create',{name:'Local'});await api.query('sources.add',{config:clone(config)});}return api.query('sources.load',{id:sourceId});}};
+  return {api,store,calls,setSupported:value=>{supported=value;},async setup(){await api.query('bootstrap');if(!cloudProfile){await api.query('profiles.create',{name:'Local'});await api.query('sources.add',{config:clone(config)});}return api.query('sources.load',{id:sourceId});}};
 }
 test('organization preserves native IDs, order, custom groups and hidden rows across persisted source edits',async()=>{
   const h=harness();await h.setup();
@@ -97,10 +98,36 @@ test('automatic sync is opt-in and sends durable favorite/path deltas without re
   assert.ok(sent.settings.some(row=>row.path.join('.')==='channelOrganization.names.a'));
   assert.equal(h.calls.cloud.some(row=>row.action==='push'),false);assert.equal(Object.keys(JSON.parse(h.store.get('samsung_cloud_outbox_v1'))['cloud:'+remoteId].favorites).length,0);
 });
+test('automatic sync requires assigned Supporter access even for a saved preference', async () => {
+  const h = harness({cloudProfile:true});
+  await h.setup();
+  await h.api.query('favorites.toggle', {sourceId, channel:channels[1]});
+  h.setSupported(false);
+  assert.equal((await h.api.query('settings.get', {includeSupporter:true})).autoSyncAllowed, false);
+  await assert.rejects(h.api.query('settings.set', {settings:{autoCloudSync:true}}), {code:'auto_sync_supporter_required'});
+
+  await h.store.update(state => {
+    state.samsung_settings_v1 = JSON.stringify({['cloud:'+remoteId]:{autoCloudSync:true}});
+    const snapshots = JSON.parse(state.cloud_profile_snapshots_v1);
+    snapshots[remoteId].cloudRevision = '2026-10-25T12:00:00.000Z';
+    state.cloud_profile_snapshots_v1 = JSON.stringify(snapshots);
+  });
+  await h.api.query('bootstrap');
+  await assert.rejects(h.api.query('favorites.toggle', {sourceId, channel:channels[0]}), {code:'favorite_supporter_required'});
+  await h.api.query('pairing.autoSync');
+  await h.api.query('pairing.flush');
+  assert.equal(h.calls.cloud.some(row => row.action === 'pull' || row.action === 'push.delta'), false);
+  await assert.rejects(h.api.query('favorites.list'), {code:'favorite_supporter_required'});
+  assert.deepEqual(await h.api.query('favorites.list', {silent:true}), {items:[]});
+  assert.equal((await h.api.query('settings.set', {settings:{autoCloudSync:false}})).settings.autoCloudSync, false);
+  await h.api.query('pairing.pull', {profileId:remoteId});
+  assert.equal(h.calls.cloud.filter(row => row.action === 'pull').length, 1);
+});
 test('a toggle made during a delta upload stays durable for the next upload',async()=>{
   const started=deferred(),complete=deferred();let blocked=true;
   const h=harness({cloudProfile:true,cloudRoute(action,args){
     if(action==='profiles.list')return Promise.resolve([{id:remoteId,name:'Remote',pin:null,updated_at:remoteRevision}]);
+    if(action==='supporter.status')return Promise.resolve({supported:true});
     if(action==='push.delta'){if(blocked){blocked=false;started.resolve();return complete.promise;}return Promise.resolve({});}
     throw Error('Unexpected '+action);
   }});await h.setup();
@@ -145,6 +172,7 @@ test('invalid manual EPG bindings reject before changing persisted overrides',as
 test('a cloud source removal preserves current native playback without causing mirror retries',async()=>{
   const h=harness({cloudProfile:true,cloudRoute(action){
     if(action==='profiles.list')return Promise.resolve([{id:remoteId,name:'Remote',pin:null,updated_at:remoteRevision}]);
+    if(action==='supporter.status')return Promise.resolve({supported:true});
     if(action==='pull')return Promise.resolve({profile:{id:remoteId},sources:[],managedSourceIds:[],favorites:[],playbackPositionsAvailable:false});
     throw Error('Unexpected '+action);
   }});await h.setup();await h.api.query('playback.play',{sourceId,channel:channels[0]});
@@ -152,15 +180,17 @@ test('a cloud source removal preserves current native playback without causing m
   await h.api.query('pairing.autoSync');assert.equal((await h.api.query('sources.list')).length,0);assert.equal(await h.api.query('sources.catalog'),null);assert.equal(h.api.getState().playing,true);
 });
 test('manual full pushes acknowledge exact represented deltas and preserve toggles made during upload',async()=>{
-  const started=deferred(),complete=deferred();let calls=0;
+  const started=deferred(),complete=deferred();let calls=0,supported=true;
   const h=harness({cloudProfile:true,cloudRoute(action){
     if(action==='profiles.list')return Promise.resolve([{id:remoteId,name:'Remote',pin:null,updated_at:remoteRevision}]);
-    if(action==='supporter.status')return Promise.resolve({supported:false});
+    if(action==='supporter.status')return Promise.resolve({supported});
     if(action==='push'){calls++;if(calls===1){started.resolve();return complete.promise;}return Promise.resolve({favoritesSynced:true});}
     throw Error('Unexpected '+action);
   }});await h.setup();
   await h.api.query('favorites.toggle',{sourceId,channel:channels[1]});await h.api.query('organization.set',{sourceId,organization:{names:{a:'Before push'},hidden:[],order:[],groups:[]}});
+  supported=false;
   const push=h.api.query('pairing.push',{profileId:remoteId});await started.promise;
+  supported=true;
   await h.api.query('favorites.toggle',{sourceId,channel:channels[1]});complete.resolve({favoritesSynced:true});await push;
   let pending=JSON.parse(h.store.get('samsung_cloud_outbox_v1'))['cloud:'+remoteId];assert.equal(Object.keys(pending.settings).length,0);assert.equal(Object.values(pending.favorites)[0].add,false);
   await h.api.query('pairing.push',{profileId:remoteId});pending=JSON.parse(h.store.get('samsung_cloud_outbox_v1'))['cloud:'+remoteId];assert.equal(Object.keys(pending.favorites).length,0);

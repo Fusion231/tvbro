@@ -5,9 +5,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 class MetadataReply {
-  const MetadataReply(this.body, {this.status = 200});
+  const MetadataReply(this.body, {this.status = 200, this.headers = const {}});
   final Object body;
   final int status;
+  final Map<String, String> headers;
 }
 
 class MetadataHttp extends Fake implements HttpClient {
@@ -61,7 +62,7 @@ class _Response extends Fake implements HttpClientResponse {
   @override
   int get contentLength => bytes.length;
   @override
-  HttpHeaders get headers => MetadataHeaders();
+  HttpHeaders get headers => MetadataHeaders()..values.addAll(reply.headers);
   @override
   StreamSubscription<List<int>> listen(
     void Function(List<int>)? onData, {

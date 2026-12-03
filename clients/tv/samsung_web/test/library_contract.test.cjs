@@ -155,6 +155,56 @@ async function profile(kit,name,pin) {await kit.api.query('bootstrap');return (a
 async function source(kit,config){await kit.api.query('sources.add',{config});return config;}
 async function rejectsCode(promise,code){await assert.rejects(promise,error=>error.code===code);}
 
+test('changing the EPG time offset retains the catalog identity and changes the guide identity',async()=>{
+  const {core}=modules(),config=m3uConfig('offset','offset.fixture'),owners={scope:'profile'};
+  const request=()=>{throw Error('cache identity must not request the provider');};
+  const original=core.createSource(JSON.stringify(config),request);
+  const changed=core.createSource(JSON.stringify({...config,settings:{epgOffsetMinutes:-90}}),request);
+  try {
+    assert.equal(await coreInvoke(original,'cacheKey',owners),await coreInvoke(changed,'cacheKey',owners));
+    assert.notEqual(await coreInvoke(original,'guideCacheKey',owners),await coreInvoke(changed,'guideCacheKey',owners));
+  } finally {await Promise.all([original.dispose(),changed.dispose()]);}
+});
+
+test('one confirmed mapping batch saves selected versions and rejects unknown channels atomically',async()=>{
+  const kit=harness(url=>url.pathname==='/guide'
+    ? '<tv><channel id="g"><display-name>Fixture</display-name></channel><programme channel="g" start="20261020100000 +0000" stop="20261020110000 +0000"><title>Fixture</title></programme></tv>'
+    : '#EXTM3U\n'+['HD','FHD','4K'].map(quality=>'#EXTINF:-1 tvg-id="g",Fixture '+quality+'\nhttps://streams.fixture/'+quality+'.m3u8\n').join(''));
+  await profile(kit,'Mapping batch');
+  const config=m3uConfig('batch','mapping-batch.fixture'); config.fields.epgUrl='https://mapping-batch.fixture/guide';
+  await source(kit,config);
+  const loaded=await kit.api.query('sources.load',{id:config.id});
+  const [hd,fhd,uhd]=['HD','FHD','4K'].map(quality=>loaded.channels.find(channel=>channel.name==='Fixture '+quality).id);
+  await kit.api.query('guide',{channels:loaded.channels});
+  async function get(channelId) {return kit.api.query('guide.mapping.get',{sourceId:config.id,channelId});}
+  const guide=(await get(hd)).channels[0];
+  const correction={sourceId:config.id,channelId:hd,guideId:guide.guideId,guideChannelId:guide.channelId,offsetMinutes:30};
+  await rejectsCode(kit.api.query('guide.mapping.set',{...correction,additionalChannelIds:[fhd,'missing']}),'epg_mapping_invalid');
+  assert.equal((await get(hd)).override.guideId,null);
+  assert.equal((await get(fhd)).override.guideId,null);
+  const before=kit.calls.requests.length;
+  await kit.api.query('guide.mapping.set',{...correction,additionalChannelIds:[fhd]});
+  assert.equal((await get(hd)).override.guideId,guide.guideId);
+  assert.equal((await get(fhd)).override.offsetMinutes,30);
+  assert.equal((await get(uhd)).override.guideId,null);
+  assert.equal(kit.calls.requests.length,before);
+});
+
+test('mapping diagnostics retain a known refresh failure when coverage is unavailable',async()=>{
+  const kit=harness(url=>url.pathname==='/xmltv.php' ? '<tv><programme>invalid</tv>' : xtreamRoute(url));
+  await profile(kit,'Failed guide');
+  const config={id:'broken-guide',kind:'xtream',label:'Broken guide',fields:{host:'https://broken-guide.fixture',username:'user',password:'pass'},settings:{}};
+  await source(kit,config);
+  const loaded=await kit.api.query('sources.load',{id:config.id});
+  await assert.rejects(kit.api.query('guide',{channels:loaded.channels}));
+  const before=kit.calls.requests.length;
+  const coverage=await kit.api.query('guide.mapping.coverage',{sourceId:config.id});
+  assert.equal(coverage.lastRefreshFailed,true);
+  assert.equal(coverage.inspected,false);
+  assert.deepEqual(coverage.channels,{});
+  assert.equal(kit.calls.requests.length,before);
+});
+
 test('language selection uses the global app_language key without a session and preserves it after reload or failed changes',async()=>{
   const kit=harness(()=>{throw Error('Language selection must not contact a provider');});
   const cloud=await attachCloud(kit,{authenticated:false});
@@ -185,6 +235,7 @@ test('profiles use real PIN functions and persisted KeyManager state without cro
   const kit=harness(url=>m3u(url.host));
   const first=await profile(kit,'One','1234');
   await source(kit,m3uConfig('first','first-profiles.fixture'));
+  kit.supporter(true);
   await kit.api.query('favorites.toggle',{sourceId:'first',channel:{id:'channel-one',name:'One'}});
   const second=(await kit.api.query('profiles.create',{name:'Two'})).profile;
   assert.deepEqual(await kit.api.query('sources.list'),[]);
@@ -420,6 +471,30 @@ async function vodHarness(now) {
   const movie=(await kit.api.query('catalog.items',{kind:'movie',categoryId:'movies',page:1})).items[0];
   return {...kit,loaded,movie};
 }
+
+test('opening a channel fills its EPG without probing the browsing window',async()=>{
+  const at=Math.floor(Date.now()/1000);
+  const kit=harness(url=>{
+    if(url.pathname==='/xmltv.php')return '<tv></tv>';
+    if(url.searchParams.get('action')==='get_short_epg')return {epg_listings:[{
+      start_timestamp:at-60,stop_timestamp:at+600,title:Buffer.from('Selected programme').toString('base64')
+    }]};
+    return xtreamRoute(url);
+  });
+  await profile(kit,'Short EPG');
+  const config=await source(kit,{id:'short-guide',kind:'xtream',label:'Fixture',fields:{host:'https://short-guide.fixture',username:'user',password:'pass'},settings:{}});
+  const loaded=await kit.api.query('sources.load',{id:config.id}), channel=loaded.channels[0];
+  const window={channels:loaded.channels}, selected={sourceId:config.id,channelId:channel.id};
+  const calls=()=>kit.calls.requests.filter(r=>new URL(r.url).searchParams.get('action')==='get_short_epg').length;
+  assert.deepEqual((await kit.api.query('guide',window)).programmes,[]);
+  assert.deepEqual(await kit.api.query('guide.selected',selected),[]);
+  assert.equal(calls(),0);
+  await kit.api.query('playback.preview',{sourceId:config.id,channel});
+  assert.equal((await kit.api.query('guide.selected',selected))[0].title,'Selected programme');
+  assert.equal((await kit.api.query('guide',window)).nowNext[channel.id].now.title,'Selected programme');
+  await kit.api.query('guide.selected',selected);
+  assert.equal(calls(),1);
+});
 
 test('EPG deferred reads preserve the original safe cause and deadline across windows and cold runtimes',async()=>{
   let offset=0;const base=Date.now(),clock=()=>Date.now()+offset;
@@ -878,6 +953,36 @@ test('real Samsung batch cache opens M3U playback before EPG and restores all li
   } finally {guide.resolve('<tv></tv>');await kit.api.dispose();}
 });
 
+test('Samsung looks up M3U movie details on demand without refreshing the playlist',async()=>{
+  const host='m3u-details.fixture';
+  const kit=harness(url=>{
+    if(url.pathname==='/get.php')return '#EXTM3U\n#EXTINF:-1 group-title="TV",Live channel\n'+
+      'https://'+host+'/live/fixture-user/fixture-pass/1.ts\n#EXTINF:-1 group-title="Films",Film\n'+
+      'https://'+host+'/movie/fixture-user/fixture-pass/42.mp4\n';
+    if(url.searchParams.get('action')==='get_vod_info'){
+      assert.equal(url.searchParams.get('vod_id'),'42');
+      return {info:{plot:'Movie description from provider'}};
+    }
+    return '<tv></tv>';
+  });
+  await kit.api.dispose();
+  kit.options.catalogStore=catalogFileSystem().restart();
+  kit.api=createLibrary(kit.options);
+  await profile(kit,'M3U movie details');
+  const config=m3uConfig('m3u-details',host);
+  config.fields.playlistUrl='https://'+host+'/get.php?username=fixture-user&password=fixture-pass&type=m3u_plus';
+  await source(kit,config);
+  const loaded=await kit.api.query('sources.load',{id:config.id});
+  assert.equal(loaded.cachePersisted,true);
+  const item=(await kit.api.query('catalog.items',{kind:'movie',page:1})).items[0];
+  const reads=await Promise.all(Array.from({length:3},()=>kit.api.query('media.details',{item})));
+  for(const detail of reads)assert.equal(detail.description,'Movie description from provider');
+  assert.equal((await kit.api.query('media.details',{item})).description,reads[0].description);
+  const paths=kit.calls.requests.map(request=>new URL(request.url));
+  assert.equal(paths.filter(url=>url.pathname==='/get.php').length,1);
+  assert.equal(paths.filter(url=>url.searchParams.get('action')==='get_vod_info').length,1);
+});
+
 test('object-returning worker bridge reuses metadata without sharing mutable results',async()=>{
   const kit=harness(()=>{throw Error('Synthetic worker boundary must not use HTTP');});
   await profile(kit,'Worker objects');await source(kit,m3uConfig('objects','objects.fixture'));
@@ -961,8 +1066,19 @@ test('manual series refresh invalidates unchanged roots and preserves old childr
 
 test('favorites/history/resume use actual persistence and original supporter/position policies',async()=>{
   const kit=await vodHarness();
-  await kit.api.query('favorites.toggle',{item:kit.movie});
+  const favoriteArgs = {item:kit.movie};
+  await rejectsCode(kit.api.query('favorites.toggle', favoriteArgs), 'favorite_supporter_required');
+  await rejectsCode(kit.api.query('favorites.list'), 'favorite_supporter_required');
+  kit.supporter(true);
+  await kit.api.query('favorites.toggle', favoriteArgs);
   assert.equal((await kit.api.query('favorites.list')).items[0].item.id,kit.movie.id);
+  kit.supporter(false);
+  await rejectsCode(kit.api.query('favorites.list'), 'favorite_supporter_required');
+  await rejectsCode(kit.api.query('favorites.toggle', favoriteArgs), 'favorite_supporter_required');
+  kit.supporter(true);
+  assert.equal((await kit.api.query('favorites.list')).items[0].item.id,kit.movie.id);
+  assert.equal((await kit.api.query('favorites.toggle', favoriteArgs)).favorite, false);
+  kit.supporter(false);
   await kit.api.query('playback.play',{item:kit.movie});
   kit.progress(42,100);await kit.api.query('playback.stop');
   const free=await kit.api.query('resume.get',{sourceId:'vod',item:kit.movie});
@@ -1050,6 +1166,7 @@ test('temporary favorite Source cannot retry provider HTTP after its profile is 
     if(physical===1){started.resolve();return JSON.stringify({status:503,body:'{}',url:request.url,headers:{},decoded:true});}
     return JSON.stringify({status:200,body:JSON.stringify(xtreamRoute(new URL(request.url))),url:request.url,headers:{},decoded:true});
   };
+  kit.supporter(true);
   const pending=kit.api.query('favorites.list');
   const observed=pending.then(value=>({value}),error=>({error}));
   await started.promise;
@@ -1306,6 +1423,7 @@ test('cloud onboarding imports a separate profile without borrowing source or me
   const kit=harness(xtreamRoute), owner=await profile(kit,'Existing local');
   await source(kit,cloudSource());
   const item={id:'500',kind:'movie',title:'Local favorite',extra:{}};
+  kit.supporter(true);
   await kit.api.query('favorites.toggle',{sourceId:remoteSource,item});await positionSnapshot(kit,item,64);
   await kit.api.query('settings.set',{settings:{profilePickerStartup:'always'}});
   await kit.userState.update(state=>{const rows=JSON.parse(state.local_profiles_v1);
@@ -1325,10 +1443,11 @@ test('cloud onboarding imports a separate profile without borrowing source or me
   assert.deepEqual(stored.find(row=>row.id===owner.id),original);
   assert.equal(stored.length,1);
   assert.deepEqual(JSON.parse(kit.userState.get('cloud_profile_snapshots_v1'))[remoteProfile].metadata,{provider:'tmdb',tmdbApiKey:'remote-tmdb'});
-  assert.deepEqual(imported.favorites,[]);assert.deepEqual(imported.history,[]);assert.deepEqual(imported.settings,{profilePickerStartup:'always'});
+  assert.equal(Object.hasOwn(imported,'favorites'),false);assert.deepEqual(imported.history,[]);assert.deepEqual(imported.settings,{profilePickerStartup:'always'});
   await kit.api.query('profiles.select',{id:owner.id});
   assert.equal((await kit.api.query('sources.list'))[0].fields.password,'local-pass');
   assert.equal((await kit.api.query('sources.list'))[0].fields.epgUrls,'https://private-guide2.fixture/xml');
+  cloud.supported=true;
   assert.equal((await kit.api.query('favorites.list')).items[0].item.title,'Local favorite');
   assert.equal((await kit.api.query('resume.get',{sourceId:remoteSource,item})).position,64);
   assert.equal((await kit.api.query('settings.get')).settings.profilePickerStartup,'always');
@@ -1338,6 +1457,7 @@ test('same-ID local and cloud profiles keep separate snapshots and buckets acros
   const kit=harness(xtreamRoute),owner=await profile(kit,'Local collision');
   await source(kit,cloudSource());
   const localItem={id:'500',kind:'movie',title:'Local favorite',extra:{}},cloudItem={id:'501',kind:'movie',title:'Cloud favorite',extra:{}};
+  kit.supporter(true);
   await kit.api.query('favorites.toggle',{sourceId:remoteSource,item:localItem});await positionSnapshot(kit,localItem,64);
   await kit.api.query('settings.set',{settings:{profilePickerStartup:'always'}});
   const localBytes=kit.userState.get('local_profiles_v1'),cloud=await attachCloud(kit,{activeProfileId:owner.id});
@@ -1353,10 +1473,11 @@ test('same-ID local and cloud profiles keep separate snapshots and buckets acros
   assert.equal(kit.userState.get('local_profiles_v1'),localBytes);assert.equal(kit.userState.get('active_local_profile_id'),null);
   await kit.api.query('sources.update',{config:{id:remoteSource,kind:'xtream',label:'Cloud edited',fields:{password:'cloud-edited-password'}}});
   await kit.api.query('settings.set',{settings:{profilePickerStartup:'off'}});
+  cloud.supported=true;
   await kit.api.query('favorites.toggle',{sourceId:remoteSource,item:cloudItem});await positionSnapshot(kit,cloudItem,42);
   const loaded=await kit.api.query('sources.load',{id:remoteSource});
   await kit.api.query('playback.play',{sourceId:remoteSource,channel:loaded.channels[0]});await kit.api.query('playback.stop');
-  cloud.supported=true;await kit.api.query('pairing.push',{profileId:owner.id});
+  await kit.api.query('pairing.push',{profileId:owner.id});
   const pushed=cloud.calls.filter(call=>call.url.endsWith('/push_sources')).at(-1).body.p_sources[0];
   assert.equal(pushed.secret.payload.password,'cloud-edited-password');
   assert.deepEqual(cloud.calls.filter(call=>call.url.endsWith('/push_playback_positions')).at(-1).body.p_changes.map(row=>row.item_id),['501']);
@@ -1522,9 +1643,10 @@ test('actual cloud push preserves SQL favorite identities and emits supporter re
   const kit=harness(xtreamRoute), cloud=await attachCloud(kit);await profile(kit,'Cloud push');
   await source(kit,cloudSource());
   const movie={id:'500',title:'Film',kind:'movie',categoryId:'movies',extra:{}};
+  cloud.supported=true;
   await kit.api.query('favorites.toggle',{sourceId:remoteSource,item:movie});
   await kit.api.query('favorites.toggle',{sourceId:remoteSource,channel:{id:'11',name:'Live'}});
-  await positionSnapshot(kit,movie);cloud.supported=true;
+  await positionSnapshot(kit,movie);
   await kit.api.query('pairing.push',{profileId:remoteProfile});
   assert.deepEqual(cloud.calls.find(call=>call.url.endsWith('/push_favorites')).body.p_favorites,[
     {source_id:remoteSource,kind:'movie',item_id:'500'},{source_id:remoteSource,kind:'live',item_id:'11'}]);
@@ -1560,6 +1682,7 @@ test('cloud live favorite placeholders remain channels through playback/history/
   cloud.secrets={sources:{[remoteSource]:{format:0,payload:{username:'fixture-user',password:'fixture-pass'}}},metadata:null};
   cloud.profile.favorites=[{source_id:remoteSource,kind:'live',item_id:'999'}];
   await kit.api.query('pairing.pull',{profileId:remoteProfile});
+  cloud.supported=true;
   const row=(await kit.api.query('favorites.list')).items[0];
   assert.equal(row.item,null);assert.equal(row.channel.id,'999');
   await kit.api.query('playback.play',{sourceId:remoteSource,channel:row.channel});

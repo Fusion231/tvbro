@@ -10,7 +10,17 @@ import 'package:iptvs/sources/source.dart';
 
 class _MappingRepo extends LibraryRepository {
   final saved = <EpgChannelOverride>[];
-  _MappingRepo(AppDatabase db) : super(source: DemoSource(), db: db);
+  final batches = <List<EpgChannelOverride>>[];
+  final Map<String, bool> coverage;
+  final DateTime? latestStop;
+  @override
+  final bool lastEpgRefreshFailed;
+  _MappingRepo(
+    AppDatabase db, {
+    this.coverage = const {},
+    this.latestStop,
+    this.lastEpgRefreshFailed = false,
+  }) : super(source: DemoSource(), db: db);
 
   @override
   Future<List<EpgGuideChannel>> readEpgGuideChannels() async => const [
@@ -26,11 +36,23 @@ class _MappingRepo extends LibraryRepository {
   Future<List<EpgChannelOverride>> readEpgMappings() async => const [];
 
   @override
+  Future<({Map<String, bool> channels, DateTime? latestStop})>
+  readEpgCoverage() async => (channels: coverage, latestStop: latestStop);
+
+  @override
   Future<void> setEpgMapping(
     EpgChannelOverride mapping, {
     List<Channel>? channels,
   }) async {
     saved.add(mapping);
+  }
+
+  @override
+  Future<void> setEpgMappings(
+    List<EpgChannelOverride> mappings, {
+    List<Channel>? channels,
+  }) async {
+    batches.add(mappings);
   }
 }
 
@@ -40,6 +62,43 @@ void main() {
   late AppDatabase db;
   setUp(() async => db = await AppDatabase.openAt(':memory:'));
   tearDown(() => db.close());
+
+  testWidgets('EPG coverage filters out channels with a current programme', (
+    tester,
+  ) async {
+    final repo = _MappingRepo(
+      db,
+      coverage: const {'live': true, 'later': false},
+      latestStop: DateTime(2026, 10, 22, 12, 30),
+      lastEpgRefreshFailed: true,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EpgMappingScreen(
+          repo: repo,
+          channels: const [
+            Channel(id: 'live', name: 'Current TV'),
+            Channel(id: 'later', name: 'Later TV'),
+            Channel(id: 'none', name: 'Empty TV'),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Current TV'), findsOneWidget);
+    expect(find.textContaining('Latest cached programme ends'), findsOneWidget);
+    expect(find.text('Last EPG refresh failed.'), findsOneWidget);
+    expect(
+      find.textContaining('Programmes saved for other times'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('No cached programmes'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('epg.missingOnly')));
+    await tester.pump();
+    expect(find.text('Current TV'), findsNothing);
+    expect(find.text('Later TV'), findsOneWidget);
+    expect(find.text('Empty TV'), findsOneWidget);
+  });
 
   testWidgets('choosing a guide candidate requires Save before persisting', (
     tester,
@@ -53,7 +112,11 @@ void main() {
       MaterialApp(
         home: EpgMappingScreen(
           repo: repo,
-          channels: const [Channel(id: 'stable', name: 'Discovery HD')],
+          channels: const [
+            Channel(id: 'stable', name: 'Discovery HD'),
+            Channel(id: 'variant', name: 'Discovery FHD'),
+            Channel(id: 'unselected', name: 'Discovery 4K'),
+          ],
           initialChannelId: 'stable',
         ),
       ),
@@ -90,6 +153,24 @@ void main() {
     expect(repo.saved.single.channelId, 'stable');
     expect(repo.saved.single.guideId, 'guide');
     expect(repo.saved.single.guideChannelId, 'discovery');
+
+    final batch = find.byKey(const ValueKey('epg.saveBatch'));
+    await tester.ensureVisible(batch);
+    await tester.tap(batch);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discovery FHD'));
+    await tester.pump();
+    expect(repo.batches, isEmpty);
+    await tester.tap(find.text('Save for 2 channels'));
+    await tester.pumpAndSettle();
+    expect(repo.batches.single.map((row) => row.channelId), [
+      'stable',
+      'variant',
+    ]);
+    expect(
+      repo.batches.single.every((row) => row.guideChannelId == 'discovery'),
+      isTrue,
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

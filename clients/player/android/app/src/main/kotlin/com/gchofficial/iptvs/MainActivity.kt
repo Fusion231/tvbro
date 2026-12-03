@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
 import com.gchofficial.iptvs.player.DebugCounters
 import com.gchofficial.iptvs.player.isTelevisionDevice
@@ -42,6 +43,13 @@ class MainActivity : FlutterActivity() {
     private var supporterBilling: SupporterBilling? = null
     private var networkStatusChannel: NetworkStatusChannel? = null
     private var keyboardVisible = false
+    private var multiViewSystemUiState: MultiViewSystemUiState? = null
+
+    private data class MultiViewSystemUiState(
+        val statusBarsVisible: Boolean,
+        val navigationBarsVisible: Boolean,
+        val systemBarsBehavior: Int,
+    )
 
     /**
      * Answers the `iptvs/device` channel's `isTelevision`, which two Dart
@@ -155,6 +163,10 @@ class MainActivity : FlutterActivity() {
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "iptvs/preview_view",
             PreviewViewFactory(),
+        )
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "iptvs/multiview_video",
+            MultiViewViewFactory(flutterEngine.dartExecutor.binaryMessenger),
         )
 
         // Drives the shared preview engine (see SharedEngine). Separate channel
@@ -297,6 +309,7 @@ class MainActivity : FlutterActivity() {
                         putExtra(HdrPlayerActivity.EXTRA_TITLE, args["title"] as? String ?: "")
                         putExtra(HdrPlayerActivity.EXTRA_APP_LANGUAGE, args["appLanguage"] as? String ?: "en")
                         putExtra(HdrPlayerActivity.EXTRA_IS_LIVE, args["isLive"] as? Boolean ?: false)
+                        putExtra(HdrPlayerActivity.EXTRA_SHOW_MULTIVIEW, args["showMultiView"] as? Boolean ?: false)
                         // Seamless handoff: adopt the shared preview engine already
                         // playing this stream instead of reloading it.
                         putExtra(
@@ -540,6 +553,14 @@ class MainActivity : FlutterActivity() {
                         ) "$packageName|$id" else null,
                     )
                 }
+                "setMultiViewFullscreen" -> {
+                    val fullscreen = call.arguments as? Boolean
+                    if (fullscreen == null) {
+                        result.error("bad_args", "Fullscreen state must be a boolean", null)
+                    } else {
+                        result.success(setMultiViewFullscreen(fullscreen))
+                    }
+                }
                 "getBootAutostart" -> result.success(
                     mapOf(
                         "enabled" to BootAutostart.isEnabled(this),
@@ -681,6 +702,46 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun setMultiViewFullscreen(fullscreen: Boolean): Boolean {
+        if (isTelevision()) return false
+        return try {
+            val decor = window.decorView
+            val controller = WindowInsetsControllerCompat(window, decor)
+            if (fullscreen) {
+                if (multiViewSystemUiState == null) {
+                    val insets = ViewCompat.getRootWindowInsets(decor)
+                    multiViewSystemUiState = MultiViewSystemUiState(
+                        statusBarsVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) ?: true,
+                        navigationBarsVisible = insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) ?: true,
+                        systemBarsBehavior = controller.systemBarsBehavior,
+                    )
+                }
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                val previous = multiViewSystemUiState ?: return true
+                controller.systemBarsBehavior = previous.systemBarsBehavior
+                if (previous.statusBarsVisible) {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                }
+                if (previous.navigationBarsVisible) {
+                    controller.show(WindowInsetsCompat.Type.navigationBars())
+                } else {
+                    controller.hide(WindowInsetsCompat.Type.navigationBars())
+                }
+                multiViewSystemUiState = null
+            }
+            // Keep the existing keyboard insets observer in the same position.
+            ViewCompat.requestApplyInsets(decor)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
     /**
      * Asks the Dart player route for a freshly resolved live locator and hands
      * the raw reply to [onReply] — `{url, headers}` on success, **null** for
@@ -763,6 +824,18 @@ class MainActivity : FlutterActivity() {
     fun requestZap(command: String) {
         if (!::nativeHdrChannel.isInitialized) return
         nativeHdrChannel.invokeMethod("nativeZap", mapOf("command" to command))
+    }
+
+    fun requestFavorite(openId: Long, favorite: Boolean, onReply: (Boolean?) -> Unit) {
+        if (!::nativeHdrChannel.isInitialized) { onReply(null); return }
+        nativeHdrChannel.invokeMethod(
+            "nativeFavorite", mapOf("nativeOpenId" to openId, "favorite" to favorite),
+            object : MethodChannel.Result {
+                override fun success(result: Any?) = onReply(result as? Boolean)
+                override fun error(code: String, message: String?, details: Any?) = onReply(null)
+                override fun notImplemented() = onReply(null)
+            },
+        )
     }
 
     fun requestPlaybackSettings(state: Map<String, Any>, onReply: (Any?) -> Unit) {
@@ -876,12 +949,15 @@ class MainActivity : FlutterActivity() {
                 data?.takeIf { it.hasExtra("nativeOpenId") }?.let {
                     put("nativeOpenId", it.getLongExtra("nativeOpenId", 0L))
                 }
-                if (positionMs >= 0L && durationMs > 0L) {
+                if (positionMs >= 0L) {
                     put("positionMs", positionMs)
-                    put("durationMs", durationMs)
+                    if (durationMs > 0L) put("durationMs", durationMs)
                 }
-                data?.takeIf { it.hasExtra(HdrPlayerActivity.RESULT_FAVORITE) }?.let { result ->
-                    put("favorite", result.getBooleanExtra(HdrPlayerActivity.RESULT_FAVORITE, false))
+                if (data?.getBooleanExtra(HdrPlayerActivity.RESULT_OPEN_MULTIVIEW, false) == true) {
+                    put("openMultiView", true)
+                }
+                if (data?.hasExtra(HdrPlayerActivity.RESULT_FAVORITE_AFTER_SUPPORTER) == true) {
+                    put("favoriteAfterSupporter", data.getBooleanExtra(HdrPlayerActivity.RESULT_FAVORITE_AFTER_SUPPORTER, false))
                 }
                 data?.getStringExtra(HdrPlayerActivity.RESULT_ASPECT)?.let {
                     put("aspect", it)

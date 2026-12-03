@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 
 import '../data/device_class.dart';
+import '../data/provider_image_cache.dart';
 import '../sources/source.dart';
 import '../l10n/app_localizations.dart';
 import '../theme.dart';
@@ -13,6 +15,7 @@ import '../widgets/favorite_controls.dart';
 import '../widgets/focusable_card.dart';
 import '../widgets/image_utils.dart';
 import '../widgets/source_error_view.dart';
+import 'category_sidebar_row.dart';
 import 'live_focus_coordinator.dart';
 import 'live_preview_controller.dart';
 import 'epg_grid_screen.dart';
@@ -230,7 +233,7 @@ class LiveLayoutMetrics {
               ? 44
               : (kCategoryRowExtent * scale).clamp(40, kCategoryRowExtent)) *
           text,
-      outerPadding: (12 * scale).clamp(8, 12),
+      outerPadding: television ? 0 : (12 * scale).clamp(8, 12),
       paneGap: (12 * scale).clamp(8, 12),
       panelPadding: (14 * scale).clamp(10, 14) * text,
       titleSize: television ? 22 : (24 * scale).clamp(20, 24),
@@ -645,7 +648,7 @@ class LiveTabView extends StatelessWidget {
     // TVs reserve most of the width for channel names and the guide. Desktop
     // rails can grow without changing the selection model's fixed row extent.
     final categoryPaneWidth = isTelevision
-        ? (size.width * 0.22).clamp(176.0, 248.0)
+        ? (size.width * 0.22).clamp(184.0, 248.0)
         : (metrics.categoryPaneWidth +
                   (size.width - 960).clamp(0.0, 400.0) * 0.15)
               .clamp(240.0, 300.0)
@@ -810,17 +813,38 @@ class _LiveCategoryPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final items = <({String? id, String label})>[
-      (id: null, label: tr('All channels')),
-      ...categories.map((category) => (id: category.id, label: category.title)),
-    ];
     var activeCategoryLabel = tr('All channels');
     for (final category in categories) {
       if (category.id == selectedCategoryId) {
-        activeCategoryLabel = category.title;
+        activeCategoryLabel = categorySidebarLabel(category.title).title;
         break;
       }
     }
+
+    Widget buildRow(int index) {
+      final category = index == 0 ? null : categories[index - 1];
+      final id = category?.id;
+      final label = category?.title ?? tr('All channels');
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: kCategoryRowGap),
+        child: CategorySidebarRow(
+          id: id,
+          label: label,
+          semanticsLabel: tr('{label}, {position} of {total}', {
+            'label': label,
+            'position': index + 1,
+            'total': categories.length + 1,
+          }),
+          selected: id == selectedCategoryId,
+          focused: focusNode.hasFocus && index == selectedIndex,
+          onTap: () {
+            onSelectIndex(index);
+            onSelected(id);
+          },
+        ),
+      );
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: isTelevision ? Colors.transparent : AppColors.panel,
@@ -909,29 +933,19 @@ class _LiveCategoryPane extends StatelessWidget {
             child: Focus(
               focusNode: focusNode,
               onKeyEvent: onKey,
-              child: ListView.builder(
-                controller: scrollController,
-                itemExtent: rowExtent,
-                itemCount: items.length,
-                semanticChildCount: items.length,
-                itemBuilder: (context, i) {
-                  final item = items[i];
-                  return IndexedSemantics(
-                    index: i,
-                    child: _CategoryRow(
-                      label: item.label,
-                      active: item.id == selectedCategoryId,
-                      cursor: i == selectedIndex,
-                      listFocused: focusNode.hasFocus,
-                      position: i + 1,
-                      total: items.length,
-                      onTap: () {
-                        onSelectIndex(i);
-                        onSelected(item.id);
-                      },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: rowExtent, child: buildRow(0)),
+                  Expanded(
+                    child: ListView.builder(
+                      controller: scrollController,
+                      itemExtent: rowExtent,
+                      itemCount: categories.length,
+                      itemBuilder: (context, index) => buildRow(index + 1),
                     ),
-                  );
-                },
+                  ),
+                ],
               ),
             ),
           ),
@@ -941,136 +955,12 @@ class _LiveCategoryPane extends StatelessWidget {
   }
 }
 
-/// Pointer-hover fill for the two live lists.
-///
-/// Hover used to be `InkWell(hoverColor: AppColors.panelHi)` inside a
-/// *transparent* `Material`, with the row's own `AnimatedContainer` painting an
-/// opaque fill over the exact same bounds — the ink splash was drawn and then
-/// completely occluded, so hover was invisible on both lists. It is now driven
-/// by the container's colour instead, and deliberately sits *between* the
-/// resting panel and the selection cursor's `panelHi`: a hovered row must not
-/// impersonate the D-pad cursor, which is the only thing OK acts on.
+/// A hovered channel is dimmer than the D-pad cursor.
 final Color _kRowHoverFill = Color.lerp(
   AppColors.panel,
   AppColors.panelHi,
   0.5,
 )!;
-
-class _CategoryRow extends StatefulWidget {
-  final String label;
-
-  /// This category is the active filter.
-  final bool active;
-
-  /// The D-pad cursor is on this row.
-  final bool cursor;
-
-  /// The sidebar currently owns the D-pad (see [_ChannelTile.listFocused]).
-  final bool listFocused;
-  final int position;
-  final int total;
-  final VoidCallback onTap;
-
-  const _CategoryRow({
-    required this.label,
-    required this.active,
-    required this.cursor,
-    required this.listFocused,
-    required this.position,
-    required this.total,
-    required this.onTap,
-  });
-
-  @override
-  State<_CategoryRow> createState() => _CategoryRowState();
-}
-
-class _CategoryRowState extends State<_CategoryRow> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final label = widget.label;
-    final active = widget.active;
-    final cursor = widget.cursor;
-    final onTap = widget.onTap;
-    final focused = cursor && widget.listFocused;
-    return Semantics(
-      label: tr('{label}, {position} of {total}', {
-        'label': label,
-        'position': widget.position,
-        'total': widget.total,
-      }),
-      button: true,
-      selected: active,
-      onTap: onTap,
-      excludeSemantics: true,
-      child: Padding(
-        // Only [kCategoryRowGap] per side (was 3): the extent is 48, so the
-        // row's own hit area stays at the 44 px pointer-target minimum.
-        padding: const EdgeInsets.symmetric(vertical: kCategoryRowGap),
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            canRequestFocus: false,
-            borderRadius: BorderRadius.circular(AppRadius.tile),
-            onHover: (hovered) {
-              if (hovered != _hovered) setState(() => _hovered = hovered);
-            },
-            onTap: onTap,
-            child: AnimatedContainer(
-              duration: appMotion(context, const Duration(milliseconds: 120)),
-              decoration: BoxDecoration(
-                color: focused
-                    ? AppColors.accent.withValues(alpha: 0.12)
-                    : cursor
-                    ? AppColors.panelHi
-                    : _hovered
-                    ? _kRowHoverFill
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.tile),
-                border: Border.all(
-                  color: focused ? AppColors.accent : Colors.transparent,
-                  width: 2,
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              alignment: Alignment.centerLeft,
-              child: Row(
-                children: [
-                  Container(
-                    width: 4,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: active ? AppColors.accent : Colors.transparent,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: isTelevision ? 2 : 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: active || cursor
-                            ? AppColors.textHi
-                            : AppColors.textLo,
-                        fontSize: isTelevision ? 14 : 15,
-                        height: isTelevision ? 1.15 : null,
-                        fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _LivePreviewPanel extends StatelessWidget {
   final Channel channel;
@@ -1704,7 +1594,7 @@ class PhonePreviewSheet extends StatefulWidget {
   final Programme? now;
   final Programme? next;
   final bool favorite;
-  final VoidCallback onToggleFavorite;
+  final Future<bool> Function() onToggleFavorite;
   final VoidCallback onPlay;
 
   /// Opens catch-up; null when the channel has no archive.
@@ -1728,6 +1618,7 @@ class PhonePreviewSheet extends StatefulWidget {
 
 class _PhonePreviewSheetState extends State<PhonePreviewSheet> {
   bool _buffering = false;
+  bool _changingFavorite = false;
   late bool _favorite = widget.favorite;
   StreamSubscription<bool>? _bufferingSub;
 
@@ -1856,9 +1747,15 @@ class _PhonePreviewSheetState extends State<PhonePreviewSheet> {
                             ),
                           FavoriteButton(
                             favorite: _favorite,
-                            onPressed: () {
-                              setState(() => _favorite = !_favorite);
-                              widget.onToggleFavorite();
+                            onPressed: () async {
+                              if (_changingFavorite) return;
+                              _changingFavorite = true;
+                              try {
+                                final favorite = await widget.onToggleFavorite();
+                                if (mounted) setState(() => _favorite = favorite);
+                              } finally {
+                                _changingFavorite = false;
+                              }
                             },
                           ),
                         ],
@@ -1918,6 +1815,66 @@ class _PhonePreviewSheetState extends State<PhonePreviewSheet> {
 /// A channel row. **Not focusable** — the list's single focus node owns the
 /// D-pad and this row simply draws the cursor when it's the selected index (see
 /// [LiveFocusCoordinator]). It stays tappable/long-pressable for touch + mouse.
+/// A Live channel row for a separate, read-only browser such as MultiView.
+/// The row keeps the same logo, programme and progress presentation as Live.
+class LiveChannelRow extends StatelessWidget {
+  final Channel channel;
+  final Programme? now;
+  final Programme? next;
+  final bool favorite;
+  final bool enabled;
+  final int position;
+  final int total;
+  final LiveLayoutMetrics metrics;
+  final bool cursor;
+  final bool listFocused;
+  final bool showChannelNumber;
+  final Widget? trailing;
+  final String? stateLabel;
+  final VoidCallback onTap;
+
+  const LiveChannelRow({
+    super.key,
+    required this.channel,
+    required this.now,
+    required this.next,
+    required this.favorite,
+    required this.enabled,
+    required this.position,
+    required this.total,
+    required this.metrics,
+    required this.cursor,
+    required this.listFocused,
+    required this.showChannelNumber,
+    required this.onTap,
+    this.trailing,
+    this.stateLabel,
+  });
+
+  @override
+  Widget build(BuildContext context) => _ChannelTile(
+    channel: channel,
+    now: now,
+    next: next,
+    favorite: favorite,
+    enabled: enabled,
+    position: position,
+    total: total,
+    metrics: metrics,
+    cursor: cursor,
+    favoriteCursor: false,
+    listFocused: listFocused,
+    previewing: false,
+    onTap: onTap,
+    onToggleFavorite: () {},
+    showFavoriteButton: false,
+    showChannelNumber: showChannelNumber,
+    cacheOnlyLogo: true,
+    trailing: trailing,
+    stateLabel: stateLabel,
+  );
+}
+
 class _ChannelTile extends StatefulWidget {
   final Channel channel;
   final Programme? now;
@@ -1956,6 +1913,11 @@ class _ChannelTile extends StatefulWidget {
   /// so a row that grows by a line breaks index→offset for the whole list.
   final String? sourceLabel;
   final VoidCallback onTap;
+  final bool showFavoriteButton;
+  final bool showChannelNumber;
+  final bool cacheOnlyLogo;
+  final Widget? trailing;
+  final String? stateLabel;
 
   /// Tap on the star cell (touch/mouse) — toggles this channel's favorite.
   final VoidCallback onToggleFavorite;
@@ -1976,6 +1938,11 @@ class _ChannelTile extends StatefulWidget {
     required this.previewing,
     required this.onTap,
     required this.onToggleFavorite,
+    this.showFavoriteButton = true,
+    this.showChannelNumber = false,
+    this.cacheOnlyLogo = false,
+    this.trailing,
+    this.stateLabel,
     this.sourceLabel,
     this.onLongPress,
   });
@@ -2031,6 +1998,7 @@ class _ChannelTileState extends State<_ChannelTile> {
     }
     if (current != null) label.write(', ${nowProgrammeLabel(current)}');
     if (upcoming != null) label.write(', ${nextProgrammeLabel(upcoming)}');
+    if (widget.stateLabel case final state?) label.write(', $state');
     label.write(
       ', ${tr('{position} of {total}', {'position': widget.position, 'total': widget.total})}',
     );
@@ -2045,7 +2013,9 @@ class _ChannelTileState extends State<_ChannelTile> {
       selected: cursor,
       enabled: enabled,
       onTap: enabled ? onTap : null,
-      customSemanticsActions: {favoriteAction: onToggleFavorite},
+      customSemanticsActions: widget.showFavoriteButton
+          ? {favoriteAction: onToggleFavorite}
+          : const {},
       excludeSemantics: true,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
@@ -2098,9 +2068,21 @@ class _ChannelTileState extends State<_ChannelTile> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    if (widget.showChannelNumber && channel.number != null) ...[
+                      Text(
+                        channel.number.toString().padLeft(2, '0'),
+                        style: const TextStyle(
+                          color: AppColors.textLo,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     _Logo(
                       channel: channel,
                       size: metrics.logoSize(widget.now != null),
+                      showNumber: !widget.showChannelNumber,
+                      cacheOnly: widget.cacheOnlyLogo,
                     ),
                     SizedBox(width: metrics.compact ? 10 : 12),
                     // **The text column is laid out unconstrained and clipped.**
@@ -2258,79 +2240,83 @@ class _ChannelTileState extends State<_ChannelTile> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    // Always-visible favorite star: a touch target on every row,
-                    // and the D-pad's intra-row favorite column when
-                    // [favoriteCursor] holds the cursor.
-                    //
-                    // The hit area is [LiveLayoutMetrics.favoriteTargetSize] —
-                    // 44 px wherever a pointer is plausible, because on a phone
-                    // this sits beside a row whose tap starts *fullscreen
-                    // playback*, and a 32 px miss is an accidental channel
-                    // change. The compact (Android TV, remote-only) row is
-                    // 56 px tall and can't hold 44, so it keeps 32. The
-                    // decorated cell inside stays its natural size, so the
-                    // accent ring doesn't balloon with the target.
-                    //
-                    // **The ring is painted, not laid out** — same reason as the
-                    // row body's, and here it was load-bearing rather than
-                    // cosmetic. As a `decoration` border it *added* 4 px to the
-                    // cell (20 icon + 12 padding + 4 border = 36), which fits
-                    // the 44 px target but not the ten-foot 32 px one: the
-                    // `Center` above then squeezed the cell back to 32, the
-                    // `Icon` collapsed 20 → 16, and a 20 px glyph paints from
-                    // the *top-left* of the box it overflows — so on a TV the
-                    // star sat ~2 px down and right of the ring drawn around it.
-                    // With the ring in `foregroundDecoration` the cell is 32 in
-                    // both states, fits the ten-foot target exactly, and the
-                    // glyph stays centred.
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onToggleFavorite,
-                      child: SizedBox.square(
-                        dimension: metrics.favoriteTargetSize,
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(
-                              color: favoriteCursor && listFocused
-                                  ? AppColors.panelHi
-                                  : null,
-                              borderRadius: BorderRadius.circular(
-                                AppRadius.tile,
+                    if (widget.showFavoriteButton) ...[
+                      const SizedBox(width: 8),
+                      // Always-visible favorite star: a touch target on every row,
+                      // and the D-pad's intra-row favorite column when
+                      // [favoriteCursor] holds the cursor.
+                      //
+                      // The hit area is [LiveLayoutMetrics.favoriteTargetSize] —
+                      // 44 px wherever a pointer is plausible, because on a phone
+                      // this sits beside a row whose tap starts *fullscreen
+                      // playback*, and a 32 px miss is an accidental channel
+                      // change. The compact (Android TV, remote-only) row is
+                      // 56 px tall and can't hold 44, so it keeps 32. The
+                      // decorated cell inside stays its natural size, so the
+                      // accent ring doesn't balloon with the target.
+                      //
+                      // **The ring is painted, not laid out** — same reason as the
+                      // row body's, and here it was load-bearing rather than
+                      // cosmetic. As a `decoration` border it *added* 4 px to the
+                      // cell (20 icon + 12 padding + 4 border = 36), which fits
+                      // the 44 px target but not the ten-foot 32 px one: the
+                      // `Center` above then squeezed the cell back to 32, the
+                      // `Icon` collapsed 20 → 16, and a 20 px glyph paints from
+                      // the *top-left* of the box it overflows — so on a TV the
+                      // star sat ~2 px down and right of the ring drawn around it.
+                      // With the ring in `foregroundDecoration` the cell is 32 in
+                      // both states, fits the ten-foot target exactly, and the
+                      // glyph stays centred.
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: onToggleFavorite,
+                        child: SizedBox.square(
+                          dimension: metrics.favoriteTargetSize,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: favoriteCursor && listFocused
+                                    ? AppColors.panelHi
+                                    : null,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.tile,
+                                ),
                               ),
-                            ),
-                            foregroundDecoration: favoriteCursor && listFocused
-                                ? BoxDecoration(
-                                    borderRadius: BorderRadius.circular(
-                                      AppRadius.tile,
-                                    ),
-                                    border: Border.all(
-                                      color: AppColors.accent,
-                                      width: 2,
-                                    ),
-                                  )
-                                : null,
-                            child: Icon(
-                              favorite
-                                  ? Icons.star_rounded
-                                  : Icons.star_outline_rounded,
-                              size: 20,
-                              color: favorite
-                                  ? AppColors.accent
-                                  : AppColors.textLo.withValues(alpha: 0.8),
+                              foregroundDecoration:
+                                  favoriteCursor && listFocused
+                                  ? BoxDecoration(
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadius.tile,
+                                      ),
+                                      border: Border.all(
+                                        color: AppColors.accent,
+                                        width: 2,
+                                      ),
+                                    )
+                                  : null,
+                              child: Icon(
+                                favorite
+                                    ? Icons.star_rounded
+                                    : Icons.star_outline_rounded,
+                                size: 20,
+                                color: favorite
+                                    ? AppColors.accent
+                                    : AppColors.textLo.withValues(alpha: 0.8),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                     const SizedBox(width: 8),
-                    Icon(
-                      widget.previewing
-                          ? Icons.play_circle_fill_rounded
-                          : Icons.play_arrow_rounded,
-                      color: enabled ? AppColors.accent : AppColors.textLo,
-                    ),
+                    widget.trailing ??
+                        Icon(
+                          widget.previewing
+                              ? Icons.play_circle_fill_rounded
+                              : Icons.play_arrow_rounded,
+                          color: enabled ? AppColors.accent : AppColors.textLo,
+                        ),
                   ],
                 ),
               ),
@@ -2345,7 +2331,14 @@ class _ChannelTileState extends State<_ChannelTile> {
 class _Logo extends StatefulWidget {
   final Channel channel;
   final double size;
-  const _Logo({required this.channel, required this.size});
+  final bool showNumber;
+  final bool cacheOnly;
+  const _Logo({
+    required this.channel,
+    required this.size,
+    this.showNumber = true,
+    this.cacheOnly = false,
+  });
 
   @override
   State<_Logo> createState() => _LogoState();
@@ -2353,11 +2346,38 @@ class _Logo extends StatefulWidget {
 
 class _LogoState extends State<_Logo> {
   late final DisposableBuildContext<_LogoState> _scrollContext;
+  Future<File?>? _cachedLogoFile;
 
   @override
   void initState() {
     super.initState();
     _scrollContext = DisposableBuildContext(this);
+    _loadCachedLogo();
+  }
+
+  @override
+  void didUpdateWidget(covariant _Logo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.channel.logo != widget.channel.logo ||
+        oldWidget.cacheOnly != widget.cacheOnly) {
+      _loadCachedLogo();
+    }
+  }
+
+  void _loadCachedLogo() {
+    final logo = widget.channel.logo;
+    _cachedLogoFile = widget.cacheOnly && logo != null && logo.isNotEmpty
+        ? _readCachedLogo(logo)
+        : null;
+  }
+
+  Future<File?> _readCachedLogo(String url) async {
+    try {
+      final cached = await providerImageCache.getFileFromCache(url);
+      return cached != null && await cached.file.exists() ? cached.file : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -2379,7 +2399,7 @@ class _LogoState extends State<_Logo> {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
-        widget.channel.number?.toString() ??
+        (widget.showNumber ? widget.channel.number?.toString() : null) ??
             (widget.channel.name.isEmpty
                 ? '?'
                 : widget.channel.name.characters.first),
@@ -2393,6 +2413,28 @@ class _LogoState extends State<_Logo> {
     final logo = widget.channel.logo;
     if (logo == null || logo.isEmpty || debugDisableNetworkChannelLogos) {
       return fallback;
+    }
+
+    if (widget.cacheOnly) {
+      return FutureBuilder<File?>(
+        future: _cachedLogoFile,
+        builder: (_, snapshot) {
+          final file = snapshot.data;
+          if (file == null) return fallback;
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.file(
+              file,
+              width: size,
+              height: size,
+              cacheWidth: cacheSize,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.low,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+          );
+        },
+      );
     }
 
     return ClipRRect(

@@ -512,6 +512,7 @@ class _EpisodeRepository extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
     requestedKinds.add(kind);
     if (kind != ContentKind.season && kind != ContentKind.episode) {

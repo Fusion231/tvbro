@@ -9,13 +9,13 @@ const acorn = require('acorn');
 
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const markup = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-const names = ['showScreen', 'showLanguage', 'renderLanguages', 'showProfiles', 'renderProfiles'];
+const names = ['showScreen', 'showLanguage', 'renderLanguages', 'saveLanguage', 'showProfiles', 'renderProfiles'];
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start, node.end)).join('\n');
 
 function harness() {
-  const nodes = {}, focused = [];
+  const nodes = {}, focused = [], calls = [];
   function element(tag, className, value) {
     const attributes = {}, children = [];
     return {tag, className, textContent:value, hidden:false, children,
@@ -47,16 +47,20 @@ function harness() {
   const env = {view, uiLanguage:'pl', suspendedDetails:null, detailsStart:null,
     searchTimer:null, guideScrollTimer:null, channelNowNextTimer:null, mediaSearchTimer:null,
     window:{clearTimeout() {}}, document:{querySelectorAll:() => screens, querySelector:() => element('header')},
-    byId, element, button:(label, className) => element('button', className, label),
+    byId, element, button(label, className, click) { return Object.assign(element('button', className, label), {click}); },
     clear(node) { while (node.firstChild) node.removeChild(node.firstChild); },
     text(node, value) { node.textContent = value; }, t:value => value, cap:() => true,
     core:{appLanguages:() => '[]'}, cancelPlayerZap() {}, cancelPreviewIdleTimer() {}, status() {}, scheduleArtwork() {},
+    applyUiLanguage(code) { env.uiLanguage = code; }, array:value => value || [],
+    routeAfterLanguage() { calls.push(['startup']); },
+    showSettings(key) { calls.push(['settings', key]); },
+    query(action, {code}) { calls.push([action, code]); return Promise.resolve({languageSelected:true, languageCode:code}); },
     focus(node) {
       focused.push({node, languageCount:byId('language-list').children.length,
         profileCount:byId('profile-list').children.length});
     }};
   vm.createContext(env); vm.runInContext(handlers, env);
-  return {env, view, byId, focused};
+  return {env, view, byId, focused, calls, settle:() => new Promise(resolve => setImmediate(resolve))};
 }
 
 test('initial library preparation exposes the four independent statuses and recovery actions', () => {
@@ -124,6 +128,40 @@ test('language entry keeps first-language and empty-list Continue fallbacks', ()
   kit.view.languages = []; kit.focused.length = 0; kit.env.showLanguage(false);
   assert.equal(kit.focused.length, 1);
   assert.equal(kit.focused[0].node, kit.byId('language-continue'));
+});
+
+test('one first-run language activation saves the code before advancing', async () => {
+  const kit = harness(); kit.env.showLanguage(false);
+  const english = kit.byId('language-list').firstChild;
+  english.click(); english.click();
+  assert.deepEqual(kit.calls, [['language.set', 'en']]);
+  assert.equal(kit.byId('language-continue').hidden, true);
+  await kit.settle();
+  assert.deepEqual(kit.calls, [['language.set', 'en'], ['startup']]);
+  assert.equal(kit.view.languageCode, 'en');
+  assert.equal(kit.view.languageSelected, true);
+});
+
+test('settings language selection previews and focuses Continue without saving', () => {
+  const kit = harness(); kit.env.showLanguage(true);
+  kit.byId('language-list').firstChild.click();
+  assert.equal(kit.env.uiLanguage, 'en');
+  assert.equal(kit.byId('language-continue').hidden, false);
+  assert.equal(kit.focused.at(-1).node, kit.byId('language-continue'));
+  assert.deepEqual(kit.calls, []);
+});
+
+test('an unsuccessful first-run save stays on the language list and allows retry', async () => {
+  const kit = harness(); kit.env.showLanguage(false);
+  const save = kit.env.query;
+  kit.env.query = () => Promise.reject(new Error('Write failed'));
+  kit.byId('language-list').firstChild.click(); await kit.settle();
+  assert.equal(kit.view.screen, 'language');
+  assert.equal(kit.focused.at(-1).node, kit.byId('language-list').firstChild);
+  assert.ok(kit.byId('language-error').textContent);
+  kit.env.query = save;
+  kit.byId('language-list').firstChild.click(); await kit.settle();
+  assert.deepEqual(kit.calls, [['language.set', 'en'], ['startup']]);
 });
 
 test('profile entry focuses the rendered first profile once and keeps Add profile fallback', () => {

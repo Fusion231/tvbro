@@ -113,7 +113,7 @@ async (page) => {
     return {channels:catalog.channels.length,profileRestored:true,favoritesRestored:true,persistentCryptoKey:true};
   }, saved);
   if (downloads.length !== downloadsBeforeRestart) throw Error('Restart discarded encrypted catalog cache and downloaded again');
-  await page.locator('#language-continue').click();
+  await page.locator('#language-list [aria-pressed="true"]').click();
   await page.locator('#home-view').waitFor({state:'visible'});
   await page.locator('#home-live').click();
   await page.locator('#catalog-view').waitFor({state:'visible'});

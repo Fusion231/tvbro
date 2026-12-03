@@ -126,10 +126,7 @@ class PlayerUiState(
     var muted by mutableStateOf(false)
     var speed by mutableStateOf(1.0f)
 
-    // Fill, matching every other surface (Dart `_aspectModeIndex`, Swift
-    // `.fill`). Crops to fill rather than letterboxing — identical to Fit
-    // whenever the picture and the screen share a shape, which is most viewing.
-    var aspect by mutableStateOf(AspectMode.Fill)
+    var aspect by mutableStateOf(AspectMode.Fit)
 
     // Live-edge sync: true while at the live edge, false once the user has paused
     // (and thus fallen behind). Drives the grey LIVE badge + the go-to-live button.
@@ -145,11 +142,7 @@ class PlayerUiState(
     var dvrPositionMs by mutableStateOf(0L)
     var dvrMessage by mutableStateOf("")
 
-    // Favorite toggle (live channels only). `canFavorite` gates the overlay star
-    // button; `isFavorite` is its current state. The Dart host owns the store —
-    // it seeds the initial value via an Intent extra and reads the final value
-    // back on exit (see HdrPlayerActivity.finish), so the channel list reflects
-    // the toggle on return without a live method channel from this Activity.
+    // The live player shows the favorite state confirmed by the Dart store.
     var canFavorite by mutableStateOf(false)
     var isFavorite by mutableStateOf(false)
 
@@ -169,6 +162,11 @@ class PlayerUiState(
      * does not, so the key ring's behaviour is unchanged.
      */
     var canZap by mutableStateOf(false)
+
+    /** Supporter VOD may continue as one of the Flutter MultiView slots. */
+    var showMultiView by mutableStateOf(false)
+
+    val showMultiViewButton: Boolean get() = showMultiView && !isLive && !inPip
 
     /**
      * Whether the control row offers the quick-list opener.

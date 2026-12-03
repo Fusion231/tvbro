@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../data/device_class.dart';
 import '../data/library_repository.dart';
 import '../data/load_token.dart';
 import '../data/media_info.dart';
@@ -400,7 +401,7 @@ class MediaTabView extends StatelessWidget {
     final railSliver = showRail
         ? SliverToBoxAdapter(
             child: _MediaPosterRail(
-              title: _supporterResumeLabel(tr('Continue watching')),
+              title: tr('Continue watching'),
               items: [for (final entry in continueWatching) entry.item],
               resumeEntries: {
                 for (final entry in continueWatching) entry.item.id: entry,
@@ -434,9 +435,7 @@ class MediaTabView extends StatelessWidget {
     // rotation; a 900x400 landscape phone has room for list rows but not for a
     // poster grid.
     final windowSize = MediaQuery.sizeOf(context);
-    final useGrid =
-        windowSize.width >= kMediaGridMinWidth &&
-        windowSize.height >= kMediaGridMinHeight;
+    final useGrid = usesMediaGrid(windowSize);
     final textBudget = mediaTileTextBudget(context);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1109,12 +1108,13 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
         : item.poster?.isNotEmpty == true
         ? item.poster
         : null;
-    final duration = _mediaDurationLabel(item.durationSeconds);
+    final duration = _mediaDurationLabel(MediaInfo.fromItem(item).durationSeconds);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final short = MediaQuery.sizeOf(context).height <= 600;
+          final shortTv = short && isTelevision;
           final compact = constraints.maxWidth < 680 || short;
           final inset = short
               ? 14.0
@@ -1193,7 +1193,9 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
                 ),
                 Container(
                   constraints: BoxConstraints(
-                    minHeight: short
+                    minHeight: shortTv
+                        ? 140
+                        : short
                         ? 180
                         : compact
                         ? 210
@@ -1212,28 +1214,30 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Container(
-                                width: 3,
-                                height: 15,
-                                color: AppColors.accent,
-                              ),
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Text(
-                                  tr('FROM YOUR LIBRARY'),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 2,
-                                    color: AppColors.textLo,
+                          if (!shortTv) ...[
+                            Row(
+                              children: [
+                                Container(
+                                  width: 3,
+                                  height: 15,
+                                  color: AppColors.accent,
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Text(
+                                    tr('FROM YOUR LIBRARY'),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 2,
+                                      color: AppColors.textLo,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          SizedBox(height: short ? 10 : 14),
+                              ],
+                            ),
+                            SizedBox(height: short ? 10 : 14),
+                          ],
                           Text(
                             item.title,
                             maxLines: 2,
@@ -1274,7 +1278,8 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
                                 _RatingBadge(rating: item.rating),
                             ],
                           ),
-                          if (item.description?.isNotEmpty == true) ...[
+                          if (!shortTv &&
+                              item.description?.isNotEmpty == true) ...[
                             SizedBox(height: short ? 10 : 14),
                             Text(
                               item.description!,
@@ -1413,17 +1418,85 @@ String _continueWatchingSemantics(ContinueWatchingEntry entry) {
   return parts.join(', ');
 }
 
+final _tmdbArtworkSize = RegExp(r'^w(\d+)(?:_and_h\d+_bestv2)?$');
+
+String _detailsArtworkUrl(MediaItem item, String url, int width) {
+  if (item.kind == ContentKind.movie) return url;
+  final uri = Uri.tryParse(url);
+  if (uri == null) return url;
+  if (uri.host == 'static.tvmaze.com') {
+    final metadata = item.extra['metadata'];
+    final tvmaze = metadata is Map ? metadata['tvmaze'] : null;
+    final image = tvmaze is Map ? tvmaze['image'] : null;
+    if (image is Map && image['medium'] == url && image['original'] is String) {
+      final original = image['original'] as String;
+      final originalUri = Uri.tryParse(original);
+      if (originalUri?.scheme == 'https' && originalUri?.host == uri.host) {
+        return original;
+      }
+    }
+    return url;
+  }
+  if (uri.host != 'image.tmdb.org' ||
+      (uri.scheme != 'https' && uri.scheme != 'http') ||
+      uri.hasPort ||
+      uri.hasQuery ||
+      uri.userInfo.isNotEmpty) {
+    return url;
+  }
+  final path = uri.pathSegments;
+  if (path.length != 4 || path[0] != 't' || path[1] != 'p' || path[3].isEmpty) {
+    return url;
+  }
+  final presentWidth = int.tryParse(
+    _tmdbArtworkSize.firstMatch(path[2])?.group(1) ?? '',
+  );
+  if (presentWidth == null || presentWidth >= width) return url;
+  final requestedWidth = const [185, 300, 500, 780, 1280]
+      .firstWhere((size) => size >= width, orElse: () => 1280);
+  if (requestedWidth <= presentWidth) return url;
+  return uri
+      .replace(scheme: 'https', pathSegments: ['t', 'p', 'w$requestedWidth', path[3]])
+      .toString();
+}
+
+Widget _detailsArtwork({
+  required MediaItem item,
+  required String url,
+  required int decodeWidth,
+  required Widget fallback,
+  double? width,
+  double? height,
+  Alignment alignment = Alignment.center,
+}) {
+  Widget load(String source) => CachedNetworkImage(
+    imageUrl: source,
+    width: width,
+    height: height,
+    fit: BoxFit.cover,
+    alignment: alignment,
+    memCacheWidth: decodeWidth,
+    placeholder: (_, _) => fallback,
+    errorWidget: (_, failedUrl, error) {
+      logImageFailure(error, failedUrl);
+      return source == url ? fallback : load(url);
+    },
+  );
+  return load(_detailsArtworkUrl(item, url, decodeWidth));
+}
+
 /// A landscape (16:9) artwork tile for episode rows — prefers
 /// [MediaItem.backdrop] (a proper cinematic still) and falls back to
 /// [MediaItem.poster] (often a video-frame screenshot for episodes), since
 /// either is landscape-shaped content, unlike [_Poster]'s portrait crop.
-class _Thumb extends StatelessWidget {
+class MediaThumbnail extends StatelessWidget {
   final MediaItem item;
   final double width;
   final double height;
   final bool preferPoster;
 
-  const _Thumb({
+  const MediaThumbnail({
+    super.key,
     required this.item,
     required this.width,
     required this.height,
@@ -1459,23 +1532,17 @@ class _Thumb extends StatelessWidget {
     if (image == null) return fallback;
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: CachedNetworkImage(
-        imageUrl: image,
+      child: _detailsArtwork(
+        item: item,
+        url: image,
         width: width,
         height: height,
-        fit: BoxFit.cover,
         // Width only — see [imageCacheSize]. Passing both dimensions decodes
         // the bitmap pre-distorted to this box's 16:9, which matters most
         // here: when a title has no backdrop this falls back to the *poster*,
         // and squashing 2:3 into 16:9 makes the entry unrecognisable.
-        memCacheWidth: imageCacheSize(context, width),
-        // Same widget for both states by design; the log is what tells them
-        // apart (see [logImageFailure]).
-        errorWidget: (_, url, error) {
-          logImageFailure(error, url);
-          return fallback;
-        },
-        placeholder: (_, _) => fallback,
+        decodeWidth: imageCacheSize(context, width),
+        fallback: fallback,
       ),
     );
   }
@@ -1606,6 +1673,7 @@ class MediaGridTile extends StatelessWidget {
   final String? debugLabel;
   final bool compact;
   final bool scrollOnFocus;
+  final bool highlighted;
 
   /// Fixed height reserved for the text under the poster
   /// ([mediaTileTextBudget]) — the same value the grid's `childAspectRatio`
@@ -1614,7 +1682,7 @@ class MediaGridTile extends StatelessWidget {
   /// with how much text each item happens to carry.
   final double textBudget;
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final VoidCallback? onFocusTabs;
 
   const MediaGridTile({
@@ -1629,6 +1697,7 @@ class MediaGridTile extends StatelessWidget {
     this.debugLabel,
     this.compact = false,
     this.scrollOnFocus = true,
+    this.highlighted = false,
     required this.textBudget,
     required this.onTap,
     this.onFocusTabs,
@@ -1640,6 +1709,9 @@ class MediaGridTile extends StatelessWidget {
     final subtitle = resume == null ? null : _continueWatchingSubtitle(resume);
     return FocusableCard(
       autofocus: autofocus,
+      highlighted: highlighted,
+      selected: highlighted ? true : null,
+      enabled: onTap != null,
       centerOnFocus: false,
       scrollOnFocus: scrollOnFocus,
       focusNode: focusNode,
@@ -1652,8 +1724,9 @@ class MediaGridTile extends StatelessWidget {
         if (item.year != null) item.year!,
         tr('{position} of {total}', {'position': position, 'total': total}),
         if (favorite) tr('Favorite'),
+        if (onTap == null) tr('Currently playing'),
       ].join(', '),
-      onTap: onTap,
+      onTap: onTap ?? () {},
       child: Padding(
         padding: const EdgeInsets.all(MediaGridMetrics.tilePadding),
         child: Column(
@@ -2103,10 +2176,13 @@ class MediaDetailsSheet extends StatefulWidget {
   final LibraryRepository repo;
   final MediaItem item;
   final bool favorite;
-  final VoidCallback onToggleFavorite;
+  final Future<bool> Function() onToggleFavorite;
   final VoidCallback? onPlay;
   final ValueChanged<MediaItem>? onChanged;
-  final Future<MediaItem> Function()? enrich;
+  final Future<({MediaItem item, Future<MediaItem> Function() enrich})>
+      Function()? loadProviderDetails;
+  final Future<({PlaybackPosition? resume, bool favorite})> Function()?
+      loadSavedState;
 
   /// Plays one episode picked from the series browser. Routed back through the
   /// screen's own play path (rather than pushing a player here) so the
@@ -2122,7 +2198,8 @@ class MediaDetailsSheet extends StatefulWidget {
     required this.onToggleFavorite,
     required this.onPlay,
     this.onChanged,
-    this.enrich,
+    this.loadProviderDetails,
+    this.loadSavedState,
     this.onPlayEpisode,
     this.onPlayEpisodeFromStart,
     this.resume,
@@ -2133,6 +2210,14 @@ class MediaDetailsSheet extends StatefulWidget {
   /// a Supporter resume action and surfaces [onPlayFromStart] beside it.
   final PlaybackPosition? resume;
   final VoidCallback? onPlayFromStart;
+
+  static bool usesCinematicDialog(BuildContext context) {
+    final window = MediaQuery.sizeOf(context);
+    return window.width >= (isTelevision ? 720 : 1150) &&
+        window.height >= (isTelevision ? 430 : 640) &&
+        window.aspectRatio >= 1.55 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 19;
+  }
 
   @override
   State<MediaDetailsSheet> createState() => _MediaDetailsSheetState();
@@ -2226,6 +2311,11 @@ class _M3uSeriesBackfillBannerState extends State<M3uSeriesBackfillBanner> {
 class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   late MediaItem _item = widget.item;
   late bool _favorite = widget.favorite;
+  bool _changingFavorite = false;
+  late PlaybackPosition? _resume = widget.resume;
+  bool _loadingSavedState = false;
+  bool _loadingProviderDetails = false;
+  bool _providerDetailsFailed = false;
   late Future<ExternalMetadata?> _metadataFuture = _loadMetadata();
   late Future<MediaLibrarySnapshot>? _seasonsFuture = _loadSeasonsIfNeeded();
   final Map<String, Future<MediaLibrarySnapshot>> _episodeFutures = {};
@@ -2238,8 +2328,27 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   final _trailerFocusNode = RoutedFocusNode('media.details.trailer');
   final _favoriteFocusNode = RoutedFocusNode('media.details.favorite');
   final _closeFocusNode = RoutedFocusNode('media.details.close');
+  final _focusPolicy = ReadingOrderTraversalPolicy(
+    requestFocusCallback: (node, {alignment, alignmentPolicy, duration, curve}) {
+      final target = node.context;
+      // These rows also reveal direct focus requests from accessibility tools.
+      if (target == null ||
+          target.findAncestorStateOfType<_MediaInformationEntryState>() != null) {
+        node.requestFocus();
+        return;
+      }
+      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+        node,
+        alignment: alignment,
+        alignmentPolicy: alignmentPolicy,
+        duration: appMotion(target, const Duration(milliseconds: 180)),
+        curve: Curves.easeOutCubic,
+      );
+    },
+  );
   final _episodesKey = GlobalKey();
   SeriesWatchProgress? _seriesProgress;
+  bool _seriesHistoryReady = false;
   MediaItem? _seriesContinuation;
   bool _seriesComplete = false;
   bool _preparingContinuation = false;
@@ -2250,10 +2359,13 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   @override
   void initState() {
     super.initState();
-    final enrich = widget.enrich;
-    if (enrich != null) {
-      _refreshingMetadata = true;
-      unawaited(_enrichDetails(enrich));
+    if (widget.loadProviderDetails != null) {
+      _loadingProviderDetails = true;
+      unawaited(_loadProviderDetails());
+    }
+    if (widget.loadSavedState != null) {
+      _loadingSavedState = true;
+      unawaited(_loadSavedState());
     }
     if (_item.kind == ContentKind.series) {
       widget.repo.m3uSeriesBackfill.addListener(_onM3uBackfillChanged);
@@ -2272,6 +2384,41 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
       }
     });
     if (complete) unawaited(_loadSeriesProgress(prepareNext: true));
+  }
+
+  Future<void> _loadSavedState() async {
+    try {
+      final saved = await widget.loadSavedState!();
+      if (!mounted) return;
+      _resume = saved.resume;
+      _favorite = saved.favorite;
+    } catch (_) {
+      // The catalog item can still be played if its saved state is unavailable.
+    } finally {
+      if (mounted) setState(() => _loadingSavedState = false);
+    }
+  }
+
+  Future<void> _loadProviderDetails() async {
+    try {
+      final details = await widget.loadProviderDetails!();
+      if (!mounted) return;
+      setState(() {
+        _loadingProviderDetails = false;
+        _refreshingMetadata = true;
+        _item = details.item;
+        _metadataFuture = _loadMetadata();
+      });
+      if (!_hasWikimediaMetadata) widget.onChanged?.call(_item);
+      await _enrichDetails(details.enrich);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadingProviderDetails = false;
+        _providerDetailsFailed = true;
+        _refreshingMetadata = false;
+      });
+    }
   }
 
   Future<void> _enrichDetails(Future<MediaItem> Function() enrich) async {
@@ -2312,17 +2459,16 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
       final progress = SeriesWatchProgress.fromEpisodes(episodes, positions);
       if (progress.latestEpisode == null) {
         if (!mounted || load != _seriesProgressLoad) return;
-        if (_seriesProgress?.latestEpisode != null) {
+        if (!_seriesHistoryReady || _seriesProgress?.latestEpisode != null) {
           if (_browseEpisodesFocusNode.hasFocus || _fromStartFocusNode.hasFocus) {
             _playFocusNode.requestFocus();
           }
           setState(() {
+            _seriesHistoryReady = true;
             _seriesProgress = progress;
             _seriesContinuation = null;
             _seriesComplete = false;
           });
-        } else {
-          _seriesProgress = progress;
         }
         return;
       }
@@ -2377,19 +2523,33 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
               !_hasResume(progress.positions[continuation?.id]))) {
         _playFocusNode.requestFocus();
       }
-      setState(() {
-        _seriesProgress = progress;
-        _seriesContinuation = continuation;
-        _seriesComplete = complete && progress.watchedCount == episodes.length;
-      });
-      if (prepareNext &&
+      final seriesComplete =
+          complete && progress.watchedCount == episodes.length;
+      final needsPreparation =
+          prepareNext &&
           latest != null &&
           continuation == null &&
-          !_seriesComplete) {
-        unawaited(_prepareSeriesContinuation(progress, seasons));
+          !seriesComplete;
+      setState(() {
+        if (!needsPreparation) _seriesHistoryReady = true;
+        _seriesProgress = progress;
+        _seriesContinuation = continuation;
+        _seriesComplete = seriesComplete;
+      });
+      if (needsPreparation && !_preparingContinuation) {
+        unawaited(
+          _prepareSeriesContinuation(progress, seasons).whenComplete(() {
+            if (mounted && !_seriesHistoryReady && load == _seriesProgressLoad) {
+              setState(() => _seriesHistoryReady = true);
+            }
+          }),
+        );
       }
     } catch (_) {
       // History must never block the existing season browser or playback.
+      if (mounted && load == _seriesProgressLoad && !_seriesHistoryReady) {
+        setState(() => _seriesHistoryReady = true);
+      }
     }
   }
 
@@ -2403,8 +2563,8 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
     if (index < 0) return;
     _preparingContinuation = true;
     try {
-      // Prepare only the watched season and its immediate successor. Unstarted
-      // series and further provider pages retain explicit, lazy browsing.
+      // Prepare only the watched season and its immediate successor. Further
+      // provider pages still load on request.
       _clearInheritedLoadToken();
       final page = await widget.repo.loadMedia(
         ContentKind.episode,
@@ -2434,17 +2594,20 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
     }
   }
 
-  /// Captured by `_SeriesBrowser.onFirstSeasonFocusNode` once the first
-  /// season header builds — see that field's doc comment.
-  FocusNode? _firstSeasonFocusNode;
+  FocusNode? _selectedSeasonFocusNode;
+
+  bool _focusSelectedSeason() {
+    final node = _selectedSeasonFocusNode;
+    if (node == null || node.context == null || !node.canRequestFocus) {
+      return false;
+    }
+    node.requestFocus();
+    _revealControl(node, true);
+    return true;
+  }
 
   void _showEpisodes() {
-    final node = _firstSeasonFocusNode;
-    if (node != null && node.context != null && node.canRequestFocus) {
-      node.requestFocus();
-      _revealControl(node, true);
-      return;
-    }
+    if (_focusSelectedSeason()) return;
     // Loading, empty and error states have no season focus target. Reveal
     // their section without moving focus to a control outside the viewport.
     final section = _episodesKey.currentContext;
@@ -2461,9 +2624,21 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   void _revealControl(FocusNode node, bool focused) {
     if (!focused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !node.hasFocus || node.context == null) return;
+      final target = node.context;
+      if (!mounted || !node.hasFocus || target == null) return;
+      final render = target.findRenderObject();
+      final viewport = render == null
+          ? null
+          : RenderAbstractViewport.maybeOf(render);
+      if (render != null && viewport != null && _scrollController.hasClients) {
+        final offset = _scrollController.offset;
+        if (offset >= viewport.getOffsetToReveal(render, 1).offset &&
+            offset <= viewport.getOffsetToReveal(render, 0).offset) {
+          return;
+        }
+      }
       Scrollable.ensureVisible(
-        node.context!,
+        target,
         alignment: 0.5,
         duration: appMotion(context, const Duration(milliseconds: 180)),
         curve: Curves.easeOutCubic,
@@ -2575,7 +2750,11 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   }
 
   Future<void> _refreshMetadata() async {
-    if (_refreshingMetadata || !_hasManualMetadataProvider) return;
+    if (_loadingProviderDetails ||
+        _refreshingMetadata ||
+        !_hasManualMetadataProvider) {
+      return;
+    }
     setState(() => _refreshingMetadata = true);
     try {
       final base = _hasWikimediaMetadata ? widget.item : _item;
@@ -2641,53 +2820,97 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   @override
   Widget build(BuildContext context) {
     final window = MediaQuery.sizeOf(context);
-    final fullScreen = window.width < kMediaSheetTwoColumnMinWidth;
+    final referencePanel = MediaDetailsSheet.usesCinematicDialog(context);
+    final fullScreen =
+        !referencePanel &&
+        (isTelevision || window.width < kMediaSheetTwoColumnMinWidth);
     final short = window.height <= 600;
-    final content = LayoutBuilder(
+    final body = LayoutBuilder(
       builder: (context, constraints) {
         final seasonsFuture = _seasonsFuture;
-        final inset = constraints.maxWidth < 680 ? 20.0 : 28.0;
+        final inset = referencePanel
+            ? 25.0
+            : (constraints.maxWidth < 680 ? 20.0 : 28.0);
         return Stack(
           children: [
             SingleChildScrollView(
+              key: const ValueKey('media.details.scroll'),
               controller: _scrollController,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _cinematicHeader(context, constraints.maxWidth, short),
+                  Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                          (_playFocusNode.hasFocus ||
+                              _browseEpisodesFocusNode.hasFocus ||
+                              _fromStartFocusNode.hasFocus ||
+                              _trailerFocusNode.hasFocus ||
+                              _favoriteFocusNode.hasFocus) &&
+                          _focusSelectedSeason()) {
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: _cinematicHeader(
+                      context,
+                      constraints.maxWidth,
+                      short,
+                      referencePanel,
+                    ),
+                  ),
                   Padding(
-                    padding: EdgeInsets.fromLTRB(inset, 14, inset, 24),
+                    padding: EdgeInsets.fromLTRB(
+                      inset,
+                      referencePanel ? 4 : 14,
+                      inset,
+                      referencePanel ? 12 : 24,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (seasonsFuture != null) ...[
-                          Text(
-                            tr('Episodes'),
-                            key: _episodesKey,
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 6),
+                          if (!referencePanel) ...[
+                            Text(
+                              tr('Episodes'),
+                              key: _episodesKey,
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
                           M3uSeriesBackfillBanner(
                             repo: widget.repo,
                             onRetryCompleted: _playFocusNode.requestFocus,
                           ),
                           _SeriesBrowser(
+                            key: referencePanel ? _episodesKey : null,
+                            referencePanel: referencePanel,
                             repo: widget.repo,
                             seasons: seasonsFuture,
+                            historyReady: _seriesHistoryReady,
+                            preferredEpisode:
+                                _seriesContinuation ??
+                                _seriesProgress?.latestEpisode,
                             episodesFor: _episodes,
                             artworkFallback: _item,
                             onPlayEpisode: _play,
-                            onEpisodesChanged: (hasPlayback) {
-                              if (hasPlayback ||
-                                  _seriesProgress?.latestEpisode != null) {
+                            onEpisodesChanged: (episodeIds) {
+                              final progress = _seriesProgress;
+                              if (episodeIds == null
+                                  ? progress?.latestEpisode != null
+                                  : episodeIds.any(
+                                      (id) => progress?.positions.containsKey(id) != true,
+                                    )) {
                                 unawaited(
                                   _loadSeriesProgress(prepareNext: true),
                                 );
                               }
                             },
-                            onFirstSeasonFocusNode: (node) =>
-                                _firstSeasonFocusNode = node,
+                            onSelectedSeasonFocusNode: (node) =>
+                                _selectedSeasonFocusNode = node,
                             onExitAfterLastSeason: () {
                               if (mounted) {
                                 final moved = FocusScope.of(context)
@@ -2696,24 +2919,22 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                               }
                             },
                           ),
-                          const SizedBox(height: 20),
+                          SizedBox(height: referencePanel ? 8 : 20),
                         ],
-                        if (_item.description?.isNotEmpty == true) ...[
+                        if (seasonsFuture != null &&
+                            !referencePanel &&
+                            _item.description?.isNotEmpty == true) ...[
                           _MediaInformationEntry(
                             key: const ValueKey('media.details.synopsis'),
                             routeKey: 'media.details.synopsis',
-                            child: Text(
-                              _item.description!,
-                              style: const TextStyle(
-                                color: Color(0xFFCED2DA),
-                                fontSize: 14,
-                                height: 1.5,
-                              ),
-                            ),
+                            child: Text(_item.description!),
                           ),
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 16),
                         ],
-                        _MediaInformation(info: MediaInfo.fromItem(_item)),
+                        _MediaInformation(
+                          info: MediaInfo.fromItem(_item),
+                          referencePanel: referencePanel,
+                        ),
                         if (sourceHintLabels(_item) case final hints
                             when hints.isNotEmpty) ...[
                           _SourceHints(hints: hints),
@@ -2732,8 +2953,9 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                         ],
                         _MetadataStatus(
                           metadata: _metadataFuture,
+                          referencePanel: referencePanel,
                           configured: _hasMetadataProvider,
-                          refreshing: _refreshingMetadata,
+                          refreshing: _loadingProviderDetails || _refreshingMetadata,
                           onRefresh: _hasManualMetadataProvider
                               ? _refreshMetadata
                               : null,
@@ -2746,10 +2968,11 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
               ),
             ),
             Positioned(
-              top: 14,
-              right: 14,
+              top: referencePanel ? 10 : 14,
+              right: referencePanel ? 12 : 14,
               child: IconButton(
                 key: const ValueKey('media.details.close'),
+                iconSize: referencePanel ? 19 : 24,
                 tooltip: tr('Close details'),
                 focusNode: _closeFocusNode,
                 autofocus: widget.onPlay == null && _seasonsFuture == null,
@@ -2774,6 +2997,7 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         );
       },
     );
+    final content = FocusTraversalGroup(policy: _focusPolicy, child: body);
     if (fullScreen) {
       return Material(
         key: const ValueKey('media.details.fullscreen'),
@@ -2781,45 +3005,89 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         child: SafeArea(child: content),
       );
     }
-    final inset = EdgeInsets.symmetric(
-      horizontal: window.width < 1000 ? 24 : 48,
-      vertical: short ? 16 : 32,
-    );
+    final inset = referencePanel
+        ? EdgeInsets.symmetric(
+            horizontal: window.width * 0.026,
+            vertical: window.height * 0.02,
+          )
+        : EdgeInsets.symmetric(
+            horizontal: window.width < 1000 ? 24 : 48,
+            vertical: short ? 16 : 32,
+          );
+    final panelWidth = referencePanel
+        ? window.width - inset.horizontal
+        : 1100.0;
+    final panelHeight = math.min(900.0, window.height - inset.vertical);
     return Dialog(
       key: const ValueKey('media.details.dialog'),
       backgroundColor: AppColors.ink,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       insetPadding: inset,
-      constraints: const BoxConstraints(maxWidth: 1100, maxHeight: 900),
+      constraints: BoxConstraints(maxWidth: panelWidth, maxHeight: 900),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: const BorderSide(color: AppColors.line),
       ),
       child: SizedBox(
-        width: 1100,
-        height: math.min(900, window.height - inset.vertical),
+        key: const ValueKey('media.details.panel'),
+        width: panelWidth,
+        height: panelHeight,
         child: content,
       ),
     );
   }
 
-  Widget _cinematicHeader(BuildContext context, double width, bool short) {
+  Widget _cinematicHeader(
+    BuildContext context,
+    double width,
+    bool short,
+    bool referencePanel,
+  ) {
     final compact = width < 680;
     final series = _item.kind == ContentKind.series;
-    final inset = compact ? 22.0 : 32.0;
-    final art = _item.backdrop?.isNotEmpty == true
+    final inset = referencePanel ? 25.0 : (compact ? 22.0 : 32.0);
+    final buttonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(7),
+    );
+    final primaryStyle = referencePanel
+        ? FilledButton.styleFrom(
+            minimumSize: const Size(64, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: AppColors.accent,
+            foregroundColor: AppColors.ink,
+            shape: buttonShape,
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.focused)
+                  ? const BorderSide(color: Colors.white, width: 2)
+                  : BorderSide.none,
+            ),
+          )
+        : null;
+    final actionStyle = referencePanel
+        ? OutlinedButton.styleFrom(
+            minimumSize: const Size(64, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: buttonShape,
+          )
+        : null;
+    final hasBackdrop = _item.backdrop?.isNotEmpty == true;
+    final art = hasBackdrop
         ? _item.backdrop
         : _item.poster?.isNotEmpty == true
         ? _item.poster
         : null;
-    final duration = _mediaDurationLabel(_item.durationSeconds);
+    final duration = _mediaDurationLabel(MediaInfo.fromItem(_item).durationSeconds);
+    final posterHero = referencePanel && !hasBackdrop && art != null;
     final continuation = _seriesContinuation;
     final continuing = continuation != null && widget.onPlayEpisode != null;
     final continuationPosition = _seriesProgress?.positions[continuation?.id];
     final resumingEpisode = continuing && _hasResume(continuationPosition);
-    final resume = widget.resume;
+    final resume = _resume;
     final fromStart = resumingEpisode && widget.onPlayEpisodeFromStart != null
         ? () => widget.onPlayEpisodeFromStart!(continuation)
         : _hasResume(resume)
@@ -2844,22 +3112,32 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         ),
       ),
     );
+    final artwork = art == null
+        ? fallback
+        : _detailsArtwork(
+            item: _item,
+            url: art,
+            alignment: posterHero ? const Alignment(0, -0.55) : Alignment.centerRight,
+            decodeWidth: imageCacheSize(
+              context,
+              series && posterHero ? width * 0.54 : width,
+            ),
+            fallback: fallback,
+          );
     return Stack(
       children: [
         Positioned.fill(
-          child: art == null
-              ? fallback
-              : CachedNetworkImage(
-                  imageUrl: art,
-                  fit: BoxFit.cover,
-                  alignment: Alignment.centerRight,
-                  memCacheWidth: imageCacheSize(context, width),
-                  placeholder: (_, _) => fallback,
-                  errorWidget: (_, url, error) {
-                    logImageFailure(error, url);
-                    return fallback;
-                  },
-                ),
+          left: posterHero ? width * 0.46 : 0,
+          child: posterHero
+              ? ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (bounds) => const LinearGradient(
+                    colors: [Colors.transparent, Colors.white],
+                    stops: [0, 0.42],
+                  ).createShader(bounds),
+                  child: artwork,
+                )
+              : artwork,
         ),
         Positioned.fill(
           child: DecoratedBox(
@@ -2867,7 +3145,7 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
               gradient: LinearGradient(
                 colors: [
                   AppColors.ink.withValues(alpha: 0.85),
-                  AppColors.ink.withValues(alpha: 0.35),
+                  AppColors.ink.withValues(alpha: referencePanel ? 0.10 : 0.35),
                 ],
               ),
             ),
@@ -2887,14 +3165,40 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         ),
         Container(
           constraints: BoxConstraints(
-            minHeight: series ? (short ? 210 : 270) : (short ? 250 : 340),
+            minHeight: referencePanel
+                ? (series ? 160 : 246)
+                : (series ? 212 : (short ? 240 : 320)),
           ),
-          padding: EdgeInsets.fromLTRB(inset, series ? 54 : 76, inset, 20),
-          alignment: Alignment.bottomLeft,
+          padding: EdgeInsets.fromLTRB(
+            inset,
+            referencePanel ? 8 : 18,
+            inset,
+            referencePanel ? 7 : (series ? 8 : 20),
+          ),
+          alignment: referencePanel ? Alignment.topLeft : Alignment.bottomLeft,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Padding(
+                padding: EdgeInsets.only(
+                  right: 56,
+                  bottom: referencePanel ? 7 : 20,
+                ),
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      const TextSpan(
+                        text: 'TVBro',
+                        style: TextStyle(color: AppColors.accent),
+                      ),
+                      TextSpan(text: '  /  ${tr('Information')}'),
+                    ],
+                  ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
               Text(
                 _item.kind == ContentKind.series
                     ? tr('SERIES')
@@ -2908,46 +3212,243 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              const SizedBox(height: 10),
-              Text(
-                _item.title,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: series
-                      ? (compact || short ? 26 : 36)
-                      : (compact || short ? 30 : 42),
-                  height: 1.1,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.8,
+              SizedBox(height: referencePanel ? 2 : 10),
+              Padding(
+                padding: const EdgeInsets.only(right: 44),
+                child: Text(
+                  _item.title,
+                  key: const ValueKey('media.details.title'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: referencePanel
+                        ? (series ? 32 : 36)
+                        : (compact || short ? 28 : 40),
+                    height: 1.12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: referencePanel ? 4 : 12),
               Wrap(
-                spacing: 14,
-                runSpacing: 8,
+                spacing: 12,
+                runSpacing: referencePanel ? 2 : 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (_item.year?.isNotEmpty == true) Text(_item.year!),
                   if (duration != null) Text(duration),
+                  if (_seasonsFuture case final seasons? when referencePanel)
+                    FutureBuilder<MediaLibrarySnapshot>(
+                      future: seasons,
+                      builder: (context, snapshot) => snapshot.hasData
+                          ? Text(
+                              tr('Seasons: {count}', {
+                                'count': snapshot.data!.items.length,
+                              }),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   if (_hasRating(_item)) _RatingBadge(rating: _item.rating),
+                ],
+              ),
+              if (_item.description case final synopsis?
+                  when synopsis.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: referencePanel ? 5 : 10),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: referencePanel ? width * 0.57 : 640,
+                    ),
+                    child: series && !referencePanel
+                        ? ExcludeSemantics(
+                            child: Text(
+                              synopsis,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.textLo,
+                                height: 1.4,
+                              ),
+                            ),
+                          )
+                        : _MediaInformationEntry(
+                            key: const ValueKey('media.details.synopsis'),
+                            routeKey: 'media.details.synopsis',
+                            padding: referencePanel ? EdgeInsets.zero : null,
+                            child: Builder(
+                              builder: (context) => Text(
+                                synopsis,
+                                maxLines:
+                                    referencePanel &&
+                                        !Focus.of(context).hasFocus
+                                    ? (series ? 1 : 2)
+                                    : null,
+                                overflow: referencePanel
+                                    ? TextOverflow.ellipsis
+                                    : null,
+                                style: TextStyle(
+                                  color: const Color(0xFFCED2DA),
+                                  fontSize: referencePanel ? 13 : 15,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              SizedBox(height: referencePanel ? 8 : (series ? 14 : 20)),
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (widget.onPlay != null || _seasonsFuture != null)
+                    FilledButton.icon(
+                      key: const ValueKey('media.details.play'),
+                      focusNode: _playFocusNode,
+                      style: primaryStyle,
+                      autofocus: true,
+                      onFocusChange: (value) =>
+                          _revealControl(_playFocusNode, value),
+                      onPressed: continuing
+                          ? () => _play(continuation)
+                          : widget.onPlay ?? _showEpisodes,
+                      icon: Icon(
+                        widget.onPlay == null && !continuing
+                            ? Icons.video_library_outlined
+                            : Icons.play_arrow_rounded,
+                      ),
+                      label: Text(
+                        resumingEpisode
+                            ? tr('Resume {episode}', {
+                                'episode': _episodeNumberLabel(continuation),
+                              })
+                            : continuing
+                            ? tr('Play {episode}', {
+                                'episode': _episodeNumberLabel(continuation),
+                              })
+                            : widget.onPlay == null
+                            ? tr('View episodes')
+                            : _hasResume(resume)
+                            ? _episodePlaybackLabel(resume!)
+                            : tr('Play'),
+                      ),
+                    ),
+                  if (fromStart != null)
+                    OutlinedButton.icon(
+                      focusNode: _fromStartFocusNode,
+                      style: actionStyle,
+                      onFocusChange: (value) =>
+                          _revealControl(_fromStartFocusNode, value),
+                      onPressed: fromStart,
+                      icon: const Icon(Icons.replay_rounded),
+                      label: Text(tr('Watch from beginning')),
+                    ),
+                  if (continuing)
+                    OutlinedButton.icon(
+                      key: const ValueKey('media.details.episodes'),
+                      focusNode: _browseEpisodesFocusNode,
+                      style: actionStyle,
+                      onFocusChange: (value) =>
+                          _revealControl(_browseEpisodesFocusNode, value),
+                      onPressed: _showEpisodes,
+                      icon: const Icon(Icons.video_library_outlined),
+                      label: Text(tr('View episodes')),
+                    ),
+                  if (_item.kind == ContentKind.movie ||
+                      _item.kind == ContentKind.series)
+                    OutlinedButton.icon(
+                      key: const ValueKey('media.details.trailer'),
+                      focusNode: _trailerFocusNode,
+                      style: actionStyle,
+                      onFocusChange: (value) =>
+                          _revealControl(_trailerFocusNode, value),
+                      onPressed: _openTrailer,
+                      icon: const Icon(Icons.ondemand_video_outlined),
+                      label: Text(
+                        referencePanel
+                            ? tr('Trailer')
+                            : mediaTrailerLink(_item) != null
+                            ? tr('Watch trailer')
+                            : tr('Find trailer on YouTube'),
+                      ),
+                    ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('media.details.favorite'),
+                    focusNode: _favoriteFocusNode,
+                    style: actionStyle,
+                    onFocusChange: (value) =>
+                        _revealControl(_favoriteFocusNode, value),
+                    onPressed: _loadingSavedState ? null : () async {
+                      if (_changingFavorite) return;
+                      _changingFavorite = true;
+                      try {
+                        final favorite = await widget.onToggleFavorite();
+                        if (mounted) setState(() => _favorite = favorite);
+                      } finally {
+                        _changingFavorite = false;
+                      }
+                    },
+                    icon: Icon(
+                      _favorite
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      color: _favorite ? AppColors.accent : null,
+                    ),
+                    label: Text(
+                      _favorite
+                          ? tr('In favorites')
+                          : tr(
+                              referencePanel ? 'Favorites' : 'Add to favorites',
+                            ),
+                    ),
+                  ),
+                  if (_loadingProviderDetails || _providerDetailsFailed)
+                    Semantics(
+                      liveRegion: true,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_loadingProviderDetails) ...[
+                            const SizedBox.square(
+                              dimension: 13,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Text(
+                            _loadingProviderDetails
+                                ? tr('Loading provider details…')
+                                : tr('Could not load provider details.'),
+                            style: const TextStyle(
+                              color: AppColors.textLo,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
               if (_seriesProgress case final progress?
                   when progress.latestEpisode != null) ...[
-                const SizedBox(height: 14),
+                SizedBox(height: referencePanel ? 4 : 14),
                 Container(
                   key: const ValueKey('media.details.seriesProgress'),
-                  constraints: const BoxConstraints(maxWidth: 660),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.ink.withValues(alpha: 0.8),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.line),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  decoration: BoxDecoration(
+                    color: AppColors.ink.withValues(alpha: 0.66),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 16,
+                    runSpacing: 4,
                     children: [
                       Text(
                         tr('Watched episodes: {count}', {
@@ -2955,7 +3456,6 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                         }),
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
-                      const SizedBox(height: 5),
                       Text(
                         tr('Last watched: {episode}', {
                           'episode': _episodeSemanticsLabel(
@@ -2968,7 +3468,6 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                         ),
                       ),
                       if (_seriesComplete) ...[
-                        const SizedBox(height: 5),
                         Text(
                           tr('All available episodes watched'),
                           style: const TextStyle(
@@ -2977,7 +3476,6 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                           ),
                         ),
                       ] else if (continuation != null) ...[
-                        const SizedBox(height: 5),
                         Text(
                           _hasResume(progress.latestPosition)
                               ? _episodePlaybackLabel(progress.latestPosition!)
@@ -2996,100 +3494,6 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                   ),
                 ),
               ],
-              SizedBox(height: series ? 14 : 20),
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (widget.onPlay != null || _seasonsFuture != null)
-                    FilledButton.icon(
-                      key: const ValueKey('media.details.play'),
-                      focusNode: _playFocusNode,
-                      autofocus: true,
-                      onFocusChange: (value) =>
-                          _revealControl(_playFocusNode, value),
-                      onPressed: continuing
-                          ? () => _play(continuation)
-                          : widget.onPlay ?? _showEpisodes,
-                      icon: Icon(
-                        widget.onPlay == null && !continuing
-                            ? Icons.video_library_outlined
-                            : Icons.play_arrow_rounded,
-                      ),
-                      label: Text(
-                        resumingEpisode
-                            ? _supporterResumeLabel(
-                                tr('Resume {episode}', {
-                                  'episode': _episodeNumberLabel(continuation),
-                                }),
-                              )
-                            : continuing
-                            ? tr('Play {episode}', {
-                                'episode': _episodeNumberLabel(continuation),
-                              })
-                            : widget.onPlay == null
-                            ? tr('View episodes')
-                            : _hasResume(resume)
-                            ? _episodePlaybackLabel(resume!)
-                            : tr('Play'),
-                      ),
-                    ),
-                  if (fromStart != null)
-                    OutlinedButton.icon(
-                      focusNode: _fromStartFocusNode,
-                      onFocusChange: (value) =>
-                          _revealControl(_fromStartFocusNode, value),
-                      onPressed: fromStart,
-                      icon: const Icon(Icons.replay_rounded),
-                      label: Text(tr('Watch from beginning')),
-                    ),
-                  if (continuing)
-                    OutlinedButton.icon(
-                      key: const ValueKey('media.details.episodes'),
-                      focusNode: _browseEpisodesFocusNode,
-                      onFocusChange: (value) =>
-                          _revealControl(_browseEpisodesFocusNode, value),
-                      onPressed: _showEpisodes,
-                      icon: const Icon(Icons.video_library_outlined),
-                      label: Text(tr('View episodes')),
-                    ),
-                  if (_item.kind == ContentKind.movie ||
-                      _item.kind == ContentKind.series)
-                    OutlinedButton.icon(
-                      key: const ValueKey('media.details.trailer'),
-                      focusNode: _trailerFocusNode,
-                      onFocusChange: (value) =>
-                          _revealControl(_trailerFocusNode, value),
-                      onPressed: _openTrailer,
-                      icon: const Icon(Icons.ondemand_video_outlined),
-                      label: Text(
-                        mediaTrailerLink(_item) != null
-                            ? tr('Watch trailer')
-                            : tr('Find trailer on YouTube'),
-                      ),
-                    ),
-                  OutlinedButton.icon(
-                    key: const ValueKey('media.details.favorite'),
-                    focusNode: _favoriteFocusNode,
-                    onFocusChange: (value) =>
-                        _revealControl(_favoriteFocusNode, value),
-                    onPressed: () {
-                      setState(() => _favorite = !_favorite);
-                      widget.onToggleFavorite();
-                    },
-                    icon: Icon(
-                      _favorite
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      color: _favorite ? AppColors.accent : null,
-                    ),
-                    label: Text(
-                      _favorite ? tr('In favorites') : tr('Add to favorites'),
-                    ),
-                  ),
-                ],
-              ),
             ],
           ),
         ),
@@ -3100,8 +3504,12 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
 
 class _MediaInformation extends StatelessWidget {
   final MediaInfo info;
+  final bool referencePanel;
 
-  const _MediaInformation({required this.info});
+  const _MediaInformation({
+    required this.info,
+    required this.referencePanel,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -3113,6 +3521,12 @@ class _MediaInformation extends StatelessWidget {
         ('genres', tr('Genres'), info.genres.join(', ')),
       if (info.directors.isNotEmpty)
         ('directors', tr('Director'), info.directors.join(', ')),
+      if (info.writers.isNotEmpty)
+        ('writers', tr('Screenplay'), info.writers.join(', ')),
+      if (info.producers.isNotEmpty)
+        ('producers', tr('Producers'), info.producers.join(', ')),
+      if (info.awards.isNotEmpty)
+        ('awards', tr('Awards won'), info.awards.join(' · ')),
       if (info.creators.isNotEmpty)
         ('creators', tr('Creators'), info.creators.join(', ')),
       if (info.countries.isNotEmpty)
@@ -3124,122 +3538,155 @@ class _MediaInformation extends StatelessWidget {
     if (rows.isEmpty && info.cast.isEmpty) return const SizedBox.shrink();
     return Padding(
       key: const ValueKey('media.details.information'),
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            tr('More info'),
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 10),
-          for (final row in rows)
-            _MediaInformationEntry(
-              key: ValueKey('media.details.info.${row.$1}'),
-              routeKey: 'media.details.info.${row.$1}',
-              child: LayoutBuilder(
+      padding: EdgeInsets.only(bottom: referencePanel ? 6 : 20),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide =
+              constraints.maxWidth >= (referencePanel ? 680 : 880) &&
+              MediaQuery.textScalerOf(context).scale(15) <= 20;
+          final heading = Theme.of(context).textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontSize: referencePanel ? 19 : null,
+          );
+          final details = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(tr('More info'), style: heading),
+              const SizedBox(height: 8),
+              LayoutBuilder(
                 builder: (context, constraints) {
-                  final label = Text(
-                    row.$2,
-                    style: const TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 13,
-                    ),
-                  );
-                  final value = Text(
-                    row.$3,
-                    style: const TextStyle(
-                      color: AppColors.textHi,
-                      fontSize: 15,
-                      height: 1.4,
-                    ),
-                  );
-                  if (constraints.maxWidth < 560 ||
-                      MediaQuery.textScalerOf(context).scale(15) > 20) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [label, const SizedBox(height: 4), value],
-                    );
-                  }
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  final columns = wide ? 2 : 1;
+                  final width =
+                      (constraints.maxWidth - (columns - 1) * 8) / columns;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
-                      SizedBox(width: 140, child: label),
-                      Expanded(child: value),
+                      for (final (id, label, value) in rows)
+                        SizedBox(
+                          width: width,
+                          child: _MediaInformationEntry(
+                            key: ValueKey('media.details.info.$id'),
+                            routeKey: 'media.details.info.$id',
+                            padding: referencePanel
+                                ? const EdgeInsets.symmetric(
+                                    vertical: 4,
+                                    horizontal: 2,
+                                  )
+                                : null,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  label,
+                                  style: const TextStyle(
+                                    color: AppColors.textLo,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  value,
+                                  style: const TextStyle(
+                                    color: AppColors.textHi,
+                                    fontSize: 15,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                     ],
                   );
                 },
               ),
-            ),
-          if (info.cast.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Text(
-              tr('Cast'),
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final columns = math.max(
-                  1,
-                  (constraints.maxWidth / 260).floor(),
-                );
-                final width =
-                    (constraints.maxWidth - (columns - 1) * 10) / columns;
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
-                  children: [
-                    for (var index = 0; index < info.cast.length; index++)
-                      SizedBox(
-                        width: width,
-                        child: _MediaInformationEntry(
-                          key: ValueKey('media.details.cast.$index'),
-                          routeKey: 'media.details.cast.$index',
-                          child: Row(
-                            children: [
-                              _castPhoto(context, info.cast[index]),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      info.cast[index].name,
-                                      style: const TextStyle(
-                                        color: AppColors.textHi,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        height: 1.3,
-                                      ),
-                                    ),
-                                    if (info.cast[index].role
-                                        case final role?) ...[
-                                      const SizedBox(height: 3),
+            ],
+          );
+          if (info.cast.isEmpty) return details;
+          final cast = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(tr('Cast'), style: heading),
+              const SizedBox(height: 8),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = math.max(
+                    1,
+                    (constraints.maxWidth / 260).floor(),
+                  );
+                  final width =
+                      (constraints.maxWidth - (columns - 1) * 10) / columns;
+                  return Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    children: [
+                      for (var index = 0; index < info.cast.length; index++)
+                        SizedBox(
+                          width: width,
+                          child: _MediaInformationEntry(
+                            key: ValueKey('media.details.cast.$index'),
+                            routeKey: 'media.details.cast.$index',
+                            padding: referencePanel ? EdgeInsets.zero : null,
+                            child: Row(
+                              children: [
+                                _castPhoto(context, info.cast[index]),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        role,
+                                        info.cast[index].name,
                                         style: const TextStyle(
-                                          color: AppColors.textLo,
-                                          fontSize: 12,
+                                          color: AppColors.textHi,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
                                           height: 1.3,
                                         ),
                                       ),
+                                      if (info.cast[index].role
+                                          case final role?) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          role,
+                                          style: const TextStyle(
+                                            color: AppColors.textLo,
+                                            fontSize: 12,
+                                            height: 1.3,
+                                          ),
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ],
+                    ],
+                  );
+                },
+              ),
+            ],
+          );
+          if (rows.isEmpty) return cast;
+          if (!wide) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [details, const SizedBox(height: 14), cast],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 3, child: details),
+              const SizedBox(width: 24),
+              Expanded(flex: 2, child: cast),
+            ],
+          );
+        },
       ),
     );
   }
@@ -3251,24 +3698,30 @@ class _MediaInformation extends StatelessWidget {
         child: Icon(Icons.person_outline_rounded, color: AppColors.textLo),
       ),
     );
+    final photos = [?member.photoUrl, ...member.photoFallbackUrls];
+    Widget portrait(int index) {
+      if (index >= photos.length) return fallback;
+      final url = photos[index];
+      return CachedNetworkImage(
+        key: ValueKey(url),
+        imageUrl: url,
+        fit: BoxFit.cover,
+        memCacheWidth: imageCacheSize(context, 48),
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, url, error) {
+          logImageFailure(error, url);
+          return portrait(index + 1);
+        },
+      );
+    }
+
     return ExcludeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppRadius.control),
         child: SizedBox(
           width: 48,
           height: 64,
-          child: member.photoUrl == null
-              ? fallback
-              : CachedNetworkImage(
-                  imageUrl: member.photoUrl!,
-                  fit: BoxFit.cover,
-                  memCacheWidth: imageCacheSize(context, 48),
-                  placeholder: (_, _) => fallback,
-                  errorWidget: (_, url, error) {
-                    logImageFailure(error, url);
-                    return fallback;
-                  },
-                ),
+          child: portrait(0),
         ),
       ),
     );
@@ -3279,11 +3732,13 @@ class _MediaInformation extends StatelessWidget {
 class _MediaInformationEntry extends StatefulWidget {
   final String routeKey;
   final Widget child;
+  final EdgeInsets? padding;
 
   const _MediaInformationEntry({
     super.key,
     required this.routeKey,
     required this.child,
+    this.padding,
   });
 
   @override
@@ -3305,12 +3760,7 @@ class _MediaInformationEntryState extends State<_MediaInformationEntry> {
     if (!focused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_focusNode.hasFocus) return;
-      Scrollable.ensureVisible(
-        context,
-        alignment: 0.5,
-        duration: appMotion(context, const Duration(milliseconds: 180)),
-        curve: Curves.easeOutCubic,
-      );
+      _revealDetailsRow(context);
     });
   }
 
@@ -3320,7 +3770,7 @@ class _MediaInformationEntryState extends State<_MediaInformationEntry> {
     onFocusChange: _focusChanged,
     child: Container(
       margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.all(10),
+      padding: widget.padding ?? const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: _focused ? AppColors.panelHi : Colors.transparent,
         borderRadius: BorderRadius.circular(AppRadius.control),
@@ -3331,6 +3781,25 @@ class _MediaInformationEntryState extends State<_MediaInformationEntry> {
       ),
       child: widget.child,
     ),
+  );
+}
+
+void _revealDetailsRow(BuildContext context) {
+  final object = context.findRenderObject();
+  final viewport = object == null ? null : RenderAbstractViewport.maybeOf(object);
+  final scrollable = Scrollable.maybeOf(context);
+  if (object == null || viewport == null || scrollable == null) return;
+  final leading = viewport.getOffsetToReveal(object, 0).offset;
+  final trailing = viewport.getOffsetToReveal(object, 1).offset;
+  final offset = scrollable.position.pixels;
+  if (offset >= trailing - 0.5 && offset <= leading + 0.5) return;
+  Scrollable.ensureVisible(
+    context,
+    alignmentPolicy: offset < trailing
+        ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+        : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+    duration: appMotion(context, const Duration(milliseconds: 180)),
+    curve: Curves.easeOutCubic,
   );
 }
 
@@ -3355,9 +3824,10 @@ class _MetadataAttribution extends StatelessWidget {
     final licenses = <Uri, String>{};
     for (final actor in MediaInfo.fromItem(item).cast) {
       final credit = photos[actor.name.toLowerCase()];
-      if (actor.photoUrl == null ||
-          credit is! Map ||
-          actor.photoUrl != credit['photo_url']) {
+      if (credit is! Map ||
+          credit['photo_url'] is! String ||
+          (actor.photoUrl != credit['photo_url'] &&
+              !actor.photoFallbackUrls.contains(credit['photo_url']))) {
         continue;
       }
       final source = _link(credit['commons_url'], const {'commons.wikimedia.org'});
@@ -3406,7 +3876,7 @@ class _MetadataAttribution extends StatelessWidget {
           TextButton(
             onPressed: () => launchUrl(
               Uri.parse(tvmazeId != null && tvmazeId > 0
-                  ? 'https://www.tvmaze.com/shows/$tvmazeId'
+                  ? 'https://www.tvmaze.com/${item.kind == ContentKind.episode ? 'episodes' : 'shows'}/$tvmazeId'
                   : 'https://www.tvmaze.com'),
               mode: LaunchMode.externalApplication,
             ),
@@ -3457,12 +3927,14 @@ class _MetadataAttribution extends StatelessWidget {
 }
 
 class _MetadataStatus extends StatelessWidget {
+  final bool referencePanel;
   final Future<ExternalMetadata?> metadata;
   final bool configured;
   final bool refreshing;
   final VoidCallback? onRefresh;
 
   const _MetadataStatus({
+    required this.referencePanel,
     required this.metadata,
     required this.configured,
     required this.refreshing,
@@ -3480,7 +3952,7 @@ class _MetadataStatus extends StatelessWidget {
             (refreshing || snapshot.connectionState != ConnectionState.done);
         final label = !configured
             ? tr(
-                'Showing IPTV provider details. Add TMDB or TVDB in Settings → Metadata for more information.',
+                'Showing IPTV provider details. Add TVDB in Settings → Metadata for more information.',
               )
             : loading
             ? tr('Loading metadata…')
@@ -3492,12 +3964,16 @@ class _MetadataStatus extends StatelessWidget {
             ? tr('No additional metadata. Showing IPTV provider details.')
             : '${value.provider.toUpperCase()} · ${_ago(value.refreshedAt)}';
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: AppColors.panelHi,
-            borderRadius: BorderRadius.circular(AppRadius.control),
-            border: Border.all(color: AppColors.line),
-          ),
+          padding: referencePanel
+              ? const EdgeInsets.symmetric(vertical: 5)
+              : const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: referencePanel
+              ? const BoxDecoration(border: Border(top: BorderSide(color: AppColors.line)))
+              : BoxDecoration(
+                  color: AppColors.panelHi,
+                  borderRadius: BorderRadius.circular(AppRadius.control),
+                  border: Border.all(color: AppColors.line),
+                ),
           child: Row(
             children: [
               if (loading)
@@ -3570,44 +4046,41 @@ String _episodeNumberLabel(MediaItem episode) =>
       })
     : episode.title;
 
-String _supporterResumeLabel(String label) => '$label · Supporter';
-
 bool _hasResume(PlaybackPosition? position) =>
     position != null && !position.isFinished && position.position > Duration.zero;
 
 String _episodePlaybackLabel(PlaybackPosition position) => position.isFinished
     ? tr('Watched')
-    : _supporterResumeLabel(
-        tr('Resume from {position}', {
-          'position': _positionLabel(position.position),
-        }),
-      );
+    : tr('Resume from {position}', {
+        'position': _positionLabel(position.position),
+      });
 
 class _SeriesBrowser extends StatefulWidget {
+  final bool referencePanel;
   final LibraryRepository repo;
   final Future<MediaLibrarySnapshot> seasons;
+  final bool historyReady;
+  final MediaItem? preferredEpisode;
   final Future<MediaLibrarySnapshot> Function(MediaItem season) episodesFor;
   final MediaItem artworkFallback;
   final ValueChanged<MediaItem> onPlayEpisode;
-  final ValueChanged<bool> onEpisodesChanged;
+  final ValueChanged<Iterable<String>?> onEpisodesChanged;
 
-  /// Called once, during build, with the first season header's own
-  /// (ExpansionTile-internal) [FocusNode] as soon as it exists — so the
-  /// details can [FocusNode.requestFocus] it when View episodes is activated,
-  /// instead of `FocusScope.nextFocus()`, which lands on the title row's
-  /// favorite star (the first focusable stop in the sheet when there's no
-  /// top-level Play button). Null when there's nothing to capture yet.
-  final ValueChanged<FocusNode>? onFirstSeasonFocusNode;
+  final ValueChanged<FocusNode> onSelectedSeasonFocusNode;
   final VoidCallback onExitAfterLastSeason;
 
   const _SeriesBrowser({
+    super.key,
+    required this.referencePanel,
     required this.repo,
     required this.seasons,
+    required this.historyReady,
+    required this.preferredEpisode,
     required this.episodesFor,
     required this.artworkFallback,
     required this.onPlayEpisode,
     required this.onEpisodesChanged,
-    this.onFirstSeasonFocusNode,
+    required this.onSelectedSeasonFocusNode,
     required this.onExitAfterLastSeason,
   });
 
@@ -3616,19 +4089,19 @@ class _SeriesBrowser extends StatefulWidget {
 }
 
 class _SeriesBrowserState extends State<_SeriesBrowser> {
-  static const _expansionDuration = Duration(milliseconds: 220);
+  String? _selectedSeason;
+  bool _seasonSelectedManually = false;
   final _seasonFocusNodes = <String, FocusNode>{};
   final _pages = <String, MediaLibrarySnapshot>{};
   final _pagingTokens = <String, LoadToken>{};
   final _pagingErrors = <String, Object>{};
   final _pageFocusNodes = <String, FocusNode>{};
   final _episodeRailKeys = <String, GlobalKey<_EpisodeRailState>>{};
-  Timer? _expansionReveal;
+  bool _focusEpisodeWhenReady = false;
   String? _seasonToReveal;
   String? _revealingSeason;
   FocusNode? _revealFocus;
   ScrollPosition? _outerPosition;
-  bool _expansionFinished = false;
 
   String _pageKey(MediaItem parent) => '${parent.kind.name}:${parent.id}';
 
@@ -3661,7 +4134,6 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
   }
 
   void _cancelReveal({bool stopScroll = false}) {
-    _expansionReveal?.cancel();
     _seasonToReveal = null;
     if (stopScroll && _revealingSeason != null) {
       final position = _outerPosition;
@@ -3672,10 +4144,12 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
 
   @override
   void dispose() {
-    _expansionReveal?.cancel();
     _outerPosition?.removeListener(_outerScrolled);
     for (final token in _pagingTokens.values) {
       token.cancel();
+    }
+    for (final node in _seasonFocusNodes.values) {
+      node.dispose();
     }
     for (final node in _pageFocusNodes.values) {
       node.dispose();
@@ -3683,60 +4157,50 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     super.dispose();
   }
 
-  void _seasonExpanded(MediaItem season, bool expanded) {
-    final key = _pageKey(season);
-    setState(() {
-      for (final active in _pagingTokens.keys.toList()) {
-        if (active.startsWith('${ContentKind.season.name}:') &&
-            (expanded ? active != key : active == key)) {
-          _pagingTokens.remove(active)?.cancel();
-        }
-      }
-    });
-    if (!expanded &&
-        _seasonToReveal != season.id &&
-        _revealingSeason != season.id) {
-      return;
-    }
+  void _selectSeason(
+    MediaItem season, {
+    required String? selectedId,
+    required bool fromRemote,
+    bool toggle = true,
+  }) {
     _cancelReveal(stopScroll: true);
-    _seasonToReveal = expanded ? season.id : null;
-    _expansionFinished = false;
-    if (!expanded) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _seasonToReveal == season.id) {
-        _revealFocus = FocusManager.instance.primaryFocus;
+    setState(() {
+      final collapse =
+          toggle &&
+          selectedId == season.id &&
+          (!fromRemote || _seasonSelectedManually);
+      _seasonSelectedManually = true;
+      _selectedSeason = collapse ? null : season.id;
+      if (selectedId != null && selectedId != _selectedSeason) {
+        _pagingTokens.remove('season:$selectedId')?.cancel();
       }
     });
-    // Use the tile's own duration: its children must finish expanding before
-    // the outer scroll can reveal their full height, including cached loads.
-    _expansionReveal = Timer(appMotion(context, _expansionDuration), () {
-      _expansionFinished = true;
-      _revealExpandedSeason(season.id);
-    });
+    if (_selectedSeason == null) return;
+    _seasonToReveal = season.id;
+    _revealFocus = FocusManager.instance.primaryFocus;
+    _focusEpisodeWhenReady = fromRemote;
+    if (_episodeRailKeys[season.id]?.currentState != null) {
+      _revealSeasonEpisodes(season.id);
+    }
   }
 
-  void _revealExpandedSeason(String id) {
+  void _revealSeasonEpisodes(String id) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_expansionFinished ||
-          _seasonToReveal != id ||
-          _episodeRailKeys[id]?.currentContext == null ||
-          ModalRoute.of(context)?.isCurrent == false) {
-        return;
-      }
+      if (!mounted || _seasonToReveal != id) return;
+      final rail = _episodeRailKeys[id]?.currentState;
+      if (rail == null || ModalRoute.of(context)?.isCurrent == false) return;
       if (_revealFocus != FocusManager.instance.primaryFocus) {
         _cancelReveal();
         return;
       }
-      final target = _seasonFocusNodes[id]?.context;
-      if (target == null) return;
       _seasonToReveal = null;
+      if (_focusEpisodeWhenReady) rail._focusNode.requestFocus();
       _revealingSeason = id;
       unawaited(
         Scrollable.ensureVisible(
-          target,
-          alignment: 0,
-          duration: appMotion(context, const Duration(milliseconds: 280)),
+          rail.context,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          duration: appMotion(context, const Duration(milliseconds: 180)),
           curve: Curves.easeOutCubic,
         ).whenComplete(() {
           if (mounted && _revealingSeason == id) _revealingSeason = null;
@@ -3744,6 +4208,118 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
       );
     });
     WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Widget _seasonTab(List<MediaItem> seasons, int index, String? selectedId) {
+    final season = seasons[index];
+    final selected = selectedId == season.id;
+    final number = season.seasonNumber;
+    final numberLabel = number == null
+        ? null
+        : tr('Season {number}', {'number': number});
+    final normalizedTitle = season.title.trim().toLowerCase();
+    final showsNumber = numberLabel != null &&
+        normalizedTitle != numberLabel.toLowerCase() &&
+        normalizedTitle != 'season $number';
+    final node = _seasonFocusNodes.putIfAbsent(
+      season.id,
+      () => RoutedFocusNode('media.season.${season.id}'),
+    );
+    if (selected || (selectedId == null && index == 0)) {
+      widget.onSelectedSeasonFocusNode(node);
+    }
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight) {
+          final next = index + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
+          if (next >= 0 && next < seasons.length) {
+            _focusSeason(seasons[next].id);
+          }
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowDown &&
+            selected &&
+            _episodeRailKeys[season.id]?.currentState != null) {
+          _selectSeason(
+            season,
+            selectedId: selectedId,
+            fromRemote: true,
+            toggle: false,
+          );
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.select ||
+            key == LogicalKeyboardKey.numpadEnter ||
+            key == LogicalKeyboardKey.space ||
+            key == LogicalKeyboardKey.gameButtonA) {
+          if (event is KeyDownEvent) {
+            _selectSeason(season, selectedId: selectedId, fromRemote: true);
+          }
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Semantics(
+        selected: selected,
+        label: widget.referencePanel && showsNumber ? season.title : null,
+        child: OutlinedButton(
+          key: ValueKey('media.season.${season.id}'),
+          focusNode: node,
+          style: ButtonStyle(
+            minimumSize: widget.referencePanel
+                ? const WidgetStatePropertyAll(Size(54, 29))
+                : null,
+            tapTargetSize: widget.referencePanel
+                ? MaterialTapTargetSize.shrinkWrap
+                : null,
+            foregroundColor: WidgetStatePropertyAll(
+              selected ? AppColors.textHi : AppColors.textLo,
+            ),
+            side: WidgetStateProperty.resolveWith(
+              (states) => BorderSide(
+                color: states.contains(WidgetState.focused)
+                    ? AppColors.textHi
+                    : selected && !widget.referencePanel
+                    ? AppColors.accent
+                    : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          onPressed: () =>
+              _selectSeason(season, selectedId: selectedId, fromRemote: false),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.referencePanel
+                    ? (numberLabel ?? season.title)
+                    : season.title,
+              ),
+              if (!widget.referencePanel && showsNumber)
+                Text(numberLabel, style: const TextStyle(fontSize: 12)),
+              if (widget.referencePanel)
+                Container(
+                  width: 58,
+                  height: 3,
+                  margin: const EdgeInsets.only(top: 2),
+                  decoration: BoxDecoration(
+                    color: selected ? AppColors.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadMore(
@@ -3754,6 +4330,10 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     if (_pagingTokens.containsKey(key)) return;
     final token = LoadToken();
     setState(() {
+      if (parent.kind == ContentKind.season) {
+        _seasonSelectedManually = true;
+        _selectedSeason = parent.id;
+      }
       _pagingTokens[key] = token;
       _pagingErrors.remove(key);
     });
@@ -3768,7 +4348,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
         _pages[key] = loaded;
         _pagingTokens.remove(key);
       });
-      if (parent.kind == ContentKind.series) widget.onEpisodesChanged(false);
+      widget.onEpisodesChanged(null);
       if (!loaded.hasMore && _pageFocusNodes[key]?.hasFocus == true) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -3884,7 +4464,8 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
       future: widget.seasons,
       builder: (context, snapshot) {
         final backfill = widget.repo.m3uSeriesBackfill.value;
-        if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
+        if (snapshot.connectionState != ConnectionState.done &&
+            !snapshot.hasData) {
           if (backfill == M3uSeriesBackfillStatus.loading) {
             return const SizedBox.shrink();
           }
@@ -3928,167 +4509,55 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
             ],
           );
         }
+        final preferredSeasonId = widget.preferredEpisode?.parentId;
+        final selectedId = _seasonSelectedManually
+            ? _selectedSeason
+            : !widget.historyReady
+            ? null
+            : seasons
+                  .firstWhere(
+                    (season) => season.id == preferredSeasonId,
+                    orElse: () => seasons.firstWhere(
+                      (season) => season.seasonNumber == 1,
+                      orElse: () => seasons.first,
+                    ),
+                  )
+                  .id;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              tr('Seasons: {count}', {'count': seasons.length}),
-              style: const TextStyle(color: AppColors.textLo, fontSize: 12),
-            ),
-            const SizedBox(height: 4),
-            for (var i = 0; i < seasons.length; i++)
-              ExpansionTile(
-                key: ValueKey('media.season.${seasons[i].id}'),
-                expansionAnimationStyle: AnimationStyle(
-                  duration: appMotion(context, _expansionDuration),
-                  curve: Curves.easeOutCubic,
-                ),
-                onExpansionChanged: (expanded) =>
-                    _seasonExpanded(seasons[i], expanded),
-                tilePadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: VisualDensity.compact,
-                childrenPadding: const EdgeInsets.only(bottom: 8),
-                // Capture each header's real ExpansionTile focus target for
-                // long-list edge navigation. View episodes also uses the first
-                // one instead of traversing through the sheet's action buttons.
-                title: Builder(
-                  builder: (context) {
-                    final node = Focus.of(context, createDependency: false);
-                    _seasonFocusNodes[seasons[i].id] = node;
-                    if (i == 0) widget.onFirstSeasonFocusNode?.call(node);
-                    return Text(seasons[i].title);
-                  },
-                ),
-                subtitle:
-                    seasons[i].seasonNumber == null ||
-                        seasons[i].title.trim().toLowerCase() ==
-                            'season ${seasons[i].seasonNumber}'.toLowerCase()
-                    ? null
-                    : Text(
-                        tr('Season {number}', {
-                          'number': seasons[i].seasonNumber!,
-                        }),
-                        style: const TextStyle(color: AppColors.textLo),
-                      ),
+            if (!widget.referencePanel) ...[
+              Text(
+                tr('Seasons: {count}', {'count': seasons.length}),
+                style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+              ),
+              const SizedBox(height: 4),
+            ],
+            SingleChildScrollView(
+              key: const ValueKey('media.season.tabs'),
+              scrollDirection: Axis.horizontal,
+              child: Row(
                 children: [
-                  // The future is created inside a `Builder` so it only fires
-                  // when this season's subtree is actually mounted. A closed
-                  // `ExpansionTile` drops its children (there is no
-                  // `maintainState` here), but the `children:` *list* is still
-                  // constructed on every build of the browser — so calling
-                  // `episodesFor` directly at this point fired one provider
-                  // catalog request per season the instant the sheet opened,
-                  // which on a long-running series meant a dozen-plus
-                  // concurrent requests nobody asked for.
-                  Builder(
-                    builder: (context) => FutureBuilder<MediaLibrarySnapshot>(
-                      future: widget.episodesFor(seasons[i]),
-                      builder: (context, episodeSnapshot) {
-                         if (episodeSnapshot.connectionState !=
-                                 ConnectionState.done &&
-                             !episodeSnapshot.hasData) {
-                          return const Padding(
-                            padding: EdgeInsets.all(12),
-                            child: LinearProgressIndicator(minHeight: 2),
-                          );
-                        }
-                        if (episodeSnapshot.hasError) {
-                           if (backfill == M3uSeriesBackfillStatus.failed ||
-                               backfill == M3uSeriesBackfillStatus.loading ||
-                               episodeSnapshot.error is LoadCancelledException) {
-                             return const SizedBox.shrink();
-                           }
-                          return Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              tr('Could not load episodes: {error}', {
-                                'error': episodeSnapshot.error!,
-                              }),
-                              style: const TextStyle(color: AppColors.textLo),
-                            ),
-                          );
-                        }
-                        final page =
-                            _pages[_pageKey(seasons[i])] ??
-                            episodeSnapshot.data!;
-                        final episodes = page.items;
-                        void exitDown() {
-                          if (!mounted) return;
-                          if (i + 1 < seasons.length) {
-                            _focusSeason(seasons[i + 1].id);
-                          } else if (seasonSnapshot.hasMore) {
-                            _focusPage(widget.artworkFallback);
-                          } else {
-                            widget.onExitAfterLastSeason();
-                          }
-                        }
-
-                        if (episodes.isEmpty) {
-                          return Align(
-                            alignment: Alignment.centerLeft,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(tr('Episodes: {count}', {'count': 0})),
-                                Text(
-                                  tr('No episodes found'),
-                                  style: const TextStyle(
-                                    color: AppColors.textLo,
-                                  ),
-                                ),
-                                if (page.hasMore)
-                                  _pageControl(
-                                    page,
-                                    seasons[i],
-                                    onUp: () => _focusSeason(seasons[i].id),
-                                    onDown: exitDown,
-                                  ),
-                              ],
-                            ),
-                          );
-                        }
-                        return Column(
-                          children: [
-                            _EpisodeRail(
-                              key: _episodeRailKeys.putIfAbsent(
-                                seasons[i].id,
-                                () => GlobalKey<_EpisodeRailState>(),
-                              ),
-                              seasonId: seasons[i].id,
-                              repo: widget.repo,
-                              episodes: episodes,
-                              artworkFallback: widget.artworkFallback,
-                              onPlayEpisode: widget.onPlayEpisode,
-                              onPlaybackLoaded: widget.onEpisodesChanged,
-                              onReady: () =>
-                                  _revealExpandedSeason(seasons[i].id),
-                              onExitUp: () => _focusSeason(seasons[i].id),
-                              onExitDown: () {
-                                if (page.hasMore) {
-                                  _focusPage(seasons[i]);
-                                } else {
-                                  exitDown();
-                                }
-                              },
-                            ),
-                            if (page.hasMore)
-                              _pageControl(
-                                page,
-                                seasons[i],
-                                onUp: () => _episodeRailKeys[seasons[i].id]
-                                    ?.currentState
-                                    ?._focusNode
-                                    .requestFocus(),
-                                onDown: exitDown,
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
+                  for (var i = 0; i < seasons.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    _seasonTab(seasons, i, selectedId),
+                  ],
                 ],
               ),
+            ),
+            for (final season in seasons)
+              if (season.id == selectedId)
+                _seasonEpisodes(
+                  season,
+                  backfill,
+                  onExitDown: () {
+                    if (seasonSnapshot.hasMore) {
+                      _focusPage(widget.artworkFallback);
+                    } else {
+                      widget.onExitAfterLastSeason();
+                    }
+                  },
+                ),
             if (seasonSnapshot.hasMore)
               _pageControl(
                 seasonSnapshot,
@@ -4101,19 +4570,143 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
       },
     );
   }
+
+  Widget _seasonEpisodes(
+    MediaItem season,
+    M3uSeriesBackfillStatus? backfill, {
+    required VoidCallback onExitDown,
+  }) {
+    return Column(
+      key: ValueKey('media.season.episodes.${season.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (season.year case final year? when year.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(year, style: const TextStyle(color: AppColors.textLo)),
+          ),
+        if (season.description case final synopsis? when synopsis.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: _MediaInformationEntry(
+              routeKey: 'media.season.synopsis.${season.id}',
+              child: Text(synopsis),
+            ),
+          ),
+        FutureBuilder<MediaLibrarySnapshot>(
+          future: widget.episodesFor(season),
+          builder: (context, episodeSnapshot) {
+            if (episodeSnapshot.connectionState != ConnectionState.done &&
+                !episodeSnapshot.hasData) {
+              return const Padding(
+                padding: EdgeInsets.all(12),
+                child: LinearProgressIndicator(minHeight: 2),
+              );
+            }
+            if (episodeSnapshot.hasError) {
+              if (backfill == M3uSeriesBackfillStatus.failed ||
+                  backfill == M3uSeriesBackfillStatus.loading ||
+                  episodeSnapshot.error is LoadCancelledException) {
+                return const SizedBox.shrink();
+              }
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  tr('Could not load episodes: {error}', {
+                    'error': episodeSnapshot.error!,
+                  }),
+                  style: const TextStyle(color: AppColors.textLo),
+                ),
+              );
+            }
+            final page = _pages[_pageKey(season)] ?? episodeSnapshot.data!;
+            final episodes = page.items;
+
+            if (episodes.isEmpty) {
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('Episodes: {count}', {'count': 0})),
+                    Text(
+                      tr('No episodes found'),
+                      style: const TextStyle(color: AppColors.textLo),
+                    ),
+                    if (page.hasMore)
+                      _pageControl(
+                        page,
+                        season,
+                        onUp: () => _focusSeason(season.id),
+                        onDown: onExitDown,
+                      ),
+                  ],
+                ),
+              );
+            }
+            return Column(
+              children: [
+                _EpisodeRail(
+                  key: _episodeRailKeys.putIfAbsent(
+                    season.id,
+                    () => GlobalKey<_EpisodeRailState>(),
+                  ),
+                  referencePanel: widget.referencePanel,
+                  seasonId: season.id,
+                  repo: widget.repo,
+                  episodes: episodes,
+                  preferredEpisodeId: widget.preferredEpisode?.id,
+                  artworkFallback:
+                      season.poster?.isNotEmpty == true ||
+                          season.backdrop?.isNotEmpty == true
+                      ? season
+                      : widget.artworkFallback,
+                  onPlayEpisode: widget.onPlayEpisode,
+                  onPlaybackLoaded: widget.onEpisodesChanged,
+                  onReady: () => _revealSeasonEpisodes(season.id),
+                  onExitUp: () => _focusSeason(season.id),
+                  onExitDown: () {
+                    if (page.hasMore) {
+                      _focusPage(season);
+                    } else {
+                      onExitDown();
+                    }
+                  },
+                ),
+                if (page.hasMore)
+                  _pageControl(
+                    page,
+                    season,
+                    onUp: () => _episodeRailKeys[season.id]
+                        ?.currentState
+                        ?._focusNode
+                        .requestFocus(),
+                    onDown: onExitDown,
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class _EpisodeCardContent extends StatelessWidget {
+  final double? posterHeight;
   final MediaItem episode;
   final MediaItem artworkFallback;
   final double imageWidth;
   final PlaybackPosition? playback;
+  final bool focused;
 
   const _EpisodeCardContent({
     required this.episode,
     required this.artworkFallback,
     required this.imageWidth,
+    this.posterHeight,
     this.playback,
+    required this.focused,
   });
 
   @override
@@ -4121,30 +4714,121 @@ class _EpisodeCardContent extends StatelessWidget {
     final hasArtwork =
         episode.poster?.isNotEmpty == true ||
         episode.backdrop?.isNotEmpty == true;
-    final duration = episode.durationSeconds;
+    final duration =
+        episodeClockDuration(episode.extra) ?? episode.durationSeconds;
+    final title = episode.episodeNumber == null
+        ? episode.title
+        : '${episode.episodeNumber}. ${episode.title}';
+    if (posterHeight case final height?) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.control),
+        child: Stack(
+          children: [
+            MediaThumbnail(
+              item: hasArtwork ? episode : artworkFallback,
+              width: imageWidth,
+              height: height,
+              preferPoster: hasArtwork,
+            ),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.center,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Color(0xE70B1015)],
+                  ),
+                ),
+              ),
+            ),
+            if (focused && playback == null)
+              const Center(
+                child: Icon(Icons.play_arrow_rounded, color: Colors.white),
+              ),
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: 9,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (duration != null && duration > 0) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '· ${_mediaDurationLabel(duration)}',
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (playback != null)
+              Positioned(
+                top: 6,
+                right: 7,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      _episodePlaybackLabel(playback!),
+                      style: const TextStyle(fontSize: 10, color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            if (playback case final position?)
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 4,
+                child: LinearProgressIndicator(
+                  value: position.isFinished ? 1 : position.progress,
+                  minHeight: 3,
+                  color: AppColors.accent,
+                  backgroundColor: Colors.white38,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Stack(
           children: [
-            _Thumb(
+            MediaThumbnail(
               item: hasArtwork ? episode : artworkFallback,
               width: imageWidth,
               height: imageWidth * 9 / 16,
               preferPoster: hasArtwork,
             ),
-            Positioned(
-              left: 10,
-              bottom: 10,
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: const BoxDecoration(
-                  color: Colors.black54,
-                  shape: BoxShape.circle,
+            if (focused)
+              const Positioned.fill(
+                child: Center(
+                  child: CircleAvatar(
+                    backgroundColor: Colors.black54,
+                    child: Icon(Icons.play_arrow_rounded, color: Colors.white),
+                  ),
                 ),
-                child: const Icon(Icons.play_arrow_rounded, size: 26),
               ),
-            ),
             if (duration != null && duration > 0)
               Positioned(
                 right: 8,
@@ -4184,9 +4868,7 @@ class _EpisodeCardContent extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                episode.episodeNumber == null
-                    ? episode.title
-                    : '${episode.episodeNumber}. ${episode.title}',
+                title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodyLarge
@@ -4222,21 +4904,25 @@ class _EpisodeCardContent extends StatelessWidget {
 /// stays mounted while cards enter/leave the viewport and while a player route
 /// covers the details, so D-pad navigation never depends on an off-screen row.
 class _EpisodeRail extends StatefulWidget {
+  final bool referencePanel;
   final String seasonId;
   final LibraryRepository repo;
   final List<MediaItem> episodes;
+  final String? preferredEpisodeId;
   final MediaItem artworkFallback;
   final ValueChanged<MediaItem> onPlayEpisode;
-  final ValueChanged<bool> onPlaybackLoaded;
+  final ValueChanged<Iterable<String>> onPlaybackLoaded;
   final VoidCallback onExitUp;
   final VoidCallback onExitDown;
   final VoidCallback onReady;
 
   const _EpisodeRail({
     super.key,
+    required this.referencePanel,
     required this.seasonId,
     required this.repo,
     required this.episodes,
+    required this.preferredEpisodeId,
     required this.artworkFallback,
     required this.onPlayEpisode,
     required this.onPlaybackLoaded,
@@ -4254,7 +4940,12 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   late final _focusNode = RoutedFocusNode(
     'media.episode.list.${widget.seasonId}',
   );
-  int _selectedIndex = 0;
+  late int _selectedIndex = math.max(0, _preferredEpisodeIndex);
+  int get _preferredEpisodeIndex => widget.preferredEpisodeId == null
+      ? -1
+      : widget.episodes.indexWhere(
+          (episode) => episode.id == widget.preferredEpisodeId,
+        );
   static const _spacing = 12.0;
   double _itemExtent = 0;
   double _textHeight = 0;
@@ -4288,7 +4979,7 @@ class _EpisodeRailState extends State<_EpisodeRail> {
       );
       if (!mounted || load != _playbackLoad) return;
       setState(() => _playback = positions);
-      widget.onPlaybackLoaded(positions.isNotEmpty);
+      widget.onPlaybackLoaded(positions.keys);
     } catch (_) {
       // A failed history read must not prevent browsing or playing episodes.
     }
@@ -4328,13 +5019,24 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   @override
   void didUpdateWidget(_EpisodeRail oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.episodes, widget.episodes)) {
-      unawaited(_loadPlayback());
+    final episodesChanged = !identical(oldWidget.episodes, widget.episodes);
+    if (episodesChanged) unawaited(_loadPlayback());
+    final preferenceChanged =
+        oldWidget.preferredEpisodeId != widget.preferredEpisodeId;
+    if (!episodesChanged && !preferenceChanged) return;
+    final preferred = _preferredEpisodeIndex;
+    if (preferred >= 0 &&
+        (preferenceChanged ||
+            !oldWidget.episodes.any(
+              (item) => item.id == widget.preferredEpisodeId,
+            ))) {
+      _selectedIndex = preferred;
+    } else {
       _selectedIndex = _selectedIndex.clamp(0, widget.episodes.length - 1);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _revealSelected(animate: false);
-      });
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _revealSelected(animate: false);
+    });
   }
 
   @override
@@ -4391,24 +5093,7 @@ class _EpisodeRailState extends State<_EpisodeRail> {
       // This context is outside the inner ListView. Reveal its finite region
       // in the details' outer scroll before navigating within the season. A
       // player route returning focus must not recenter an already visible list.
-      final object = context.findRenderObject();
-      final viewport = object == null
-          ? null
-          : RenderAbstractViewport.maybeOf(object);
-      final scrollable = Scrollable.maybeOf(context);
-      if (object == null || viewport == null || scrollable == null) return;
-      final leading = viewport.getOffsetToReveal(object, 0).offset;
-      final trailing = viewport.getOffsetToReveal(object, 1).offset;
-      final offset = scrollable.position.pixels;
-      if (offset >= trailing - 0.5 && offset <= leading + 0.5) return;
-      Scrollable.ensureVisible(
-        context,
-        alignmentPolicy: offset < trailing
-            ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
-            : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-        duration: appMotion(context, const Duration(milliseconds: 180)),
-        curve: Curves.easeOutCubic,
-      );
+      _revealDetailsRow(context);
     });
   }
 
@@ -4472,11 +5157,15 @@ class _EpisodeRailState extends State<_EpisodeRail> {
     onKeyEvent: _onKey,
     child: LayoutBuilder(
       builder: (context, constraints) {
+        final available = constraints.maxWidth;
         final cardWidth = math.min(
-          constraints.maxWidth,
-          (constraints.maxWidth * 0.72).clamp(180.0, 240.0),
+          available,
+          available >= 650
+              ? ((available - _spacing * 3) / 3).clamp(200.0, 330.0)
+              : (available * 0.72).clamp(180.0, 240.0),
         );
         final imageWidth = cardWidth - kFocusableCardBorderWidth * 2;
+        final posterHeight = widget.referencePanel ? imageWidth / 2.64 : null;
         final extent = cardWidth + _spacing;
         if (_itemExtent != extent) {
           _itemExtent = extent;
@@ -4528,7 +5217,12 @@ class _EpisodeRailState extends State<_EpisodeRail> {
               ),
             ),
             SizedBox(
-              height: imageWidth * 9 / 16 + _textHeight,
+              height: posterHeight == null
+                  ? imageWidth * 9 / 16 + _textHeight
+                  : posterHeight +
+                        2 *
+                            (kFocusableCardVerticalPadding +
+                                kFocusableCardBorderWidth),
               child: ListView.builder(
                 key: ValueKey('media.episodes.${widget.seasonId}.list'),
                 controller: _scrollController,
@@ -4552,6 +5246,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                       label: [
                         _episodeSemanticsLabel(episode),
                         if (playback != null) _episodePlaybackLabel(playback),
+                        if (episode.description case final description?
+                            when widget.referencePanel)
+                          description,
                       ].join(', '),
                       onTap: () => _activate(index),
                       child: ExcludeSemantics(
@@ -4576,7 +5273,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                             ),
                             border: Border.all(
                               color: highlighted
-                                  ? AppColors.accent
+                                  ? (widget.referencePanel
+                                        ? Colors.white
+                                        : AppColors.accent)
                                   : AppColors.line,
                               width: highlighted ? 2 : 1,
                             ),
@@ -4593,7 +5292,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                                 episode: episode,
                                 artworkFallback: widget.artworkFallback,
                                 imageWidth: imageWidth,
+                                posterHeight: posterHeight,
                                 playback: playback,
+                                focused: highlighted,
                               ),
                             ),
                           ),

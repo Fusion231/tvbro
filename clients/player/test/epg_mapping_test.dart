@@ -30,6 +30,63 @@ void main() {
       '<programme channel="b" start="20261022140000 +0000" stop="20261022150000 +0000"><title>Manual schedule</title></programme>'
       '</tv>';
 
+  test(
+    'cached coverage respects interval boundaries and source isolation',
+    () async {
+      final db = await AppDatabase.openAt(':memory:');
+      addTearDown(db.close);
+      final at = DateTime.utc(2026, 10, 22, 12);
+      Programme row(String id, int start, int stop) => Programme(
+        channelId: id,
+        title: id,
+        start: at.add(Duration(minutes: start)),
+        stop: at.add(Duration(minutes: stop)),
+      );
+      await db.replaceEpg('one', [
+        row('current', 0, 30),
+        row('ended', -30, 0),
+        row('future', 5, 15),
+      ]);
+      await db.replaceEpg('two', [row('other', -1, 1)]);
+      final coverage = await db.epgCoverage('one', at);
+      expect(coverage.channels, {
+        'current': true,
+        'ended': false,
+        'future': false,
+      });
+      expect(coverage.latestStop?.toUtc(), at.add(const Duration(minutes: 30)));
+      final empty = await db.epgCoverage('other source', at);
+      expect(empty.channels, isEmpty);
+      expect(empty.latestStop, isNull);
+    },
+  );
+
+  test(
+    'an invalid correction leaves the entire mapping batch unchanged',
+    () async {
+      final db = await AppDatabase.openAt(':memory:');
+      addTearDown(db.close);
+      const first = EpgChannelOverride(channelId: 'first', offsetMinutes: 15);
+      const second = EpgChannelOverride(
+        channelId: 'second',
+        offsetMinutes: -30,
+      );
+      await db.setEpgMappings('source', [first, second]);
+      await expectLater(
+        db.setEpgMappings('source', [
+          const EpgChannelOverride(channelId: 'first'),
+          const EpgChannelOverride(channelId: 'second', offsetMinutes: 1441),
+        ]),
+        throwsArgumentError,
+      );
+      final rows = await db.readEpgMappings('source');
+      expect(
+        {for (final row in rows) row.channelId: row.offsetMinutes},
+        {'first': 15, 'second': -30},
+      );
+    },
+  );
+
   test('explicit binding wins across guides; catalogue retains unmatched declarations', () async {
     final session = EpgMappingSession()
       ..begin([

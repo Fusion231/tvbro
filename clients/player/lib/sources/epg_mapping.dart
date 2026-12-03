@@ -49,6 +49,11 @@ abstract interface class MappedEpgSource {
   EpgMappingSession get epgMapping;
 }
 
+/// A separate short guide for an explicitly opened channel.
+abstract interface class SelectedChannelEpgSource {
+  Future<List<Programme>> epgForSelectedChannel(Channel channel);
+}
+
 class EpgMappingSession {
   List<EpgChannelOverride> _overrides = const [];
   Set<String> _reserved = const {};

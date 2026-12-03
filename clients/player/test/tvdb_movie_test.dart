@@ -38,6 +38,13 @@ const details = {
         'name': 'Lead',
         'peopleType': 'Actor',
         'personImgURL': 'https://images.test/actor.jpg',
+        'image': 'https://images.test/role.jpg',
+      },
+      {
+        'personName': 'Second actor',
+        'name': 'Second role',
+        'peopleType': 'Actor',
+        'image': 'https://images.test/second-role.jpg',
       },
       {'personName': 'Director', 'peopleType': 'Director'},
     ],
@@ -88,7 +95,12 @@ void main() {
           },
         ),
       );
-      expect(info.cast.single.name, 'Actor');
+      expect(info.cast.map((actor) => actor.name), ['Actor', 'Second actor']);
+      expect(info.cast.first.photoUrl, 'https://images.test/actor.jpg');
+      expect(info.cast.first.photoFallbackUrls, [
+        'https://images.test/role.jpg',
+      ]);
+      expect(info.cast.last.photoUrl, 'https://images.test/second-role.jpg');
       expect(info.directors, ['Director']);
       expect(info.durationSeconds, 6180);
       expect(info.releaseDate, '2024-01-02');

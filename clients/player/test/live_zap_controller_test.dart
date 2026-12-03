@@ -75,8 +75,13 @@ class _FakeCatalog implements ZapCatalog {
       favorites['${entry.sourceId}/${entry.channelId}'] ?? false;
 
   @override
-  Future<void> setFavorite(ZapEntry entry, bool value) async {
+  Future<bool> setFavorite(
+    ZapEntry entry,
+    bool value, {
+    required bool promptForSupporter,
+  }) async {
     favorites['${entry.sourceId}/${entry.channelId}'] = value;
+    return value;
   }
 
   @override
@@ -208,46 +213,67 @@ void main() {
   }
 
   group('lighter channel switch', () {
-    test('stops before resolve, supports outside range and last-channel recall', () async {
-      final catalog = _FakeCatalog();
-      final controller = _controller(catalog: catalog);
-      addTearDown(controller.dispose);
-      final trace = <String>[];
-      catalog.trace = trace;
-      var played = Completer<void>();
-      controller.onStopCurrent = () async => trace.add('stop');
-      controller.onPlay = (_, entry) async {
-        trace.add('play ${entry.channelId}');
-        played.complete();
-      };
-      controller.selectAlternative(ZapEntry(channel: _channel('sd'),
-          config: _config('src'), sourceName: 'src'));
-      await played.future.timeout(const Duration(seconds: 2));
-      expect(trace, ['stop', 'resolve sd', 'play sd']);
-      expect(controller.playing.channelId, 'sd');
-      played = Completer<void>();
-      controller.previousChannel();
-      await played.future.timeout(const Duration(seconds: 2));
-      expect(controller.playing.channelId, 'a');
-    });
+    test(
+      'stops before resolve, supports outside range and last-channel recall',
+      () async {
+        final catalog = _FakeCatalog();
+        final controller = _controller(catalog: catalog);
+        addTearDown(controller.dispose);
+        final trace = <String>[];
+        catalog.trace = trace;
+        var played = Completer<void>();
+        controller.onStopCurrent = () async => trace.add('stop');
+        controller.onPlay = (_, entry) async {
+          trace.add('play ${entry.channelId}');
+          played.complete();
+        };
+        controller.selectAlternative(
+          ZapEntry(
+            channel: _channel('sd'),
+            config: _config('src'),
+            sourceName: 'src',
+          ),
+        );
+        await played.future.timeout(const Duration(seconds: 2));
+        expect(trace, ['stop', 'resolve sd', 'play sd']);
+        expect(controller.playing.channelId, 'sd');
+        played = Completer<void>();
+        controller.previousChannel();
+        await played.future.timeout(const Duration(seconds: 2));
+        expect(controller.playing.channelId, 'a');
+      },
+    );
 
-    test('failed alternative restores original and another provider is refused', () async {
-      final catalog = _FakeCatalog(failFor: {'sd'});
-      final controller = _controller(catalog: catalog);
-      addTearDown(controller.dispose);
-      controller.selectAlternative(ZapEntry(channel: _channel('foreign'),
-          config: _config('other'), sourceName: 'other'));
-      expect(catalog.resolved, isEmpty);
-      expect(controller.playing.channelId, 'a');
-      final restored = Completer<void>();
-      controller.onStopCurrent = () async {};
-      controller.onPlay = (_, entry) async => restored.complete();
-      controller.selectAlternative(ZapEntry(channel: _channel('sd'),
-          config: _config('src'), sourceName: 'src'));
-      await restored.future.timeout(const Duration(seconds: 2));
-      expect(catalog.resolved, ['src/sd', 'src/a']);
-      expect(controller.playing.channelId, 'a');
-    });
+    test(
+      'failed alternative restores original and another provider is refused',
+      () async {
+        final catalog = _FakeCatalog(failFor: {'sd'});
+        final controller = _controller(catalog: catalog);
+        addTearDown(controller.dispose);
+        controller.selectAlternative(
+          ZapEntry(
+            channel: _channel('foreign'),
+            config: _config('other'),
+            sourceName: 'other',
+          ),
+        );
+        expect(catalog.resolved, isEmpty);
+        expect(controller.playing.channelId, 'a');
+        final restored = Completer<void>();
+        controller.onStopCurrent = () async {};
+        controller.onPlay = (_, entry) async => restored.complete();
+        controller.selectAlternative(
+          ZapEntry(
+            channel: _channel('sd'),
+            config: _config('src'),
+            sourceName: 'src',
+          ),
+        );
+        await restored.future.timeout(const Duration(seconds: 2));
+        expect(catalog.resolved, ['src/sd', 'src/a']);
+        expect(controller.playing.channelId, 'a');
+      },
+    );
   });
 
   group('cursor', () {
@@ -367,10 +393,14 @@ void main() {
       await Future<void>.delayed(_past);
 
       expect(catalog.resolved, ['src/b', 'src/a']);
-      expect(
-        trace,
-        ['stop', 'resolve b', 'open b', 'stop', 'resolve a', 'play a'],
-      );
+      expect(trace, [
+        'stop',
+        'resolve b',
+        'open b',
+        'stop',
+        'resolve a',
+        'play a',
+      ]);
       expect(controller.playing.channelId, 'a');
       expect(controller.current.channelId, 'a');
       expect(controller.zapped, isFalse);
@@ -408,55 +438,55 @@ void main() {
       failChannelB.complete();
       await channelCPlayed.future.timeout(const Duration(seconds: 1));
 
-      expect(
-        trace,
-        [
-          'stop',
-          'resolve b',
-          'open b',
-          'stop',
-          'resolve a',
-          'play a',
-          'stop',
-          'resolve c',
-          'play c',
-        ],
-      );
+      expect(trace, [
+        'stop',
+        'resolve b',
+        'open b',
+        'stop',
+        'resolve a',
+        'play a',
+        'stop',
+        'resolve c',
+        'play c',
+      ]);
       expect(controller.current.channelId, 'c');
       expect(controller.playing.channelId, 'c');
     });
 
-    test('apply and restore failure logs redact provider credentials', () async {
-      const sensitiveUrl =
-          'http://host:8080/live/someuser12345/s3cretp4ssw0rd/99.ts';
-      final catalog = _FakeCatalog(failFor: <String>{});
-      final controller = _controller(catalog: catalog);
-      addTearDown(controller.dispose);
-      controller.onStopCurrent = () async {};
-      controller.onPlay = (_, entry) async {
-        if (entry.channelId == 'b') {
-          catalog.failFor.add('a');
-          catalog.resolveFailureMessage = 'restore failed $sensitiveUrl';
-          throw StateError('native open failed $sensitiveUrl');
-        }
-      };
+    test(
+      'apply and restore failure logs redact provider credentials',
+      () async {
+        const sensitiveUrl =
+            'http://host:8080/live/someuser12345/s3cretp4ssw0rd/99.ts';
+        final catalog = _FakeCatalog(failFor: <String>{});
+        final controller = _controller(catalog: catalog);
+        addTearDown(controller.dispose);
+        controller.onStopCurrent = () async {};
+        controller.onPlay = (_, entry) async {
+          if (entry.channelId == 'b') {
+            catalog.failFor.add('a');
+            catalog.resolveFailureMessage = 'restore failed $sensitiveUrl';
+            throw StateError('native open failed $sensitiveUrl');
+          }
+        };
 
-      controller.channelUp();
-      await Future<void>.delayed(_past);
+        controller.channelUp();
+        await Future<void>.delayed(_past);
 
-      final logs = catalog.logs.join('\n');
-      expect(
-        logs,
-        contains('zap apply failed channel=Channel b type=StateError'),
-      );
-      expect(
-        logs,
-        contains('zap restore failed channel=Channel a type=StateError'),
-      );
-      expect(logs, isNot(contains('someuser12345')));
-      expect(logs, isNot(contains('s3cretp4ssw0rd')));
-      expect(logs, contains('99.ts'));
-    });
+        final logs = catalog.logs.join('\n');
+        expect(
+          logs,
+          contains('zap apply failed channel=Channel b type=StateError'),
+        );
+        expect(
+          logs,
+          contains('zap restore failed channel=Channel a type=StateError'),
+        );
+        expect(logs, isNot(contains('someuser12345')));
+        expect(logs, isNot(contains('s3cretp4ssw0rd')));
+        expect(logs, contains('99.ts'));
+      },
+    );
   });
 
   group('previous channel', () {
@@ -992,6 +1022,111 @@ void main() {
   });
 
   group('quick list', () {
+    test('arrow-opened channel rows follow playback without ordinals or source fallbacks', () {
+      final now = DateTime.now();
+      final catalog = _FakeCatalog()
+        ..epg['src/b'] = (
+          now: Programme(
+            channelId: 'b',
+            title: 'Current programme',
+            start: now.subtract(const Duration(minutes: 5)),
+            stop: now.add(const Duration(minutes: 55)),
+          ),
+          next: Programme(
+            channelId: 'b',
+            title: 'Upcoming programme',
+            start: now.add(const Duration(hours: 1)),
+            stop: now.add(const Duration(hours: 2)),
+          ),
+        );
+      final controller = _controller(initialIndex: 1, catalog: catalog);
+      addTearDown(controller.dispose);
+
+      controller.handleCommand(const ZapCommand(ZapCommandKind.arrowRight));
+
+      final state = controller.quickList;
+      expect(state.toPayload()['followsPlayback'], isTrue);
+      expect(state.rows.map((row) => row.label), [
+        'Channel a',
+        'Channel b',
+        'Channel c',
+      ]);
+      expect(state.rows.map((row) => row.secondary), [
+        isNull,
+        'Current programme',
+        isNull,
+      ]);
+      expect(state.rows[1].upcoming, contains('Upcoming programme'));
+      expect(state.rows[0].upcoming, isNull);
+      expect(state.rows[2].upcoming, isNull);
+    });
+
+    test('only the highlighted live channel carries its next programme', () {
+      final today = DateTime.now();
+      final start = DateTime(today.year, today.month, today.day + 1, 20, 15);
+      final catalog = _FakeCatalog()
+        ..epg['src/b'] = (
+          now: null,
+          next: Programme(
+            channelId: 'b',
+            start: start,
+            stop: start.add(const Duration(hours: 1)),
+            title: 'Ocean Life',
+          ),
+        );
+      final controller = _controller(initialIndex: 1, catalog: catalog);
+      addTearDown(controller.dispose);
+      List<Object?> rows() =>
+          controller.quickListPayload()['rows']! as List<Object?>;
+
+      controller.handleCommand(const ZapCommand(ZapCommandKind.arrowRight));
+      expect(rows()[1], containsPair('upcoming', 'Next 20:15 · Ocean Life'));
+      expect(rows()[0], isNot(contains('upcoming')));
+
+      controller.handleCommand(const ZapCommand(ZapCommandKind.arrowUp));
+      expect(rows()[1], isNot(contains('upcoming')));
+      expect(rows()[2], isNot(contains('upcoming')));
+    });
+
+    test('live arrows move the highlight and only OK tunes the channel', () async {
+      final controller = _controller(initialIndex: 1);
+      final surface = _Surface()..attach(controller);
+      addTearDown(controller.dispose);
+      void press(String key) {
+        expect(controller.handleCommand(parseZapCommand('zap:$key')!), isTrue);
+      }
+
+      press('right');
+      press('left');
+      expect(controller.quickList.selectedIndex, 1);
+      expect(surface.events, isEmpty);
+      press('back');
+      expect(controller.quickListOpen, isFalse);
+
+      press('arrow-up');
+      expect(controller.quickList.selectedIndex, 0);
+      press('arrow-up');
+      expect(controller.quickList.selectedIndex, 0);
+      press('arrow-down');
+      expect(controller.quickList.selectedIndex, 1);
+      press('arrow-down');
+      expect(controller.quickList.selectedIndex, 2);
+      await Future<void>.delayed(_past);
+      expect(controller.playing.channelId, 'b');
+      expect(surface.events, isEmpty);
+      press('back');
+      expect(controller.quickListOpen, isFalse);
+      expect(surface.events, isEmpty);
+
+      press('arrow-down');
+      expect(controller.quickList.selectedIndex, 2);
+      press('activate');
+      expect(controller.quickListOpen, isFalse);
+      await Future<void>.delayed(_past);
+      expect(controller.playing.channelId, 'c');
+      expect(surface.events, ['stop', 'changed c', 'play c']);
+    });
+
     test('opens on the channels mode, cursor on the playing channel', () {
       final controller = _controller(initialIndex: 1);
       addTearDown(controller.dispose);
@@ -1453,31 +1588,34 @@ void main() {
   });
 
   group('cursorEpg / bannerRevision', () {
-    test('a completed guide read refreshes banners without moving or resolving', () {
-      final catalog = _FakeCatalog();
-      final controller = _controller(catalog: catalog);
-      final revision = controller.bannerRevision;
-      var notifications = 0;
-      controller.addListener(() => notifications++);
-      catalog.epg['src/a'] = (
-        now: Programme(
-          channelId: 'a',
-          title: 'Loaded guide',
-          start: DateTime(2026, 10, 23, 12),
-          stop: DateTime(2026, 10, 23, 13),
-        ),
-        next: null,
-      );
-      controller.refreshEpg();
-      expect(notifications, 1);
-      expect(controller.bannerRevision, revision);
-      expect(controller.bannerPayload()['epgNowTitle'], 'Loaded guide');
-      expect(controller.index, 0);
-      expect(controller.zapped, isFalse);
-      expect(catalog.resolved, isEmpty);
-      controller.dispose();
-      expect(controller.refreshEpg, returnsNormally);
-    });
+    test(
+      'a completed guide read refreshes banners without moving or resolving',
+      () {
+        final catalog = _FakeCatalog();
+        final controller = _controller(catalog: catalog);
+        final revision = controller.bannerRevision;
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        catalog.epg['src/a'] = (
+          now: Programme(
+            channelId: 'a',
+            title: 'Loaded guide',
+            start: DateTime(2026, 10, 23, 12),
+            stop: DateTime(2026, 10, 23, 13),
+          ),
+          next: null,
+        );
+        controller.refreshEpg();
+        expect(notifications, 1);
+        expect(controller.bannerRevision, revision);
+        expect(controller.bannerPayload()['epgNowTitle'], 'Loaded guide');
+        expect(controller.index, 0);
+        expect(controller.zapped, isFalse);
+        expect(catalog.resolved, isEmpty);
+        controller.dispose();
+        expect(controller.refreshEpg, returnsNormally);
+      },
+    );
 
     test('cursorEpg follows the cursor while epg stays on the playing entry '
         'during an unsettled move', () async {

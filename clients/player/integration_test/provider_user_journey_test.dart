@@ -258,9 +258,11 @@ void main() {
           () =>
               tester.any(find.byType(ProfilePickScreen)) &&
               tester.any(find.text('Skip')),
-          'original profile picker',
+          'first profile setup',
         );
-        await tester.tap(find.text('Skip'));
+        final skip = find.text('Skip');
+        await tester.ensureVisible(skip);
+        await tester.tap(skip);
         await rendered.waitFor(
           () =>
               tester.any(find.byType(HomeShell)) &&

@@ -62,6 +62,7 @@ class XtreamSource
         Source,
         BatchedEpgSource,
         MappedEpgSource,
+        SelectedChannelEpgSource,
         CatchupSource,
         SourceCapabilityReporter,
         ProviderStreamSource,
@@ -82,11 +83,13 @@ class XtreamSource
   /// Xtream source. Some panels expose it in the playlist URL but omit it
   /// from `player_api.php`.
   final String? playlistExpiryHint;
+  final bool retryMediaDetails;
 
   /// Extra XMLTV guides layered *under* the panel's own `xmltv.php`, in
-  /// priority order. See [mergeEpgGuides]: a channel is served by the first
-  /// guide that carries it, never by two at once.
+  /// priority order. [mergeEpgGuides] lets them fill missing channels and
+  /// non-overlapping gaps around the current time.
   final List<String> extraEpgUrls;
+  final Duration epgOffset;
   @override
   final epgMapping = EpgMappingSession();
 
@@ -107,6 +110,8 @@ class XtreamSource
   DateTime? _windowXmltvRetryAt, _shortEpgRetryAt, _nextShortEpgAt;
   Object? _shortEpgError;
   Future<void> _shortEpgTail = Future.value();
+  ({String id, Future<List<Programme>> result})? _selectedEpgRequest;
+  DateTime? _nextSelectedEpgAt;
   bool _epgDisposed = false;
   final Map<String, Future<List<MediaItem>>> _mediaListCache = {};
   final Map<ContentKind, Future<List<MediaCategory>>> _mediaCategoriesCache =
@@ -123,6 +128,7 @@ class XtreamSource
   int? _reportedActiveStreams;
   DateTime? _accountCheckedAt;
   final Map<String, Future<dynamic>> _apiReads = {};
+  final _movieSynopsisRetryAt = <String, DateTime>{};
 
   static const _authenticationMaxAge = Duration(hours: 24);
 
@@ -142,7 +148,9 @@ class XtreamSource
     this.maximumStreams,
     String? streamExtension,
     this.playlistExpiryHint,
+    this.retryMediaDetails = true,
     this.extraEpgUrls = const [],
+    this.epgOffset = Duration.zero,
     this.catchupTimezone,
     this.catchupOffsetMinutes,
     this.catchupMaxDays,
@@ -345,10 +353,11 @@ class XtreamSource
   ) async {
     final streamId = channel.extra['streamId']?.toString() ?? channel.id;
     final duration = programme.stop.difference(programme.start).inMinutes;
+    final originalStart = programme.start.subtract(epgOffset);
     return StreamInfo(
       url:
           '$_base/timeshift/$_credentialPath/$duration/'
-          '${_timeshiftStart(programme.start, catchupCapability)}/${Uri.encodeComponent(streamId)}.$streamExtension',
+          '${_timeshiftStart(originalStart, catchupCapability)}/${Uri.encodeComponent(streamId)}.$streamExtension',
       isLive: false,
       providerAccount: streamAccount,
     );
@@ -377,7 +386,7 @@ class XtreamSource
     final feeds = _guideFeeds(channels, null);
     if (feeds.isEmpty) return const [];
     final out = <Programme>[];
-    await for (final batch in mergeEpgGuides(feeds)) {
+    await for (final batch in mergeEpgGuides(feeds, timeOffset: epgOffset)) {
       out.addAll(batch);
     }
     return out;
@@ -407,6 +416,37 @@ class XtreamSource
     final operation = _shortEpgTail.then((_) => _shortEpg(channels));
     _shortEpgTail = operation.then<void>((_) {}, onError: (Object _) {});
     return operation;
+  }
+
+  @override
+  Future<List<Programme>> epgForSelectedChannel(Channel channel) async {
+    if (_epgDisposed || !epgMapping.allowsPortalChannel(channel.id)) return const [];
+    final now = debugNow?.call() ?? DateTime.now();
+    final cached = _shortEpgCache[channel.id];
+    if (cached != null && !now.isBefore(cached.at) &&
+        now.difference(cached.at) < const Duration(minutes: 10)) {
+      return cached.programmes;
+    }
+    final active = _selectedEpgRequest;
+    if (active != null) return active.id == channel.id ? await active.result : const [];
+    if (_nextSelectedEpgAt?.isAfter(now) == true ||
+        _shortEpgRetryAt?.isAfter(now) == true) return const [];
+
+    // Drop intermediate selections during fast zapping instead of queueing them.
+    _nextSelectedEpgAt = now.add(const Duration(seconds: 5));
+    final result = _shortEpgTail.then((_) => _shortEpg([channel])).catchError((Object error) {
+      if (error is! LoadCancelledException) {
+        _nextSelectedEpgAt = (debugNow?.call() ?? DateTime.now()).add(const Duration(minutes: 15));
+      }
+      return const <Programme>[];
+    });
+    _selectedEpgRequest = (id: channel.id, result: result);
+    _shortEpgTail = result.then<void>((_) {});
+    try {
+      return await result;
+    } finally {
+      _selectedEpgRequest = null;
+    }
   }
 
   Future<List<Programme>> _shortEpg(List<Channel> channels) async {
@@ -444,8 +484,8 @@ class XtreamSource
           final start = _parseInt(row['start_timestamp']), stop = _parseInt(row['stop_timestamp']);
           if (start == null || stop == null || stop <= start) continue;
           rows.add(Programme(channelId: channel.id,
-            start: DateTime.fromMillisecondsSinceEpoch(start * 1000, isUtc: true),
-            stop: DateTime.fromMillisecondsSinceEpoch(stop * 1000, isUtc: true),
+            start: DateTime.fromMillisecondsSinceEpoch(start * 1000, isUtc: true).add(epgOffset),
+            stop: DateTime.fromMillisecondsSinceEpoch(stop * 1000, isUtc: true).add(epgOffset),
             title: decode(row['title']), description: decode(row['description'])));
         }
         _shortEpgCache.remove(channel.id);
@@ -473,7 +513,7 @@ class XtreamSource
     LoadToken? token,
   }) {
     final feeds = _guideFeeds(channels, token);
-    return feeds.isEmpty ? null : mergeEpgGuides(feeds, token: token);
+    return feeds.isEmpty ? null : mergeEpgGuides(feeds, token: token, timeOffset: epgOffset);
   }
 
   /// The panel's own `xmltv.php` first, then any [extraEpgUrls] the user added
@@ -490,6 +530,7 @@ class XtreamSource
       urls.take(kMaxEpgGuides).map((url) => epgGuideId(id, url)),
     );
     final tvgIds = buildTvgIdIndex(channels);
+    final primaryNames = buildPrimaryEpgNameIndex(channels);
     final names = epgNameIndexFor(channels, extraCount: urls.length - 1);
     return [
       for (var i = 0; i < urls.length && i < kMaxEpgGuides; i++)
@@ -498,9 +539,7 @@ class XtreamSource
           cachedDownload: (uri, file) =>
               _downloadToFile(uri, file, token: token),
           tvgIdToChannelIds: tvgIds,
-          // The panel's own guide keeps exact `tvg-id` matching only — see
-          // [epgNameIndexFor].
-          nameToChannelIds: i == 0 ? const {} : names,
+          nameToChannelIds: i == 0 ? primaryNames : names,
           token: token,
           guideId: epgGuideId(id, urls[i]),
           guideLabel: i == 0 ? 'Provider guide' : 'XMLTV guide ${i + 1}',
@@ -747,7 +786,12 @@ class XtreamSource
       _ => null,
     };
     if (action == null) return item;
-    final idParam = item.kind == ContentKind.movie ? 'vod_id' : 'series_id';
+    final movie = item.kind == ContentKind.movie;
+    final idParam = movie ? 'vod_id' : 'series_id';
+    if (movie && allowFallback &&
+        _movieSynopsisRetryAt[item.id]?.isAfter(debugNow?.call() ?? DateTime.now()) == true) {
+      return item;
+    }
     final Object? r;
     try {
       r = await _api({'action': action, idParam: item.id});
@@ -773,20 +817,38 @@ class XtreamSource
     final info = details['info'] is Map
         ? Map<String, dynamic>.from(details['info'] as Map)
         : details;
-    return item.copyWith(
+    String? synopsis;
+    if (movie) {
+      final movieData = details['movie_data'];
+      synopsis = [info['description'], info['plot'], info['overview'],
+        if (movieData is Map) ...[movieData['description'], movieData['plot'], movieData['overview']],
+      ].whereType<String>().map((text) => text.trim())
+          .where((text) => !isMissingMediaText(text)).firstOrNull;
+      _movieSynopsisRetryAt.remove(item.id);
+      if (synopsis == null && !item.hasSynopsis) {
+        // Newly listed movies often get a synopsis after the first metadata response.
+        if (_movieSynopsisRetryAt.length >= 128) {
+          _movieSynopsisRetryAt.remove(_movieSynopsisRetryAt.keys.first);
+        }
+        _movieSynopsisRetryAt[item.id] = (debugNow?.call() ?? DateTime.now()).add(const Duration(minutes: 10));
+      }
+    } else {
+      synopsis = _firstString(info, ['description', 'plot']);
+    }
+    final detailed = item.copyWith(
       poster:
           _firstImageUrl(info, ['movie_image', 'cover', 'cover_big']) ??
           item.poster,
       backdrop:
           _firstImageUrl(info, ['backdrop_path', 'backdrop', 'cover_big']) ??
           item.backdrop,
-      description:
-          _firstString(info, ['description', 'plot']) ?? item.description,
+      description: synopsis ?? item.description,
       year:
           _firstString(info, ['releasedate', 'release_date', 'year']) ??
           item.year,
       extra: {...item.extra, 'details': details},
     );
+    return fillXtreamMediaRating(detailed);
   }
 
   @override
@@ -984,7 +1046,12 @@ class XtreamSource
   }) async {
     // A fallback guide is already an alternative request. Do not multiply it
     // with the normal catalogue retry before its fifteen-minute backoff.
-    final maximumAttempts = uri.queryParameters['action'] == 'get_short_epg' ? 1 : 2;
+    final action = uri.queryParameters['action'];
+    final maximumAttempts = action == 'get_short_epg' ||
+            (!retryMediaDetails &&
+                (action == 'get_vod_info' || action == 'get_series_info'))
+        ? 1
+        : 2;
     final operation = HttpOperation(
       policy,
       onReadMetrics: (m) => DiagnosticsLog.instance.add(
@@ -1117,6 +1184,7 @@ class XtreamSource
     _mediaListSizes.clear();
     _mediaCategorySizes.clear();
     _pagedCategoryKeys.clear();
+    _movieSynopsisRetryAt.clear();
     _cachedMediaItems = 0;
     for (final kind in _searchGenerations.keys.toList()) {
       _searchGenerations[kind] = _searchGenerations[kind]! + 1;
@@ -1253,6 +1321,7 @@ class XtreamSource
             _firstString(info, ['plot', 'description']),
         year: _firstString(m, ['releasedate', 'release_date', 'year']),
         durationSeconds:
+            episodeClockDuration(m) ??
             _parseDurationSeconds(
               _firstString(m, ['duration', 'time', 'length']),
             ) ??
@@ -1379,7 +1448,7 @@ MediaItem _mapMediaItem(Map<String, dynamic> m, ContentKind kind) {
     backdrop: _firstImageUrl(m, ['backdrop_path', 'backdrop', 'cover_big']),
     description: _firstString(m, ['plot', 'description']),
     year: _firstString(m, ['year', 'releaseDate', 'release_date']),
-    rating: _parseDouble(_firstString(m, ['rating', 'rating_5based'])),
+    rating: _xtreamRating([m]),
     providerId: _firstString(m, ['tmdb_id', 'imdb_id']),
     extra: m,
   );
@@ -1431,15 +1500,52 @@ double? _parseDouble(String? value) {
   return double.tryParse(value.replaceAll(',', '.'));
 }
 
+/// Recovers scores from catalog rows and saved details, including old 5-point scores.
+MediaItem fillXtreamMediaRating(MediaItem item) {
+  if (item.kind != ContentKind.movie && item.kind != ContentKind.series) {
+    return item;
+  }
+  final catalog = _xtreamRating([item.extra]);
+  final existing = item.rating;
+  final legacy = _parseDouble(
+    _firstString(item.extra, ['rating', 'rating_5based']),
+  );
+  if (existing != null &&
+      existing > 0 &&
+      existing <= 10 &&
+      (item.extra['metadata'] is Map || catalog == null || existing != legacy)) {
+    return item;
+  }
+  final details = item.extra['details'];
+  final score =
+      catalog ??
+      (details is Map
+          ? _xtreamRating([
+              if (details['info'] case final Map info) info,
+              if (details['movie_data'] case final Map movieData) movieData,
+              details,
+            ])
+          : null);
+  return score == null || score == existing ? item : item.copyWith(rating: score);
+}
+
+double? _xtreamRating(List<Map> fields) {
+  for (final (key, scale) in [('rating', 1), ('rating_5based', 2)]) {
+    for (final values in fields) {
+      final score = _parseDouble(values[key]?.toString());
+      if (score != null && score > 0 && score <= 10 / scale) {
+        return score * scale;
+      }
+    }
+  }
+  return null;
+}
+
 int? _parseDurationSeconds(String? value) {
   if (value == null || value.isEmpty) return null;
   final direct = int.tryParse(value);
-  if (direct != null) return direct;
-  final parts = value.split(':').map(int.tryParse).toList();
-  if (parts.any((part) => part == null)) return null;
-  if (parts.length == 3) return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
-  if (parts.length == 2) return parts[0]! * 60 + parts[1]!;
-  return null;
+  if (direct == null) return parseMediaClockDuration(value);
+  return direct > 0 ? direct : null;
 }
 
 String? _firstString(Map<dynamic, dynamic> map, List<String> keys) {

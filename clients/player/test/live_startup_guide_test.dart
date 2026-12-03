@@ -121,6 +121,7 @@ class _StartupRepository extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async => MediaLibrarySnapshot(
     kind: kind,
     categoryId: categoryId,

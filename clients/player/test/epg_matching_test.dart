@@ -2,13 +2,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/sources/epg_matching.dart';
 import 'package:iptvs/sources/source.dart';
 
-Channel _ch(String id, String name, {String? tvgId, String? categoryId}) =>
-    Channel(
-      id: id,
-      name: name,
-      categoryId: categoryId,
-      extra: tvgId == null ? const {} : {'tvgId': tvgId},
-    );
+Channel _ch(
+  String id,
+  String name, {
+  String? tvgId,
+  String? categoryId,
+  String? logo,
+}) => Channel(
+  id: id,
+  name: name,
+  categoryId: categoryId,
+  logo: logo,
+  extra: tvgId == null ? const {} : {'tvgId': tvgId},
+);
 
 void main() {
   group('normalizeChannelName', () {
@@ -116,6 +122,34 @@ void main() {
     test('skips channels whose name normalises to nothing', () {
       expect(buildChannelNameIndex([_ch('a', '***')]), isEmpty);
     });
+
+    test('a public guide can serve a corroborated RAW variant', () {
+      Channel variant(
+        String id,
+        String name, {
+        String? tvgId = 'sport.pl',
+        String logo = 'station',
+      }) => _ch(id, name, tvgId: tvgId, logo: logo);
+
+      final channels = [
+        variant('hd', 'PL| Stadium Sport 3 HD'),
+        variant('fhd', 'PL| Stadium Sport 3 FHD'),
+        variant('raw', 'PL-VIP| Stadium Sport PPV3 RAW'),
+        variant('region', 'UK-VIP| Stadium Sport PPV3 RAW'),
+        variant('different-number', 'PL-VIP| Stadium Sport PPV4 RAW'),
+        variant('different-station', 'PL-VIP| Stadium News 3 RAW'),
+        variant('different-logo', 'PL-VIP| Stadium Sport 3 RAW', logo: 'other'),
+        variant('different-id', 'PL-VIP| Stadium Sport 3 RAW', tvgId: 'other.pl'),
+        variant('no-id', 'PL-VIP| Stadium Sport 3 RAW', tvgId: null),
+        variant('foreign', 'PL| Stadium Sport 3 HD (NA)'),
+      ];
+      final resolver = XmltvChannelResolver(
+        tvgIdToChannelIds: buildTvgIdIndex(channels),
+        nameToChannelIds: buildChannelNameIndex(channels),
+      );
+      resolver.declareChannel('Stadium.Sport.3.pl', ['Stadium Sport 3']);
+      expect(resolver.resolve('Stadium.Sport.3.pl'), ['hd', 'fhd', 'raw']);
+    });
   });
 
   group('XmltvChannelResolver', () {
@@ -221,6 +255,37 @@ void main() {
       expect(r.resolve('some-other-id'), isEmpty);
     });
 
+    test('a regional guide backed by an exact sibling wins over a name alias', () {
+      final channels = [
+        _ch('hd', 'PL| Stadium Sport 1 HD', tvgId: 'StadiumSport1.pl'),
+        _ch('fhd', 'PL| Stadium Sport 1 FHD', tvgId: 'StadiumSports1.pl'),
+        _ch('uhd', 'PL| Stadium Sport 1 4K', tvgId: 'Stadium Sport 1'),
+      ];
+      final r = XmltvChannelResolver(
+        tvgIdToChannelIds: buildTvgIdIndex(channels),
+        nameToChannelIds: buildPrimaryEpgNameIndex(channels),
+      );
+      r.declareChannel('Stadium Sport 1', const ['PL| Stadium Sport 1 4K']);
+      r.declareChannel('StadiumSport1.pl', const ['PL| Stadium Sport 1 HD']);
+      expect(r.resolve('StadiumSport1.pl'), ['hd', 'fhd']);
+      expect(r.resolve('Stadium Sport 1'), ['uhd']);
+    });
+
+    test('a regional ID agreeing with the name resolves an alias tie', () {
+      final channels = [
+        _ch('hd', 'PL| Stadium Sport 1 HD'),
+        _ch('fhd', 'PL| Stadium Sport 1 FHD'),
+      ];
+      final r = XmltvChannelResolver(
+        tvgIdToChannelIds: buildTvgIdIndex(channels),
+        nameToChannelIds: buildPrimaryEpgNameIndex(channels),
+      );
+      r.declareChannel('StadiumSport1.pl', const ['PL-VIP| Stadium Sport 1 RAW']);
+      r.declareChannel('Stadium Sport 1', const ['PL| Stadium Sport 1 HD (NA)']);
+      expect(r.resolve('StadiumSport1.pl'), ['hd', 'fhd']);
+      expect(r.resolve('Stadium Sport 1'), isEmpty);
+    });
+
     test('two guide channels contesting one name give it to neither', () {
       final channels = [_ch('a', 'Sport 1')];
       final r = XmltvChannelResolver(
@@ -245,6 +310,35 @@ void main() {
       expect(r.resolve('sport1.de'), isEmpty);
       expect(r.resolve('sport1.pl'), isEmpty);
       expect(r.resolve('sport1.at'), isEmpty);
+    });
+
+    test('one station guide covers quality variants even when declared twice', () {
+      final channels = [
+        _ch('hd', 'PL| Stadium Sport HD', tvgId: 'old-stadium-hd'),
+        _ch('fhd', 'PL| Stadium Sport FHD', tvgId: 'old-stadium-fhd'),
+        _ch('exact', 'PL| Stadium Sport HD', tvgId: 'Stadium.Sport.HD.pl'),
+      ];
+      final r = XmltvChannelResolver(
+        tvgIdToChannelIds: buildTvgIdIndex(channels),
+        nameToChannelIds: buildChannelNameIndex(channels),
+      );
+      r.declareChannel('Stadium.Sport.HD.pl', const ['Stadium Sport HD']);
+      r.declareChannel('Stadium.Sport.pl', const ['Stadium Sport']);
+      expect(r.resolve('Stadium.Sport.pl'), unorderedEquals(['hd', 'fhd']));
+      expect(r.resolve('Stadium.Sport.HD.pl'), ['exact']);
+    });
+
+    test('equivalent quality IDs do not conceal a different regional match', () {
+      final r = XmltvChannelResolver(
+        tvgIdToChannelIds: const {},
+        nameToChannelIds: buildChannelNameIndex([_ch('a', 'Stadium Sport')]),
+      );
+      r.declareChannel('Stadium.Sport.HD.pl', const ['Stadium Sport HD']);
+      r.declareChannel('Stadium.Sport.pl', const ['Stadium Sport']);
+      r.declareChannel('Stadium.Sport.de', const ['Stadium Sport']);
+      expect(r.resolve('Stadium.Sport.HD.pl'), isEmpty);
+      expect(r.resolve('Stadium.Sport.pl'), isEmpty);
+      expect(r.resolve('Stadium.Sport.de'), isEmpty);
     });
 
     test('an undeclared exact id cannot take a name-claimed channel', () {

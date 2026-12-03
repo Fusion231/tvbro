@@ -51,6 +51,11 @@ class SourceConfig {
     this.settings = const {},
   });
 
+  int get epgOffsetMinutes {
+    final value = int.tryParse('${settings['epgOffsetMinutes'] ?? ''}');
+    return value != null && value.abs() <= 1440 ? value : 0;
+  }
+
   Source build() {
     // The user-assigned label is the canonical display name everywhere it's shown
     // (app bar, player badge, logs); fall back to each source's derived name when
@@ -61,6 +66,7 @@ class SourceConfig {
       '${settings['catchupOffsetMinutes'] ?? ''}',
     );
     final catchupMaxDays = int.tryParse('${settings['catchupMaxDays'] ?? ''}');
+    final epgOffset = Duration(minutes: epgOffsetMinutes);
     switch (kind) {
       case SourceKind.stalker:
         return StalkerSource(
@@ -69,6 +75,7 @@ class SourceConfig {
           mac: fields['mac']!,
           maximumStreams: maximumStreams,
           extraEpgUrls: extraEpgUrls,
+          epgOffset: epgOffset,
           catchupTimezone: catchupTimezone,
           catchupOffsetMinutes: catchupOffsetMinutes,
           catchupMaxDays: catchupMaxDays,
@@ -88,6 +95,7 @@ class SourceConfig {
           // unrecognised value falls back to the platform default.
           streamExtension: settings['streamExtension']?.toString(),
           extraEpgUrls: extraEpgUrls,
+          epgOffset: epgOffset,
           playlistExpiryHint: fields['playlistExpiryHint'],
           catchupTimezone: catchupTimezone,
           catchupOffsetMinutes: catchupOffsetMinutes,
@@ -101,6 +109,7 @@ class SourceConfig {
           playlistUrl: fields['playlistUrl']!,
           epgUrl: _opt('epgUrl'),
           extraEpgUrls: extraEpgUrls,
+          epgOffset: epgOffset,
           userAgent: _opt('userAgent'),
           catchupTimezone: catchupTimezone,
           catchupOffsetMinutes: catchupOffsetMinutes,

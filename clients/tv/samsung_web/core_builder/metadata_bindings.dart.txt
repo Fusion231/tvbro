@@ -214,7 +214,11 @@ ExternalMetadata? _externalMetadataFromJson(Object? value) {
   final provider = data['provider'], providerKey = data['providerKey'], payload = data['payload'];
   final at = data['refreshedAt'], rating = data['rating'];
   if (provider is! String ||
-      !const {'tmdb', 'tvdb', 'tvmaze', 'wikimedia', 'mdblist'}.contains(provider) ||
+      !const {'tvdb', 'tvmaze', 'wikimedia', 'mdblist'}.contains(
+        provider.endsWith(':details-miss')
+            ? provider.substring(0, provider.length - ':details-miss'.length)
+            : provider,
+      ) ||
       providerKey is! String || providerKey.length > 1024 || payload is! Map || at is! int || at < 0 ||
       at > DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch ||
       rating != null && (rating is! num || !rating.isFinite)) return null;
@@ -318,6 +322,7 @@ class _WebMetadataCache {
             (row['id'] as String).length > 1024 || row['kind'] is! String) return false;
         final kind = ContentKind.values.byName(row['kind'] as String);
         if (kind == ContentKind.live) return false;
+        if (row['provider'] == 'tmdb') continue;
         final metadata = _externalMetadataFromJson(row);
         if (metadata == null) return false;
         final recordKey = jsonEncode([sourceId, kind.name, row['id'], metadata.provider]);
@@ -396,9 +401,9 @@ class _WebMetadata {
       _configuration = signature;
     }
     return {
-      'configured': config.hasTmdb || config.hasTvdb,
+      'configured': config.hasTvdb,
       'externalLookupsAvailable': metadataProviders.isNotEmpty,
-      'provider': config.preferredVisualProvider,
+      'provider': 'tvdb',
       'providers': metadataProviders.map((provider) => provider.provider).toList(),
       'autoEnrich': config.autoEnrich,
       'language': _language,
@@ -411,7 +416,7 @@ class _WebMetadata {
       await source.connect();
       value = await source.mediaDetails(value);
     }
-    return _fillMovieDetailsFromWikimedia(
+    return _fillDetailsFromWikimedia(
       await _applyExternalMetadata(value, action: 'details', includeDetails: true),
     );
   }
@@ -423,7 +428,7 @@ class _WebMetadata {
       value = await source.mediaDetails(value);
     }
     await refreshExternalMetadata(value);
-    return _fillMovieDetailsFromWikimedia((await _mergeCachedMetadata([value])).first);
+    return _fillDetailsFromWikimedia((await mergeCachedMediaMetadata([value])).first);
   }
 
   Future<List<MediaItem>> children(MediaItem parent, List<MediaItem> items, {int limit = 40}) async {
@@ -435,7 +440,7 @@ class _WebMetadata {
   }
 
   Future<List<MediaItem>> enrich(List<MediaItem> items, {int limit = 40}) async {
-    if (!config.autoEnrich) return _mergeCachedMetadata(items);
+    if (!config.autoEnrich) return mergeCachedMediaMetadata(items);
     return enrichMediaMetadata(items, limit: limit.clamp(0, 40).toInt());
   }
 

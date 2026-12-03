@@ -393,8 +393,11 @@ class LiveFocusCoordinator extends ChangeNotifier {
   void _revealChannel(int index, {bool animate = true}) =>
       _reveal(scrollController, index, channelRowExtent(), animate: animate);
 
-  void _revealCategory(int index) =>
-      _reveal(categoryScrollController, index, categoryRowExtent());
+  void _revealCategory(int index) => _reveal(
+    categoryScrollController,
+    index == 0 ? 0 : index - 1,
+    categoryRowExtent(),
+  );
 
   /// Scroll [controller] the minimum amount to bring row [index] fully into
   /// view. No focus involved, nothing to build first — pure arithmetic.

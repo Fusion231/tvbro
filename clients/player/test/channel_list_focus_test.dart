@@ -39,6 +39,8 @@ import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/source_store.dart';
+import 'package:iptvs/data/supporter_access.dart';
+import 'package:iptvs/l10n/app_localizations.dart' show tr;
 import 'package:iptvs/player/player_screen.dart';
 import 'package:iptvs/screens/channel_list_chrome.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
@@ -50,12 +52,19 @@ import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/theme.dart';
+import 'package:iptvs/widgets/app_appearance.dart';
 import 'package:iptvs/widgets/focusable_card.dart';
 import 'package:iptvs/widgets/routed_focus_node.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
 
 // Set to true in setUpAll when libmpv is available; tests skip otherwise.
 bool _mediaKitAvailable = false;
+
+class _FavoritesSupporterAccess extends SupporterAccess {
+  @override
+  Future<bool> allows(SupporterFeature feature) async =>
+      feature == SupporterFeature.favorites;
+}
 
 void main() {
   late Directory tempDir;
@@ -153,6 +162,7 @@ void main() {
     Source source, {
     Size size = const Size(1600, 900),
     bool rowMode = true,
+    SupporterAccess? supporterAccess,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -162,7 +172,12 @@ void main() {
     final repo = LibraryRepository(source: source, db: db);
     await tester.pumpWidget(
       MaterialApp(
-        home: ChannelListScreen(repo: repo, config: config, store: store),
+        home: ChannelListScreen(
+          repo: repo,
+          config: config,
+          store: store,
+          supporterAccess: supporterAccess ?? _FavoritesSupporterAccess(),
+        ),
       ),
     );
     // "Channel groups" is the live category pane header — present once loaded.
@@ -184,6 +199,8 @@ void main() {
     Source source, {
     VoidCallback? onManageSources,
     Future<void> Function()? onOpenRecordings,
+    SupporterAccess? supporterAccess,
+    bool openLive = true,
   }) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -199,11 +216,14 @@ void main() {
           store: store,
           onManageSources: onManageSources,
           onOpenRecordings: onOpenRecordings,
+          supporterAccess: supporterAccess,
         ),
       ),
     );
-    await openSection(tester, ContentKind.live);
-    await pumpUntil(tester, channelText('Channel 0'));
+    if (openLive) {
+      await openSection(tester, ContentKind.live);
+      await pumpUntil(tester, channelText('Channel 0'));
+    }
   }
 
   /// Let the selection reveal's scroll animation (140ms) land.
@@ -355,6 +375,130 @@ void main() {
       }
     });
   }
+
+  testWidgets(
+    'MultiView checks Supporter access before resolving a stream',
+    (tester) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final source = _BrowsingOnlySource();
+      try {
+        await pumpNarrowScreenWith(
+          tester,
+          source,
+          supporterAccess: _DeniedSupporterAccess(),
+        );
+        final multiViewButton = find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == 'MultiView',
+        );
+        expect(
+          tester.widget<IconButton>(multiViewButton).onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(multiViewButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text(tr('Keep watching')), findsOneWidget);
+        expect(source.resolveCalls, 0);
+        expect(
+          find.descendant(
+            of: multiViewButton,
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(find.text(tr('Keep watching')));
+        await tester.pump();
+        expect(source.resolveCalls, 0);
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+        await unmount(tester);
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  testWidgets('MultiView home tile opens the picker without resolving a stream', (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final source = _HomeMultiViewSource();
+    const first = ValueKey('multiview-panel-0');
+    const second = ValueKey('multiview-panel-1');
+    try {
+      await pumpNarrowScreenWith(tester, source, supporterAccess: _MultiViewSupporterAccess(), openLive: false);
+      final tile = find.byKey(const ValueKey('home-multiview'));
+      expect(tile, findsOneWidget);
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await settle(tester);
+      expect(find.byKey(first), findsOneWidget);
+      expect(find.byKey(second), findsOneWidget);
+      await pumpUntil(tester, find.byKey(const ValueKey('multiview-picker-movies')));
+      expect(find.byKey(const ValueKey('multiview-picker-tv')), findsOneWidget);
+      expect(find.byKey(const ValueKey('multiview-picker-series')), findsOneWidget);
+      await pumpUntil(tester, find.byKey(const ValueKey('multiview-channel-launch-tv')));
+      expect(find.byKey(const ValueKey('multiview-channel-launch-tv')), findsOneWidget);
+      expect(source.resolveCalls, 0);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      await unmount(tester);
+    }
+  });
+
+  test('MultiView entry supports Windows, Android phones and Android TV', () {
+    expect(
+      supportsMultiViewEntry(
+        platform: TargetPlatform.windows,
+        television: false,
+      ),
+      isTrue,
+    );
+    expect(
+      supportsMultiViewEntry(
+        platform: TargetPlatform.android,
+        television: false,
+      ),
+      isTrue,
+    );
+    expect(
+      supportsMultiViewEntry(
+        platform: TargetPlatform.android,
+        television: true,
+      ),
+      isTrue,
+    );
+    expect(
+      supportsMultiViewEntry(
+        platform: TargetPlatform.linux,
+        television: false,
+      ),
+      isFalse,
+    );
+  });
+
+  idleTestWidgets('Android TV remote reaches MultiView from search', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    await pumpWideScreenWith(
+      tester,
+      _GuideSelectionSource(),
+      supporterAccess: _DeniedSupporterAccess(),
+    );
+    final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+    tab.focus.searchCellFocusNode.requestFocus();
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight, platform: 'android');
+    await tester.pump();
+    expect(focusLabel(), 'library.multiview');
+    await tester.sendKeyEvent(LogicalKeyboardKey.select, platform: 'android');
+    await tester.pumpAndSettle();
+    expect(find.text(tr('Keep watching')), findsOneWidget);
+  });
 
   idleTestWidgets(
     'TV idle preview opens fullscreen after 30 seconds without notification resets',
@@ -864,6 +1008,56 @@ void main() {
     },
   );
 
+  idleTestWidgets('TV Home and browsing panes reach the viewport edges', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChannelListScreen(
+          repo: LibraryRepository(source: _FocusDemoSource(), db: db),
+          config: config,
+          store: store,
+          supporterAccess: _FavoritesSupporterAccess(),
+        ),
+      ),
+    );
+    await pumpUntil(tester, find.byKey(const ValueKey('home-live')));
+    final backdrop = find.byWidgetPredicate(
+      (widget) =>
+          widget is DecoratedBox && widget.decoration == AppAppearance.backdrop,
+    );
+    const viewport = Rect.fromLTWH(0, 0, 1280, 720);
+    expect(tester.getRect(backdrop), viewport);
+    final scaffold = find.byType(Scaffold);
+    expect(tester.widget<Scaffold>(scaffold).backgroundColor, Colors.transparent);
+    expect(
+      tester.widget<AppBar>(find.byType(AppBar)).backgroundColor,
+      Colors.transparent,
+    );
+    expect(tester.getRect(scaffold), viewport);
+    for (final section in ['live', 'movie', 'series', 'favorites']) {
+      await tester.tap(find.byKey(ValueKey('home-$section')));
+      await tester.pump();
+      expect(tester.getRect(scaffold), viewport, reason: section);
+      if (section != 'favorites') {
+        final sidebar = find.byKey(
+          ValueKey(
+            section == 'live' ? 'live.categoryPane' : 'media.$section.categoryPane',
+          ),
+        );
+        await pumpUntil(tester, sidebar);
+        expect(tester.getTopLeft(sidebar).dx, 0, reason: section);
+      }
+      await back(tester);
+      expect(tester.getRect(scaffold), viewport);
+    }
+  });
+
   focusTestWidgets('narrow Home opens Settings from the toolbar', (
     tester,
   ) async {
@@ -1238,13 +1432,13 @@ void main() {
 
     // The channel list owns the D-pad: its cursor is accented, the sidebar's isn't.
     expect(borderOf(channelText('Channel 1')), AppColors.accent);
-    expect(borderOf(categoryText('All channels')), isNot(AppColors.accent));
+    expect(borderOf(categoryText('All channels')), isNot(AppColors.textHi));
 
     // Left hands the D-pad to the categories — the accent must move with it.
     await press(tester, LogicalKeyboardKey.arrowLeft);
     await settle(tester);
     expect(focusLabel(), 'live.categories');
-    expect(borderOf(categoryText('All channels')), AppColors.accent);
+    expect(borderOf(categoryText('All channels')), AppColors.textHi);
     expect(
       borderOf(channelText('Channel 1')),
       isNot(AppColors.accent),
@@ -1339,9 +1533,13 @@ void main() {
   // ── The per-row favorite star (intra-row action cursor) ────────────────────
 
   focusTestWidgets(
-    'Right highlights the row\'s favorite star and OK toggles it',
+    'Right highlights the row\'s favorite star and OK removes it for a Supporter',
     (tester) async {
-      await pumpWideScreenWith(tester, _ManySource());
+      final source = _ManySource();
+      await tester.runAsync(
+        () => db.setFavorite(source.id, ContentKind.live, 'ch1', true),
+      );
+      await pumpWideScreenWith(tester, source);
       await settle(tester);
       expect(focusLabel(), 'live.channels');
 
@@ -1392,23 +1590,23 @@ void main() {
       expect(focusLabel(), 'live.channels');
       expect(starBorderOf('Channel 1'), AppColors.accent);
 
-      // OK toggles the favorite in place: the outline star fills in.
+      // OK removes the favorite in place.
       await press(tester, LogicalKeyboardKey.select);
       await pumpUntil(
         tester,
         find.descendant(
           of: rowOf('Channel 1'),
-          matching: find.byIcon(Icons.star_rounded),
+          matching: find.byIcon(Icons.star_outline_rounded),
         ),
       );
       expect(
         tester.widget<Icon>(starIconIn('Channel 1')).icon,
-        Icons.star_rounded,
+        Icons.star_outline_rounded,
       );
       expect(
-        find.text('Add to favorites'),
+        find.text('TVBro Supporter'),
         findsNothing,
-        reason: 'no dialog: favoriting is in place now',
+        reason: 'active Supporter access allows the removal',
       );
 
       // Left peels the cursor back onto the row body before crossing panes.
@@ -1750,7 +1948,8 @@ void main() {
           expect(media.visible.map((item) => item.title), [
             '${kind.name} comedy',
           ]);
-          expect(find.text('FROM YOUR LIBRARY'), findsNothing);
+          final featured = find.byKey(const ValueKey('media.featured.primary'));
+          expect(featured, findsNothing);
           if (!phone) {
             expect(focusLabel(), 'media.category.comedy');
             await press(tester, LogicalKeyboardKey.arrowRight);
@@ -1775,7 +1974,7 @@ void main() {
             'action',
             'comedy',
           ]);
-          expect(find.text('FROM YOUR LIBRARY'), findsOneWidget);
+          expect(featured, findsOneWidget);
           if (!phone) {
             expect(focusLabel(), 'media.category.all');
             await press(tester, LogicalKeyboardKey.arrowRight);
@@ -1994,6 +2193,26 @@ class _BrowsingOnlySource extends _FocusDemoSource {
     resolveCalls++;
     throw StateError('Browsing must not resolve playback');
   }
+}
+
+class _HomeMultiViewSource extends _BrowsingOnlySource {
+  @override
+  Future<List<Channel>> channels({String? categoryId}) async => const [
+    Channel(id: 'launch-tv', name: 'Launch TV', categoryId: 'open-simulcasts'),
+  ];
+}
+
+class _MultiViewSupporterAccess extends SupporterAccess {
+  @override
+  Future<bool> allows(SupporterFeature feature) async =>
+      feature == SupporterFeature.multiView;
+}
+
+class _DeniedSupporterAccess extends SupporterAccess {
+  _DeniedSupporterAccess() : super(configured: false);
+
+  @override
+  Future<bool> allows(SupporterFeature feature) async => false;
 }
 
 class _FocusDemoSource extends DemoSource {

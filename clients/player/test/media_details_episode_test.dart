@@ -98,7 +98,7 @@ void main() {
                 ).join(' '),
               ),
               favorite: false,
-              onToggleFavorite: () {},
+              onToggleFavorite: () async => false,
               onPlay: null,
               onPlayEpisode: (_) {},
             ),
@@ -114,9 +114,9 @@ void main() {
       expect(FocusManager.instance.primaryFocus, same(primaryNode));
       final scroll = tester.state<ScrollableState>(
         find.descendant(
-          of: find.byType(SingleChildScrollView),
+          of: find.byKey(const ValueKey('media.details.scroll')),
           matching: find.byType(Scrollable),
-        ),
+        ).first,
       );
       expect(scroll.position.pixels, 0);
 
@@ -178,7 +178,7 @@ void main() {
             repo: repo,
             item: series,
             favorite: false,
-            onToggleFavorite: () {},
+            onToggleFavorite: () async => false,
             onPlay: null,
             onPlayEpisode: (_) {},
           ),
@@ -189,7 +189,6 @@ void main() {
     await pumpUntil(tester, find.text('Season 1'));
     expect(repo.loadToken, isNull);
 
-    await tester.tap(find.text('Season 1'));
     await pumpUntil(tester, find.text('1. Big Buck Bunny'));
     expect(find.text('1. Big Buck Bunny'), findsOneWidget);
     expect(repo.loadToken, isNull);
@@ -254,7 +253,7 @@ void main() {
                       repo: repo,
                       item: series,
                       favorite: false,
-                      onToggleFavorite: () {},
+                      onToggleFavorite: () async => false,
                       onPlay: null,
                       onPlayEpisode: (episode) {
                         played = episode;
@@ -279,18 +278,10 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pump();
 
-      // Seasons load async; wait for the season header, then expand it.
-      await pumpUntil(tester, find.text('Season 1'));
+      // The first season expands as soon as the catalog and history resolve.
+      await pumpUntil(tester, find.text('1. Big Buck Bunny'));
       expect(find.byType(MediaDetailsSheet), findsOneWidget);
       final detailsState = tester.state(find.byType(MediaDetailsSheet));
-      await tester.ensureVisible(find.text('Season 1'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Season 1'));
-
-      // Episodes load async once the season expands.
-      await pumpUntil(tester, find.text('1. Big Buck Bunny'));
-      // Episodes are in (the progress spinner is gone), so the finite expansion
-      // animation can settle before focusing an episode with the remote.
       await tester.pumpAndSettle();
 
       // The rail owns a stable focus node shared by all its episode cards.
@@ -307,10 +298,7 @@ void main() {
       await tester.pumpAndSettle();
       final scroll = tester
           .widget<SingleChildScrollView>(
-            find.descendant(
-              of: find.byType(MediaDetailsSheet),
-              matching: find.byType(SingleChildScrollView),
-            ),
+            find.byKey(const ValueKey('media.details.scroll')),
           )
           .controller!;
       final episodeOffset = scroll.offset;

@@ -44,6 +44,39 @@ final _audioPattern = RegExp(
 );
 final _tokenPattern = RegExp(r'[A-Z0-9]+');
 
+final _languageNames = {
+  for (final name in _languages.keys) name.toLowerCase(),
+  'bahasa indonesia',
+  'български език',
+  'dansk',
+  'deutsch',
+  'español',
+  'français',
+  'italiano',
+  'lietuvių',
+  'nederlands',
+  'polski',
+  'português',
+  'русский',
+  'pусский',
+  'svenska',
+  'telugu',
+  'türkçe',
+  'tiếng việt',
+  'українська',
+  'العربية',
+  'हिन्दी',
+  'বাংলা',
+  'తెలుగు',
+  '日本語',
+  '简体中文',
+  '繁體中文',
+  '한국어',
+};
+
+bool isMediaLanguageName(String name) =>
+    _languageNames.contains(name.toLowerCase());
+
 /// alias -> the languages claiming it. An alias claimed by more than one
 /// language is ambiguous and never matches (e.g. `UK` is both English-weak and
 /// Ukrainian-strong).

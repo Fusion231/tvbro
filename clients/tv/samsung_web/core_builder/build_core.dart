@@ -199,7 +199,6 @@ Future<void> main(List<String> args) async {
     'lib/data/metadata_config.dart',
     'lib/data/metadata_provider.dart',
     'lib/data/metadata_clients.dart',
-    'lib/data/tmdb_client.dart',
     'lib/data/tvdb_client.dart',
     'lib/data/mdblist_client.dart',
     'lib/data/tvmaze_client.dart',
@@ -209,7 +208,7 @@ Future<void> main(List<String> args) async {
   }
   const repository = 'lib/data/library_repository.dart';
   const metadataMethodNames = [
-    '_mergeCachedMetadata',
+    'mergeCachedMediaMetadata',
     '_applyChildExternalMetadata',
     '_applyOneChildExternalMetadata',
     '_childMetadataMisses',
@@ -217,12 +216,15 @@ Future<void> main(List<String> args) async {
     '_shouldLookupMetadata',
     '_hasExternalMetadataId',
     '_applyExternalMetadata',
-    '_fillMovieDetailsFromWikimedia',
+    '_needsDetailsFields',
+    '_searchDetailsMetadata',
+    '_fillDetailsFromWikimedia',
     '_mergeMetadata',
     'cachedExternalMetadata',
     'cacheExternalMetadata',
     'mergeExternalMetadata',
     'refreshExternalMetadata',
+    'loadEpisodeDetails',
     '_enrichConcurrency',
     'enrichMediaMetadata',
   ];
@@ -266,7 +268,7 @@ Future<void> main(List<String> args) async {
   declarations('lib/sources/demo_source.dart', null);
   declarations('lib/sources/source_config.dart', null);
   declarations('lib/player/episode_navigation.dart', {'orderPlaybackEpisodes', 'adjacentPlaybackEpisode'});
-  final presentation = StringBuffer("import 'canonical.generated.dart' show MediaItem;\n");
+  final presentation = StringBuffer("import 'canonical.generated.dart' show ContentKind, MediaItem, episodeClockDuration, parseMediaClockDuration;\n");
   declarations('lib/data/media_info.dart', null, target: presentation);
   declarations('lib/data/media_trailer.dart', null, target: presentation);
   declarations('lib/data/source_hint_parser.dart', null, target: presentation);
@@ -473,14 +475,19 @@ Map<String, dynamic> mediaCatalogStorageJson(MediaItem m) => {
 };
 Map<String, dynamic> mediaJson(MediaItem m) {
   final info = media_presentation.MediaInfo.fromItem(m);
+  final trailer = media_presentation.mediaTrailerUri(m);
   return {
    ...mediaStorageJson(m),
   'info': {'cast': [for (final member in info.cast)
-      {'name':member.name,'role':member.role,'photoUrl':member.photoUrl}],
+      {'name':member.name,'role':member.role,'photoUrl':member.photoUrl,
+       if (member.photoFallbackUrls.isNotEmpty) 'photoFallbackUrls':member.photoFallbackUrls}],
     'directors':info.directors,'creators':info.creators,'genres':info.genres,
+    'writers':info.writers,'producers':info.producers,'awards':info.awards,
+    'airDate':info.airDate,'guestCast':info.guestCast,'crew':info.crew,
     'countries':info.countries,'originalTitle':info.originalTitle,
     'releaseDate':info.releaseDate,'durationSeconds':info.durationSeconds},
-  'trailerUrl': media_presentation.mediaTrailerUri(m).toString(),
+  'trailerUrl': trailer.toString(),
+  'hasTrailer': trailer.host != 'www.youtube.com' || trailer.path != '/results',
   'sourceHints': media_presentation.sourceHintLabels(m),
   'sourceTitle': media_presentation.providerSourceTitle(m),
   };

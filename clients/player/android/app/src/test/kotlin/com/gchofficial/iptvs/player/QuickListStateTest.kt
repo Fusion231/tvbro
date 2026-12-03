@@ -51,6 +51,7 @@ class QuickListStateTest {
                         "12 · BBC One",
                         extra = mapOf(
                             "secondary" to "The Six O'Clock News",
+                            "upcoming" to "Next 18:30 · Local News",
                             "badge" to "ON NOW",
                             "selected" to true,
                             "playing" to true,
@@ -84,6 +85,7 @@ class QuickListStateTest {
         assertEquals("12 · BBC One", first.label)
         assertEquals(QuickListRowKind.Channel, first.kind)
         assertEquals("The Six O'Clock News", first.secondary)
+        assertEquals("Next 18:30 · Local News", first.upcoming)
         assertEquals("ON NOW", first.badge)
         assertTrue(first.selected)
         assertTrue(first.playing)
@@ -93,6 +95,7 @@ class QuickListStateTest {
 
         val second = state.rows[1]
         assertEquals(QuickListRowKind.Programme, second.kind)
+        assertNull(second.upcoming)
         assertEquals("CATCH-UP", second.badge)
         assertTrue(second.archive)
         assertTrue(second.past)
@@ -118,6 +121,7 @@ class QuickListStateTest {
             mapOf("open" to true, "rows" to listOf(mapOf("label" to "Only a label"))),
         )
         assertTrue(state.open)
+        assertFalse(state.followsPlayback)
         assertEquals(QuickListMode.Channels, state.mode)
         assertEquals("", state.heading)
         assertEquals(0, state.selectedIndex)
@@ -132,6 +136,12 @@ class QuickListStateTest {
         assertEquals("", only.id)
         assertEquals(0, only.index)
         assertFalse(only.selected)
+    }
+
+    @Test
+    fun `only the live channel switcher flag selects the playback layout`() {
+        assertTrue(QuickListState.fromPayload(payload("followsPlayback" to true)).followsPlayback)
+        assertFalse(QuickListState.fromPayload(payload("followsPlayback" to "true")).followsPlayback)
     }
 
     @Test

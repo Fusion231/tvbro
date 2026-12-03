@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const names = ['pagedEditor','organizationCopy','editOrganizedChannel','saveOrganization','sourceSettings',
   'epgMapping','searchProgrammes','playerSettings','editorContext','openCategoryVisibility',
   'chooseBackupPath','backupFlow','confirmBackupImport','renderSettings','settingRow','settingsGroup',
-  'focusSetting','move','connectionHelp','loadSource','hostedHttpSource','focusSetupRecovery'];
+  'focusSetting','move','connectionHelp','supporterDialog','supporterQr','loadSource','hostedHttpSource','focusSetupRecovery'];
 const handlers = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body
   .filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
@@ -40,7 +40,7 @@ function harness() {
   const env = {view,dialogs,calls,Promise,Object,String,Number,JSON,Date,Math,Array,isFinite,
     t(value, args) { return value.replace(/\{(\w+)\}/g, (_, key) => args[key]); },
     byId(id) { return nodes[id] || (nodes[id] = new Node('div')); },
-    core:{appLanguages:()=>JSON.stringify(view.languages)},
+    core:{appLanguages:()=>JSON.stringify(view.languages),pairingQrDataUri:url=>{calls.push(['qr',url]);return 'data:image/svg+xml,test';}},
     element(tag, className, value) { return new Node(tag,className,value); },
     button(label, className, action) { const node = new Node('button',className,label); node.click = action; return node; },
     clear(node) { node.children = []; },text(node,value) { node.textContent = value; },
@@ -121,6 +121,31 @@ test('Settings exposes only supported actions and keeps the selected advanced ro
   assert.equal(kit.env.focused.getAttribute('data-setting-key'),'profilePickerStartup');
   assert.equal(kit.env.focused.children.find(child=>child.className==='setting-value').textContent,'Always');
   assert.deepEqual(kit.calls.find(call=>call[0]==='settings.set')[1].settings.profilePickerStartup,'always');
+});
+
+test('automatic sync explains Supporter and rechecks access from the dialog', async () => {
+  const kit = harness();
+  const purchaseUrl = 'https://panel.fixture.test/?billing=1';
+  const data = {settings:{}, autoSyncAllowed:false, supporterUrl:purchaseUrl, fields:[{
+    key:'autoCloudSync', label:'Automatic sync', type:'select', options:[{value:false,label:'Off'},{value:true,label:'On'}],
+  }]};
+  kit.env.respond = () => ({...data, autoSyncAllowed:true});
+  kit.env.renderSettings(data);
+  const row = () => kit.env.byId('settings-list').querySelectorAll('[data-setting-key]')
+    .find(node => node.getAttribute('data-setting-key') === 'autoCloudSync');
+  assert.ok(row().children.some(node => node.textContent === 'Supporter'));
+  row().click();
+  const record = kit.dialogs.at(-1);
+  assert.equal(record.title, 'What Supporter unlocks');
+  assert.match(record.body.children.map(node => node.textContent).join(' '), /Your saved favorites will be available when you activate Supporter/);
+  kit.action(record, 'Unlock Supporter').click();
+  assert.deepEqual(kit.calls.find(([action]) => action === 'qr'), ['qr', purchaseUrl]);
+  kit.action(record, 'Refresh access').click();
+  await kit.settle();
+  assert.equal(record.closed, true);
+  assert.equal(kit.calls.find(([action]) => action === 'settings.get')[1].refreshSupporter, true);
+  assert.equal(kit.env.focused.getAttribute('data-setting-key'), 'autoCloudSync');
+  assert.equal(row().children.some(node => node.textContent === 'Supporter'), false);
 });
 
 test('Settings returns from the Back button to the same row on LTR and RTL remotes',()=>{

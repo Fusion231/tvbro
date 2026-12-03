@@ -15,6 +15,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
@@ -71,6 +72,7 @@ class _GatedRepo extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) {
     final key = '${categoryId ?? '<all>'}${forceRefresh ? '|refresh' : ''}';
     return _next(_loadGates, key).future;
@@ -104,6 +106,71 @@ class _GatedRepo extends LibraryRepository {
     if (items.isEmpty) return Future.value(items);
     return _next(_enrichGates, items.first.id).future;
   }
+}
+
+class _GatedCatalogRead implements AppDatabase {
+  _GatedCatalogRead(this.db);
+
+  final AppDatabase db;
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<bool> migrateSourceCacheIdentity(
+    String sourceId,
+    String name,
+    String identity, {
+    bool onlyIfUnknown = false,
+  }) => db.migrateSourceCacheIdentity(
+    sourceId,
+    name,
+    identity,
+    onlyIfUnknown: onlyIfUnknown,
+  );
+
+  @override
+  Future<bool> sourceCacheIdentityMatches(String sourceId, String identity) =>
+      db.sourceCacheIdentityMatches(sourceId, identity);
+
+  @override
+  Future<DateTime?> lastCatalogSynced(String sourceId, ContentKind kind) =>
+      db.lastCatalogSynced(sourceId, kind);
+
+  @override
+  Future<List<MediaCategory>> readMediaCategories(
+    String sourceId,
+    ContentKind kind,
+  ) => db.readMediaCategories(sourceId, kind);
+
+  @override
+  Future<List<PlaybackPosition>> readRecentPositions(
+    String sourceId, {
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<List<MediaItem>> readMediaItems(
+    String sourceId,
+    ContentKind kind, {
+    String? categoryId,
+    String? parentId,
+    int? limit,
+  }) async {
+    if (limit == null) {
+      started.complete();
+      await release.future;
+    }
+    return db.readMediaItems(
+      sourceId,
+      kind,
+      categoryId: categoryId,
+      parentId: parentId,
+      limit: limit,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 MediaItem _item(String id, {String? categoryId, String? description}) =>
@@ -147,6 +214,49 @@ void main() {
     await db.close();
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
+
+  test(
+    'a large saved catalogue shows its first titles while the full read waits',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final source = DemoSource();
+      const cacheIdentity = 'cached-media-test';
+      await db.migrateSourceCacheIdentity(source.id, source.name, cacheIdentity);
+      await db.replaceMediaLibrary(
+        source.id,
+        ContentKind.movie,
+        const [],
+        [for (var index = 0; index < 100; index++) _item('movie-$index')],
+        completeCatalog: true,
+      );
+      final gatedDb = _GatedCatalogRead(db);
+      final browsing = MediaTabController(
+        kind: ContentKind.movie,
+        repo: LibraryRepository(
+          source: source,
+          db: gatedDb,
+          autoEnrichMetadata: false,
+          sourceCacheIdentity: cacheIdentity,
+        ),
+      );
+      final load = browsing.load();
+      try {
+        await Future.any([
+          gatedDb.started.future,
+          load.then((_) => fail('Full read did not start: ${browsing.error}')),
+        ]);
+        expect(browsing.loading, isTrue);
+        expect(browsing.snapshot?.items.first.id, 'movie-0');
+        expect(browsing.snapshot?.items.length, lessThan(100));
+      } finally {
+        gatedDb.release.complete();
+        await load;
+        browsing.dispose();
+      }
+      expect(browsing.snapshot?.items, hasLength(100));
+      expect(browsing.loading, isFalse);
+    },
+  );
 
   test(
     'a failed provider refresh preserves the catalogue and can be retried',

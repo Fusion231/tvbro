@@ -178,7 +178,7 @@ function harness(settings = {}) {
     resumeDecision: () => JSON.stringify({allowed:false,position:0}),
     resumeDecisionForKind: () => JSON.stringify({allowed:false,position:0}),
     showProfilePicker: () => false,
-    supporterActive: () => false,
+    supporterActive: () => settings.supported === true,
     verifyPin: () => Promise.resolve(true)
   };
 
@@ -199,6 +199,7 @@ function harness(settings = {}) {
   const player = {getCapabilities:() => ({}), stop:() => Promise.resolve()};
   const options = {
     core,
+    cloud:settings.supported ? {hasSession:()=>true, status:async()=>({}), query:async()=>({supported:true})} : undefined,
     sourceStore:{read:() => [],write:() => Promise.resolve()},
     userState:storage,
     validation:{validateSource:() => null},
@@ -401,7 +402,7 @@ test('a disk refresh that runs out of storage keeps the loaded live rows without
 });
 
 test('favorites from an inactive disk catalog resolve by ID within their profile', async t => {
-  const kit = harness({diskCatalog:true, timer:virtualTimer()});
+  const kit = harness({diskCatalog:true, timer:virtualTimer(), supported:true});
   t.after(() => kit.api.dispose());
   await kit.seedSource();
   await kit.options.userState.set('samsung_favorites_v1', JSON.stringify({'generated-source':[

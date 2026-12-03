@@ -18,10 +18,11 @@ import '../theme.dart';
 /// and a phone camera pointed at a lit TV panel across a room is exactly where
 /// a scan fails.
 class PairingQrView extends StatelessWidget {
-  const PairingQrView({super.key, required this.link});
+  const PairingQrView({super.key, required this.link, this.showCaption = true});
 
   /// The panel URL carrying the pairing code (`pairingPanelLink`).
   final String link;
+  final bool showCaption;
 
   /// Comfortable size on a television, and small enough that the whole plate
   /// still fits a narrow phone once [_chromeAllowance] is taken off.
@@ -121,19 +122,22 @@ class PairingQrView extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        if (showCaption) const SizedBox(height: 8),
         // No hard-wrapped line: the caption has to read sensibly from a 320 px
         // phone at text scale 2.0 up to a television, and a baked-in newline
         // only lands correctly at one of those. The cap keeps the measure
         // readable on the wide end instead of stretching to the card.
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: Text(
-            tr('Or scan this with your phone — the panel opens with the code already filled in'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+        if (showCaption)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Text(
+              tr(
+                'Or scan this with your phone — the panel opens with the code already filled in',
+              ),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+            ),
           ),
-        ),
       ],
     );
   }

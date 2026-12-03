@@ -152,6 +152,7 @@ const Map<String, String> polishSettingsMessages = {
   'Paste a v3 API key or v4 Read Access Token':
       'Wklej klucz API v3 lub token dostępu do odczytu v4',
   'TVDB API key': 'Klucz API TVDB',
+  'TheTVDB project API key': 'Klucz API projektu w TheTVDB',
   'Used as preferred or fallback visual provider':
       'Preferowany lub zapasowy dostawca plakatów i opisów',
   'TVDB PIN': 'PIN TVDB',
@@ -190,6 +191,8 @@ const Map<String, String> polishSettingsMessages = {
       'Przewodnik url-tvg listy odtwarzania, jeśli jest dostępny',
   'That guide is already in the list.': 'Ten przewodnik jest już na liście.',
   'EPG guides saved — applied on next reload': 'Zapisano przewodniki EPG — zmiany zostaną zastosowane po ponownym wczytaniu',
+  'EPG time offset for this source (minutes)': 'Przesunięcie EPG dla tego źródła (minuty)',
+  'Enter EPG offset minutes from -1440 to 1440.': 'Podaj przesunięcie EPG w minutach od −1440 do 1440.',
   'Use an IANA timezone such as Europe/London, UTC, or a fixed offset.': 'Użyj strefy czasowej IANA, np. Europe/Warsaw, UTC lub stałego przesunięcia.',
   'Fixed offset must be minutes between -840 and 840.':
       'Stałe przesunięcie musi wynosić od -840 do 840 minut.',
@@ -267,11 +270,11 @@ const Map<String, String> polishSettingsMessages = {
   'Open the panel on your phone or computer, sign in, and enter this code under Devices:': 'Otwórz panel na telefonie lub komputerze, zaloguj się i wpisz ten kod w sekcji Urządzenia:',
   'Tap the code to copy it': 'Naciśnij kod, aby go skopiować',
   'New code': 'Nowy kod',
-  'This device is paired': 'To urządzenie jest sparowane',
+  'This device is paired': 'Urządzenie połączone',
   'Sync this device with a profile in the panel. Pull replaces the cloud-managed sources, metadata, and favorites here with the profile\'s (sources you added locally are kept). Push sends this device\'s set up, replacing the profile\'s. Newest change wins.': 'Synchronizuj to urządzenie z profilem w panelu. Pobieranie zastępuje źródła zarządzane w chmurze, metadane i ulubione danymi z profilu (lokalne źródła pozostają). Wysyłanie zastępuje dane profilu konfiguracją urządzenia. Obowiązuje najnowsza zmiana.',
   'Pull now': 'Pobierz teraz',
   'Push to panel': 'Wyślij do panelu',
-  'Unpair this device': 'Rozłącz to urządzenie',
+  'Unpair this device': 'Odłącz urządzenie',
   'I turned encryption off on purpose': 'Szyfrowanie zostało wyłączone celowo',
   'End-to-end encryption: off (secrets protected by the server\'s access control and TLS).': 'Szyfrowanie end-to-end: wyłączone (dane chroni kontrola dostępu serwera i TLS).',
   'End-to-end encryption: on — this device is set up and can sync credentials.': 'Szyfrowanie end-to-end: włączone — to urządzenie jest skonfigurowane i może synchronizować dane logowania.',
@@ -322,6 +325,23 @@ const Map<String, String> polishSettingsMessages = {
   'EPG correction saved. Updating guide…':
       'Zapisano korektę EPG. Aktualizowanie przewodnika…',
   'Find a channel': 'Szukaj kanału',
+  'Current programme in cache': 'Bieżący program w pamięci podręcznej',
+  'Programmes saved for other times': 'Zapisane programy na inne godziny',
+  'No cached programmes': 'Brak zapisanych programów',
+  '{covered} of {total} channels have a current programme':
+      '{covered} z {total} kanałów ma bieżącą ramówkę',
+  'Latest cached programme ends {date}':
+      'Ostatni zapisany program kończy się {date}',
+  'Only channels without a current programme':
+      'Tylko kanały bez bieżącej ramówki',
+  'No matching channels': 'Nie znaleziono pasujących kanałów',
+  'Could not read cached EPG coverage.':
+      'Nie udało się odczytać zasięgu zapisanej ramówki.',
+  'Last EPG refresh failed.': 'Ostatnie odświeżenie EPG nie powiodło się.',
+  'Apply correction to other channels': 'Zastosuj korektę do innych kanałów',
+  'This channel and the channels you select will use this guide channel and time correction.':
+      'Ten kanał i wybrane kanały otrzymają to przypisanie EPG i tę korektę czasu.',
+  'Save for {count} channels': 'Zapisz dla {count} kanałów',
   'Manual guide': 'Ręczne przypisanie',
   'Automatic matching': 'Automatyczne dopasowanie',
   'Enter whole minutes between −1440 and 1440.':

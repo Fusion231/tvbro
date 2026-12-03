@@ -128,6 +128,14 @@ Future<List<Programme>> parseXmltv(
   return compute(_parseXmltvAll, args);
 }
 
+class _ProgrammeOnlyGuide {
+  _ProgrammeOnlyGuide(this.channels);
+
+  final List<String> channels;
+  List<Programme>? programmes = [];
+  bool seen = false;
+}
+
 /// Pulls programmes out of a stream of XMLTV events, one event at a time.
 ///
 /// This replaced `selectSubtreeEvents(...).toXmlNodes()`, which built a full
@@ -157,6 +165,13 @@ class _GuideExtractor {
   _GuideExtractor(this.resolver);
 
   final XmltvChannelResolver resolver;
+  late final _hasRegionalNames = resolver.nameToChannelIds.keys.any(
+    (key) => key.length > 3 && (key[2] == ':' || key[3] == ':'),
+  );
+  final _programmeOnly = <String, _ProgrammeOnlyGuide?>{};
+  final _coveredChannels = <String>{};
+  int _deferredCount = 0;
+  int _deferredTextUnits = 0;
 
   /// Depth inside the element being captured or skipped; 0 when outside both.
   int _depth = 0;
@@ -170,6 +185,7 @@ class _GuideExtractor {
   // `<programme>` capture.
   bool _inProgramme = false;
   List<String> _channelIds = const [];
+  _ProgrammeOnlyGuide? _pending;
   DateTime? _start;
   DateTime? _stop;
   String? _title;
@@ -209,7 +225,13 @@ class _GuideExtractor {
         final channelIds = guideId == null
             ? const <String>[]
             : resolver.resolve(guideId);
-        final start = channelIds.isEmpty
+        final pending = guideId == null || !_hasRegionalNames || resolver.isDeclared(guideId)
+            ? null
+            : _programmeOnly.putIfAbsent(guideId, () {
+                final candidates = resolver.programmeOnlyRegionalCandidates(guideId);
+                return candidates.isEmpty ? null : _ProgrammeOnlyGuide(candidates);
+              });
+        final start = channelIds.isEmpty && pending == null
             ? null
             : parseXmltvTime(_attribute(event, 'start'));
         final stop = start == null
@@ -224,6 +246,8 @@ class _GuideExtractor {
           return;
         }
         _channelIds = channelIds;
+        _pending = pending;
+        if (pending != null) pending.seen = true;
         _start = start;
         _stop = stop;
         _title = null;
@@ -295,6 +319,7 @@ class _GuideExtractor {
   /// One [Programme] *per claimed channel* — a single guide entry can serve a
   /// playlist's HD and SD rows both.
   void _emit(List<Programme> out) {
+    if (_hasRegionalNames) _coveredChannels.addAll(_channelIds);
     for (final channelId in _channelIds) {
       out.add(
         Programme(
@@ -305,6 +330,54 @@ class _GuideExtractor {
           description: _desc,
         ),
       );
+    }
+    final pending = _pending;
+    final programmes = pending?.programmes;
+    if (programmes == null) return;
+    final textUnits = (_title?.length ?? 0) + (_desc?.length ?? 0);
+    // shortcut: skip an oversized provisional schedule; spool to disk if the bound is too small for real guides.
+    if (_deferredCount >= 4096 || _deferredTextUnits + textUnits > 2 * 1024 * 1024) {
+      pending!.programmes = null;
+      return;
+    }
+    _deferredCount++;
+    _deferredTextUnits += textUnits;
+    programmes.add(Programme(
+      channelId: '',
+      start: _start!,
+      stop: _stop!,
+      title: _title ?? '',
+      description: _desc,
+    ));
+  }
+
+  /// Regional programme references can substitute an omitted declaration.
+  /// Wait until EOF to rule out collisions and preserve every regular match.
+  Iterable<Programme> get deferredProgrammes sync* {
+    final owners = <String, _ProgrammeOnlyGuide?>{};
+    for (final pending in _programmeOnly.values.whereType<_ProgrammeOnlyGuide>()) {
+      if (!pending.seen) continue;
+      for (final channelId in pending.channels) {
+        if (_coveredChannels.contains(channelId)) continue;
+        if (owners.containsKey(channelId)) {
+          owners[channelId] = null;
+        } else {
+          owners[channelId] = pending;
+        }
+      }
+    }
+    for (final entry in owners.entries) {
+      final programmes = entry.value?.programmes;
+      if (programmes == null) continue;
+      for (final programme in programmes) {
+        yield Programme(
+          channelId: entry.key,
+          start: programme.start,
+          stop: programme.stop,
+          title: programme.title,
+          description: programme.description,
+        );
+      }
     }
   }
 
@@ -334,6 +407,7 @@ Future<List<Programme>> _parseXmltvAll(
       extractor.add(event, out);
     }
   }
+  out.addAll(extractor.deferredProgrammes);
   return out;
 }
 
@@ -547,10 +621,15 @@ void _parseXmltvBatchedWorker(
         }
       }
     }
-    while (batch.isNotEmpty) {
-      final take = batch.length < batchSize ? batch.length : batchSize;
-      sendPort.send(batch.sublist(0, take));
-      batch = batch.sublist(take);
+    for (final programme in extractor.deferredProgrammes) {
+      batch.add(programme);
+      if (batch.length < batchSize) continue;
+      sendPort.send(batch);
+      batch = <Programme>[];
+      if (!await acks.moveNext()) return;
+    }
+    if (batch.isNotEmpty) {
+      sendPort.send(batch);
       if (!await acks.moveNext()) return;
     }
     if (collectChannels) {

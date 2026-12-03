@@ -23,10 +23,11 @@ function deferred() {
 function harness(options = {}) {
   const selection = deferred(), calls = [];
   const profile = options.profile === null ? null : Object.assign({id:'remembered',source:'cloud',locked:false},options.profile);
-  const view = {profile,settings:{profilePickerStartup:options.mode || 'off'},
+  const view = {profile,profiles:options.profiles || (profile ? [profile] : []),settings:{profilePickerStartup:options.mode || 'off'},
     showProfilePicker:options.picker === undefined ? !!(profile && profile.locked) : options.picker,
     screen:'sources',request:0,busy:false,profileSelecting:false};
   const env = {Promise,view,
+    showProfileLocation() { calls.push(['location']); view.screen = 'profile-location'; },
     showProfiles() { calls.push(['picker']); view.screen = 'profiles'; },
     openProfileContent() { calls.push(['open',view.profile.id]); view.screen = 'home'; },
     refreshParental() { calls.push(['parental']); return Promise.resolve(); },
@@ -65,9 +66,14 @@ test('always startup preserves the requested chooser for a locked profile', asyn
   assert.deepEqual(kit.calls,[['picker']]); assert.equal(kit.view.profileSelecting,false);
 });
 
-test('startup without an active profile keeps the chooser even when the mode is off', async () => {
-  const kit = harness({profile:null,picker:false}); kit.env.routeAfterLanguage(); await kit.settle();
+test('startup without an active profile keeps the picker for existing profiles', async () => {
+  const kit = harness({profile:null,picker:false,profiles:[{id:'existing'}]}); kit.env.routeAfterLanguage(); await kit.settle();
   assert.deepEqual(kit.calls,[['picker']]); assert.equal(kit.view.profile,null);
+});
+
+test('startup with an empty profile store asks where to set up a profile', async () => {
+  const kit = harness({profile:null,picker:false}); kit.env.routeAfterLanguage(); await kit.settle();
+  assert.deepEqual(kit.calls,[['location']]); assert.equal(kit.view.profile,null);
 });
 
 test('cancelling automatic PIN authorization leaves the chooser usable and never retries itself', async () => {

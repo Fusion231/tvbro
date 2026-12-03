@@ -31,6 +31,11 @@ enum ZapCommandKind {
   /// The classic "last channel" toggle.
   previousChannel,
 
+  arrowLeft,
+  arrowRight,
+  arrowUp,
+  arrowDown,
+
   /// Open the quick list.
   openList,
 
@@ -96,6 +101,14 @@ ZapCommand? parseZapCommand(String? raw) {
       return const ZapCommand(ZapCommandKind.channelDown);
     case 'zap:prev':
       return const ZapCommand(ZapCommandKind.previousChannel);
+    case 'zap:left':
+      return const ZapCommand(ZapCommandKind.arrowLeft);
+    case 'zap:right':
+      return const ZapCommand(ZapCommandKind.arrowRight);
+    case 'zap:arrow-up':
+      return const ZapCommand(ZapCommandKind.arrowUp);
+    case 'zap:arrow-down':
+      return const ZapCommand(ZapCommandKind.arrowDown);
     case 'zap:list':
       return const ZapCommand(ZapCommandKind.openList);
     case 'zap:close':

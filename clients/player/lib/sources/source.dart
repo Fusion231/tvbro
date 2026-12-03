@@ -296,6 +296,9 @@ String? normalizeImageUrl(Object? value) {
   return null;
 }
 
+bool isMissingMediaText(String? value) =>
+    value == null || const {'', '-', '--', 'null', 'n/a', 'unknown'}.contains(value.trim().toLowerCase());
+
 @immutable
 class MediaItem {
   final String id;
@@ -332,6 +335,8 @@ class MediaItem {
     this.extra = const {},
   });
 
+  bool get hasSynopsis => !isMissingMediaText(description);
+
   MediaItem copyWith({
     String? id,
     String? title,
@@ -365,6 +370,31 @@ class MediaItem {
     providerId: providerId ?? this.providerId,
     extra: extra ?? this.extra,
   );
+}
+
+int? parseMediaClockDuration(Object? value) {
+  if (value is! String) return null;
+  final parts = value.trim().split(':');
+  if (parts.length != 2 && parts.length != 3) return null;
+  var seconds = 0;
+  for (var index = 0; index < parts.length; index++) {
+    final number = int.tryParse(parts[index]);
+    if (number == null || number < 0 || (index > 0 && number >= 60)) {
+      return null;
+    }
+    seconds = seconds * 60 + number;
+  }
+  return seconds > 0 ? seconds : null;
+}
+
+int? episodeClockDuration(Map fields) {
+  for (final values in [fields, if (fields['info'] case final Map info) info]) {
+    for (final key in const ['duration', 'time', 'length']) {
+      final seconds = parseMediaClockDuration(values[key]);
+      if (seconds != null) return seconds;
+    }
+  }
+  return null;
 }
 
 @immutable

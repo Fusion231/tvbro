@@ -31,6 +31,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/cloud_sync.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/local_profile_store.dart';
 import 'package:iptvs/data/profile_pin.dart';
 import 'package:iptvs/data/source_store.dart';
@@ -101,6 +102,7 @@ void main() {
       WidgetTester tester, {
       required SourceStore store,
       bool bootMode = false,
+      CloudSync? sync,
     }) async {
       var done = false;
       await tester.pumpWidget(
@@ -109,7 +111,7 @@ void main() {
             db: db,
             store: store,
             bootMode: bootMode,
-            sync: _UnpairedCloudSync(),
+            sync: sync ?? _UnpairedCloudSync(),
             onDone: () => done = true,
           ),
         ),
@@ -206,6 +208,83 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets('first-run TV can start cloud setup directly with the remote', (
+      tester,
+    ) async {
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final sync = _UnpairedCloudSync();
+      await pumpPicker(tester, store: SourceStore(), bootMode: true, sync: sync);
+
+      final local = find.text('On this TV');
+      final cloud = find.text('In the cloud');
+      expect(
+        tester.getTopLeft(cloud).dx,
+        greaterThan(tester.getTopLeft(local).dx),
+      );
+      expect(Focus.of(tester.element(local)).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await pumpFor(tester);
+
+      expect(
+        tester.widget<CloudSyncScreen>(find.byType(CloudSyncScreen)).onboarding,
+        isTrue,
+      );
+      expect(await localStore.loadAll(), isEmpty);
+      expect(find.text('ABCD2345'), findsOneWidget);
+
+      final pairingLookup = Completer<bool>();
+      sync.pendingPairing = pairingLookup.future;
+      await tester.pageBack();
+      await pumpFor(tester);
+      expect(cloud.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await pumpFor(tester);
+      final localSetupOpened = tester.any(find.text('New profile'));
+      pairingLookup.complete(false);
+      await pumpFor(tester);
+      expect(localSetupOpened, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets(
+      'first-run local setup goes from profile name to playlist editor',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 740);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await pumpPicker(tester, store: SourceStore(), bootMode: true);
+        final local = find.text('On this device');
+        expect(
+          tester.getTopLeft(find.text('In the cloud')).dy,
+          greaterThan(tester.getTopLeft(local).dy),
+        );
+        await tester.tap(local);
+        await pumpFor(tester);
+        expect(find.text('New profile'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await pumpFor(tester, frames: 3);
+        await tester.enterText(find.byType(TextField).last, 'Living room');
+        await tester.tap(find.widgetWithText(FilledButton, 'Create'));
+        await pumpFor(tester);
+
+        expect(find.byType(EditSourceScreen), findsOneWidget);
+        expect((await localStore.loadAll()).single.name, 'Living room');
+
+        await tester.pageBack();
+        await pumpFor(tester);
+        expect(find.text('Set up Living room'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
 
     for (final size in const [Size(320, 568), Size(640, 360)]) {
       testWidgets('cloud entry fits or scrolls at $size', (tester) async {
@@ -1169,14 +1248,16 @@ class _UnpairedCloudSync extends CloudSync {
         ),
       );
 
+  Future<bool>? pendingPairing;
+
   @override
-  bool get hasSession => false;
+  bool get hasSession => pendingPairing != null;
 
   @override
   Future<void> ensureAnonSession() async {}
 
   @override
-  Future<bool> isPaired() async => false;
+  Future<bool> isPaired() async => await pendingPairing ?? false;
 
   @override
   Future<PairingCode> requestPairingCode({String? label}) async =>

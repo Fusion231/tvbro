@@ -100,11 +100,42 @@ void main() {
           ),
           'tmdb',
         );
-        expect(metadata?.title, 'Fixture Movie (TMDB)');
+        expect(metadata, isNull, reason: 'TMDB metadata is retired');
         await db.close();
       },
     );
   }
+
+  test('retiring TMDB refreshes only the affected media catalogue', () async {
+    final path = '${tempDir.path}/retired-metadata.db';
+    final fresh = await AppDatabase.openAt(path);
+    await fresh.close();
+    final old = await databaseFactoryFfi.openDatabase(path);
+    for (final (kind, id, extra) in [
+      ('movie', 'enriched-film', '{"metadata":{"tmdb":{"id":12}}}'),
+      ('series', 'show', '{"metadata":{"tvmaze":{"id":42}}}'),
+    ]) {
+      await old.insert('media_items', {
+        'source_id': 'source', 'kind': kind, 'id': id, 'title': id,
+        'extra': extra,
+      });
+      await old.insert('catalog_sync', {
+        'source_id': 'source', 'kind': kind, 'synced_at': 1,
+      });
+    }
+    await old.setVersion(19);
+    await old.close();
+
+    final upgraded = await AppDatabase.openAt(path);
+    await upgraded.close();
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    try {
+      expect(await raw.query('media_items', columns: ['id']), [{'id': 'show'}]);
+      expect(await raw.query('catalog_sync', columns: ['kind']), [{'kind': 'series'}]);
+    } finally {
+      await raw.close();
+    }
+  });
 
   test('rejects a schema version that was not publicly tagged', () async {
     await expectLater(

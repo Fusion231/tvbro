@@ -55,6 +55,7 @@ void main() {
     VoidCallback? onToggleFavorite,
     VoidCallback? onGoLive,
     VoidCallback? onPlaybackSettings,
+    VoidCallback? onOpenMultiView,
     ZapBannerState? zap,
     ZapQuickListState? quickList,
     bool zapEnabled = false,
@@ -113,6 +114,7 @@ void main() {
               onPlayPause: () async => onPlayPause?.call(),
               onGoLive: () async => onGoLive?.call(),
               onPlaybackSettings: onPlaybackSettings,
+              onOpenMultiView: onOpenMultiView,
               onCycleAspect: () async {},
               onToggleFullscreen: onToggleFullscreen ?? () {},
             ),
@@ -125,6 +127,18 @@ void main() {
     await tester.pump();
     return stub;
   }
+
+  testWidgets('a narrow VOD player offers the MultiView handoff', (tester) async {
+    var opened = 0;
+    await pumpOverlay(tester, isLive: false, width: 480, onOpenMultiView: () => opened++);
+    await tester.tap(find.byTooltip('MultiView').hitTestable());
+    await tester.pump();
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
+
+    await pumpOverlay(tester, isLive: true, width: 480, onOpenMultiView: () => opened++);
+    expect(find.byTooltip('MultiView'), findsNothing);
+  });
 
   testWidgets('playback settings gear is usable on a narrow player', (
     tester,
@@ -920,6 +934,241 @@ void main() {
       expect(find.text('2/3'), findsOneWidget);
     });
 
+    testWidgets(
+      'follow-playback mode centers a plain-text focus card over a left gradient',
+      (tester) async {
+        await pumpOverlay(tester, isLive: true, quickList: _followQuickList());
+
+        final focus = find.byKey(
+          const ValueKey('player.quickList.follow.focusCard'),
+        );
+        expect(focus, findsOneWidget);
+        final focusRect = tester.getRect(focus);
+        expect(focusRect.width, inInclusiveRange(300, 340));
+        expect(focusRect.center.dy, closeTo(360, 1));
+
+        final background = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey('player.quickList.follow.gradient')),
+        );
+        expect(background.decoration, isA<BoxDecoration>());
+        expect(
+          (background.decoration as BoxDecoration).gradient,
+          isA<LinearGradient>(),
+        );
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey('player.quickList.follow.gradient')),
+              )
+              .width,
+          closeTo(480, 1),
+        );
+        final card = tester.widget<DecoratedBox>(focus);
+        final decoration = card.decoration as BoxDecoration;
+        expect(decoration.color, const Color(0xE6262054));
+        expect(decoration.border?.top.color, const Color(0xFFA893FF));
+        final accent = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey('player.quickList.follow.accent')),
+        );
+        expect(
+          ((accent.decoration as BoxDecoration).border as Border).left.color,
+          const Color(0xFFA893FF),
+        );
+
+        for (final name in const [
+          'Far previous',
+          'Near previous',
+          'Near next',
+          'Far next',
+        ]) {
+          expect(find.text(name), findsOneWidget);
+        }
+        expect(find.text('Natura'), findsOneWidget);
+        expect(find.text('Pod lodem'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('Natura')).dx,
+          closeTo(tester.getTopLeft(find.text('Near previous')).dx, 1),
+        );
+        final upcoming = tester.widget<Text>(
+          find.text('Next 20:15 · Życie oceanu'),
+        );
+        expect(upcoming.style?.color, const Color(0xFFD8CCFF));
+        expect(find.text('Guide title'), findsNothing);
+        expect(find.text('12/25'), findsNothing);
+        expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'follow-playback card fits a short viewport and stays centered at both ends',
+      (tester) async {
+        await pumpOverlay(
+          tester,
+          isLive: true,
+          width: 640,
+          height: 320,
+          quickList: _followQuickList(),
+          onQuickListCommand: (_) {},
+        );
+
+        final focus = find.byKey(
+          const ValueKey('player.quickList.follow.focusCard'),
+        );
+        var focusRect = tester.getRect(focus);
+        expect(focusRect.top, greaterThanOrEqualTo(0));
+        expect(focusRect.bottom, lessThanOrEqualTo(320));
+        expect(focusRect.center.dy, closeTo(160, 1));
+        expect(
+          find.descendant(of: focus, matching: find.byType(Focus)),
+          findsNothing,
+        );
+        final activeSemantics = find
+            .ancestor(of: focus, matching: find.byType(Semantics))
+            .evaluate()
+            .map((element) => element.widget as Semantics)
+            .firstWhere((semantics) => semantics.properties.selected == true);
+        expect(activeSemantics.properties.button, isTrue);
+        final neighborSemantics = find
+            .ancestor(
+              of: find.text('Near next'),
+              matching: find.byType(Semantics),
+            )
+            .evaluate()
+            .map((element) => element.widget as Semantics)
+            .firstWhere((semantics) => semantics.properties.button == true);
+        expect(neighborSemantics.properties.button, isTrue);
+
+        await pumpOverlay(
+          tester,
+          isLive: true,
+          width: 640,
+          height: 320,
+          textScale: 2,
+          quickList: _followQuickList(),
+          onQuickListCommand: (_) {},
+        );
+        focusRect = tester.getRect(focus);
+        expect(focusRect.top, greaterThanOrEqualTo(0));
+        expect(focusRect.bottom, lessThanOrEqualTo(320));
+        expect(focusRect.center.dy, closeTo(160, 1));
+        expect(tester.takeException(), isNull);
+
+        const first = ZapQuickListState(
+          open: true,
+          mode: ZapQuickListMode.channels,
+          heading: 'Guide title',
+          rows: [
+            ZapQuickListRow(
+              index: 0,
+              id: 'first',
+              label: 'No Guide Station',
+              upcoming: 'Next 20:15 · Ocean Life',
+              kind: ZapQuickListRowKind.channel,
+              selected: true,
+            ),
+            ZapQuickListRow(
+              index: 1,
+              id: 'second',
+              label: 'Second Station',
+              kind: ZapQuickListRowKind.channel,
+            ),
+            ZapQuickListRow(
+              index: 2,
+              id: 'third',
+              label: 'Third Station',
+              kind: ZapQuickListRowKind.channel,
+            ),
+          ],
+          selectedIndex: 0,
+          windowStart: 0,
+          total: 3,
+          followsPlayback: true,
+        );
+        await pumpOverlay(
+          tester,
+          isLive: true,
+          width: 640,
+          height: 320,
+          quickList: first,
+        );
+        focusRect = tester.getRect(focus);
+        expect(focusRect.center.dy, closeTo(160, 1));
+        expect(find.text('No Guide Station'), findsOneWidget);
+        expect(find.text('Next 20:15 · Ocean Life'), findsOneWidget);
+        expect(find.text('Guide title'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        const last = ZapQuickListState(
+          open: true,
+          mode: ZapQuickListMode.channels,
+          heading: 'Guide title',
+          rows: [
+            ZapQuickListRow(
+              index: 0,
+              id: 'first',
+              label: 'First Station',
+              kind: ZapQuickListRowKind.channel,
+            ),
+            ZapQuickListRow(
+              index: 1,
+              id: 'second',
+              label: 'Second Station',
+              kind: ZapQuickListRowKind.channel,
+            ),
+            ZapQuickListRow(
+              index: 2,
+              id: 'last',
+              label: 'Last Station',
+              kind: ZapQuickListRowKind.channel,
+              selected: true,
+            ),
+          ],
+          selectedIndex: 2,
+          windowStart: 0,
+          total: 3,
+          followsPlayback: true,
+        );
+        await pumpOverlay(
+          tester,
+          isLive: true,
+          width: 640,
+          height: 320,
+          quickList: last,
+        );
+        focusRect = tester.getRect(focus);
+        expect(focusRect.center.dy, closeTo(160, 1));
+        expect(find.text('Last Station'), findsOneWidget);
+        expect(find.text('Next 20:15 · Ocean Life'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'follow-playback pointer taps activate rows and close outside',
+      (tester) async {
+        final commands = <ZapCommand>[];
+        await pumpOverlay(
+          tester,
+          isLive: true,
+          quickList: _followQuickList(),
+          onQuickListCommand: commands.add,
+        );
+
+        await tester.tap(find.text('Near next'));
+        await tester.pump();
+        expect(commands, const [
+          ZapCommand(ZapCommandKind.move, 1),
+          ZapCommand(ZapCommandKind.activate),
+        ]);
+
+        commands.clear();
+        await tester.tapAt(const Offset(800, 360));
+        await tester.pump();
+        expect(commands, const [ZapCommand(ZapCommandKind.closeList)]);
+      },
+    );
+
     testWidgets('a windowed cursor reports its absolute position', (
       tester,
     ) async {
@@ -1403,6 +1652,53 @@ ZapQuickListState _quickList({
   selectedIndex: selectedIndex,
   windowStart: windowStart,
   total: total ?? labels.length,
+);
+
+ZapQuickListState _followQuickList() => const ZapQuickListState(
+  open: true,
+  mode: ZapQuickListMode.channels,
+  heading: 'Guide title',
+  rows: [
+    ZapQuickListRow(
+      index: 8,
+      id: 'far-previous',
+      label: 'Far previous',
+      kind: ZapQuickListRowKind.channel,
+      secondary: 'Ignored neighbour EPG',
+      upcoming: 'Ignored neighbour upcoming',
+    ),
+    ZapQuickListRow(
+      index: 9,
+      id: 'near-previous',
+      label: 'Near previous',
+      kind: ZapQuickListRowKind.channel,
+    ),
+    ZapQuickListRow(
+      index: 10,
+      id: 'selected',
+      label: 'Natura',
+      secondary: 'Pod lodem',
+      upcoming: 'Next 20:15 · Życie oceanu',
+      kind: ZapQuickListRowKind.channel,
+      selected: true,
+    ),
+    ZapQuickListRow(
+      index: 11,
+      id: 'near-next',
+      label: 'Near next',
+      kind: ZapQuickListRowKind.channel,
+    ),
+    ZapQuickListRow(
+      index: 12,
+      id: 'far-next',
+      label: 'Far next',
+      kind: ZapQuickListRowKind.channel,
+    ),
+  ],
+  selectedIndex: 10,
+  windowStart: 8,
+  total: 25,
+  followsPlayback: true,
 );
 
 ZapBannerState _zap({

@@ -1,5 +1,6 @@
 class MetadataConfig {
   final String provider;
+  // Legacy cloud and backup field. Provider construction ignores this key.
   final String tmdbApiKey;
   final String tvdbApiKey;
   final String tvdbPin;

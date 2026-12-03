@@ -631,14 +631,12 @@ void main() {
                   find.byKey(const ValueKey('live.activeCategoryLabel')),
                 )
                 .data,
-            'PL| KANAŁY TVN PLAYER',
+            'KANAŁY TVN PLAYER',
           );
-          for (final category in sourceCategories) {
-            expect(
-              find.text(category.title),
-              findsNWidgets(category.id == 'tvn' ? 2 : 1),
-            );
-          }
+          expect(find.text('PL'), findsNWidgets(3));
+          expect(find.text('OGÓLNOTEMATYCZNE'), findsOneWidget);
+          expect(find.text('KANAŁY TVN PLAYER'), findsNWidgets(2));
+          expect(find.text('DOKUMENTALNE'), findsOneWidget);
 
           final railWidth = tester
               .getSize(find.byKey(const ValueKey('live.categoryPane')))
@@ -658,13 +656,12 @@ void main() {
     testWidgets('keeps category focus and index scrolling at 2× text scale', (
       tester,
     ) async {
+      const lastTitle = 'DŁUGA NAZWA KATEGORII DOKUMENTALNEJ';
       final manyCategories = [
         for (var i = 0; i < 24; i++)
           Category(
             id: 'group-$i',
-            title: i == 23
-                ? 'PL| DŁUGA NAZWA KATEGORII DOKUMENTALNEJ'
-                : 'PL| KANAŁY TEMATYCZNE $i',
+            title: i == 23 ? 'PL| $lastTitle' : 'PL| KANAŁY TEMATYCZNE $i',
           ),
       ];
       late LiveFocusCoordinator focus;
@@ -687,7 +684,7 @@ void main() {
               find.byKey(const ValueKey('live.activeCategoryLabel')),
             )
             .data,
-        manyCategories.last.title,
+        lastTitle,
       );
       final listFinder = find.descendant(
         of: find.byKey(const ValueKey('live.categoryPane')),
@@ -700,30 +697,33 @@ void main() {
       focus.focusCategories();
       await tester.pumpAndSettle();
 
+      final allPosition = tester.getTopLeft(find.text('All channels').last);
       final focusedRow = find.ancestor(
-        of: find.text(manyCategories.first.title),
+        of: find.text('KANAŁY TEMATYCZNE 0'),
         matching: find.byType(AnimatedContainer),
       );
       final focusedDecoration =
           tester.widget<AnimatedContainer>(focusedRow.first).decoration
               as BoxDecoration;
-      expect(focusedDecoration.color, AppColors.accent.withValues(alpha: 0.12));
-      expect(focusedDecoration.border!.top.color, AppColors.accent);
+      expect(focusedDecoration.border!.top.color, AppColors.textHi);
       expect(focus.categoriesFocusNode.hasFocus, isTrue);
 
-      focus.selectCategory(24);
+      focus.selectCategory(23);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
 
       final listHeight = tester.getSize(listFinder).height;
       expect(
         focus.categoryScrollController.offset,
-        closeTo(25 * expectedExtent - listHeight, 0.1),
+        closeTo(24 * expectedExtent - listHeight, 0.1),
       );
+      expect(tester.getTopLeft(find.text('All channels').last), allPosition);
       expect(focus.categoriesFocusNode.hasFocus, isTrue);
       expect(
         find.descendant(
           of: listFinder,
-          matching: find.text(manyCategories.last.title),
+          matching: find.text(lastTitle),
         ),
         findsOneWidget,
       );

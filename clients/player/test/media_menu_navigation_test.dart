@@ -237,6 +237,86 @@ void main() {
   });
 
   for (final kind in [ContentKind.movie, ContentKind.series]) {
+    testWidgets('${kind.name} provider labels, pinned All and remote focus', (
+      tester,
+    ) async {
+      const longName = 'Akcja / sensacja / kryminał';
+      String? selected;
+      final categories = [
+        MediaCategory(id: 'long', title: '|PL| $longName', kind: kind),
+        MediaCategory(id: 'plain', title: 'Movies | Drama', kind: kind),
+        for (var i = 0; i < 10; i++)
+          MediaCategory(id: 'group-$i', title: '[MULTI] Grupa $i', kind: kind),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                height: 245,
+                child: MediaCategoryBar(
+                  categories: categories,
+                  value: null,
+                  onChanged: (id) => selected = id,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final allRow = find.byKey(const ValueKey('media.category.all'));
+      final longRow = find.byKey(const ValueKey('media.category.long'));
+      final name = find.text(longName);
+      final tag = find.text('PL');
+      expect(tester.getRect(name).right, lessThan(tester.getRect(tag).left));
+      expect(tester.getSize(name).height, greaterThan(23));
+      expect(find.text('Movies | Drama'), findsOneWidget);
+
+      BoxDecoration decoration(Finder row) =>
+          tester
+              .widget<AnimatedContainer>(
+                find.descendant(of: row, matching: find.byType(AnimatedContainer)),
+              )
+              .decoration! as BoxDecoration;
+
+      tester
+          .widget<FocusableActionDetector>(
+            find.descendant(of: allRow, matching: find.byType(FocusableActionDetector)),
+          )
+          .focusNode!
+          .requestFocus();
+      await tester.pumpAndSettle();
+      final activeFill = decoration(allRow).color;
+      final allPosition = tester.getTopLeft(allRow);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(_focusedRoute(), 'media.category.long');
+      expect(decoration(longRow).border!.top.color, AppColors.textHi);
+      expect(decoration(allRow).color, activeFill);
+      expect(decoration(allRow).border!.top.color, Colors.transparent);
+      expect(selected, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(selected, 'long');
+
+      for (var i = 0; i < 11; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(_focusedRoute(), 'media.category.group-9');
+      expect(tester.getTopLeft(allRow), allPosition);
+      expect(find.text('MULTI').hitTestable(), findsWidgets);
+      for (var i = 0; i < 11; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+      }
+      expect(_focusedRoute(), 'media.category.long');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('${kind.name} completed loading does not steal toolbar focus', (
       tester,
     ) async {

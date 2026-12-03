@@ -101,6 +101,9 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
       TextEditingController(
         text: _config.settings['catchupMaxDays']?.toString() ?? '',
       );
+  late final TextEditingController _epgOffsetController = TextEditingController(
+    text: _config.epgOffsetMinutes == 0 ? '' : '${_config.epgOffsetMinutes}',
+  );
   String _query = '';
   String? _catchupError;
   String? _epgError;
@@ -128,6 +131,7 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
     _catchupTimezoneController.dispose();
     _catchupOffsetController.dispose();
     _catchupDaysController.dispose();
+    _epgOffsetController.dispose();
     for (final c in _epgControllers) {
       c.dispose();
     }
@@ -317,6 +321,12 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
   }
 
   Future<void> _saveEpgGuides() async {
+    final offsetText = _epgOffsetController.text.trim();
+    final offset = offsetText.isEmpty ? 0 : int.tryParse(offsetText);
+    if (offset == null || offset.abs() > 1440) {
+      setState(() => _epgError = tr('Enter EPG offset minutes from -1440 to 1440.'));
+      return;
+    }
     final urls = <String>[];
     for (final controller in _epgControllers) {
       final url = controller.text.trim();
@@ -344,7 +354,13 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
     } else {
       fields['epgUrls'] = urls.join('\n');
     }
-    await _save(_config.copyWith(fields: fields));
+    final settings = <String, dynamic>{..._config.settings};
+    if (offset == 0) {
+      settings.remove('epgOffsetMinutes');
+    } else {
+      settings['epgOffsetMinutes'] = offset;
+    }
+    await _save(_config.copyWith(fields: fields, settings: settings));
     // Without this the new guide is invisible for up to `_epgMaxAge` — the
     // refresh is skipped while the cached guide is still young, which is right
     // for a periodic refresh and wrong when the set of guides just changed.
@@ -750,6 +766,17 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
                                   ],
                                 ),
                               ),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: TvTextField(
+                                key: const ValueKey('sourceSettings.epgOffset'),
+                                controller: _epgOffsetController,
+                                hintText: '0',
+                                label: tr('EPG time offset for this source (minutes)'),
+                                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                                onSubmitted: (_) => _saveEpgGuides(),
+                              ),
+                            ),
                             for (var i = 0; i < _epgControllers.length; i++)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8),

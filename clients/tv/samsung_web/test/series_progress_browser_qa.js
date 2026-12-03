@@ -78,9 +78,9 @@ async (page) => {
   await page.setViewportSize({width:1280,height:720});
   await page.goto(origin);
   await page.locator('#language-view').waitFor({state:'visible'});
-  await activate(page.locator('#language-list').getByRole('button',{name:'English',exact:true})); await activate(page.locator('#language-continue'));
-  await page.locator('#profiles-view').waitFor({state:'visible'});
-  await activate('#add-profile'); await edit(modal().locator('input').first(),'Series progress QA');
+  await activate(page.locator('#language-list').getByRole('button',{name:'English',exact:true}));
+  await page.locator('#profile-location-view').waitFor({state:'visible'});
+  await activate('#profile-location-local'); await edit(modal().locator('input').first(),'Series progress QA');
   await activate(modal().getByRole('button',{name:'Save',exact:true}));
   await page.locator('#setup-view').waitFor({state:'visible'}); await activate('#setup-source');
   await page.locator('#sources-view').waitFor({state:'visible'}); await activate('#kind-xtream');
@@ -103,7 +103,8 @@ async (page) => {
   await openSeries();
   check(await details().locator('.details-series-progress').isHidden(),'Unstarted series must hide its history');
   check(await details().locator('.details-primary').textContent() === 'View episodes','Unstarted series keeps browse action');
-  check(await details().locator('.episode-card').count() === 0,'Summary must not expand seasons');
+  await details().locator('.episode-card').first().waitFor();
+  check(await details().locator('.season-button').first().getAttribute('aria-expanded') === 'true','An unstarted series opens its first season');
   await closeDetails(); phases.push('unstarted series and lazy episode UI');
 
   await seed([{index:0,position:590}]);
@@ -111,7 +112,8 @@ async (page) => {
   check(await details().locator('.details-primary').textContent() === 'Play S1E2','First completion must advance to S1E2');
   check((await details().locator('.details-series-latest').innerText()).includes('S1E1, Pilot QA'),'Latest watched episode must be visible');
   check((await details().locator('.details-series-next').innerText()).includes('S1E2, Second episode QA'),'Next episode title must be visible');
-  check(await details().locator('.episode-card').count() === 0,'Started series must remain collapsed');
+  await details().locator('.episode-card').first().waitFor();
+  check(await details().locator('.season-button[aria-expanded="true"]').count() === 1,'Only the season with the next episode is open');
   for (const width of [1280,1920]) {
     await page.setViewportSize({width,height:width === 1280 ? 720 : 1080});
     await details().locator('.details-primary').focus();
@@ -125,11 +127,15 @@ async (page) => {
   }
   await activate(details().locator('.details-browse-episodes'));
   check(await details().locator('.season-button').first().evaluate(node => node === document.activeElement),'Secondary browse action keeps remote season access');
-  await closeDetails(); phases.push('watched count, latest/next, collapsed UI and TV geometry');
+  await closeDetails(); phases.push('watched count, latest/next, selected season and TV geometry');
 
   await seed([{index:0,position:590},{index:1,position:90}]);
   await openSeries(); await details().getByRole('button',{name:'Play S1E2',exact:true}).waitFor();
   await activate(details().locator('.details-primary'));
+  const fromStart = page.locator('.resume-supporter-dialog').getByRole('button',{name:'Watch from beginning',exact:true});
+  await fromStart.waitFor();
+  check(await fromStart.evaluate(node => node === document.activeElement),'Watching from the start is the default action without Supporter');
+  await activate(fromStart);
   await page.waitForFunction(() => document.body.classList.contains('player-open') &&
     window.TVBroSamsungPlatform.getState().playing && document.querySelector('#player-view').getAttribute('aria-busy') === 'false');
   const playing = await page.evaluate(() => window.TVBroSamsungPlatform.getState().currentItem.id);

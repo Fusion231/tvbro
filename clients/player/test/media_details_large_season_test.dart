@@ -15,6 +15,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/screens/media_tab_view.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -30,6 +31,11 @@ const _series = MediaItem(
       'A series description below the season browser. '
       'The episode viewport must keep its own scroll position.',
 );
+
+final _episodeCardLayouts = ValueVariant({
+  (const Size(1280, 960), false),
+  (const Size(1280, 720), true),
+});
 
 Finder _episodeList(int season) =>
     find.byKey(ValueKey('media.episodes.season-$season.list'));
@@ -49,10 +55,7 @@ ScrollController _innerScroll(WidgetTester tester, int season) =>
 
 ScrollController _outerScroll(WidgetTester tester) => tester
     .widget<SingleChildScrollView>(
-      find.descendant(
-        of: find.byType(MediaDetailsSheet),
-        matching: find.byType(SingleChildScrollView),
-      ),
+      find.byKey(const ValueKey('media.details.scroll')),
     )
     .controller!;
 
@@ -126,7 +129,7 @@ Future<void> _pumpDetails(
                   repo: repo,
                   item: item,
                   favorite: false,
-                  onToggleFavorite: () {},
+                  onToggleFavorite: () async => false,
                   onPlay: null,
                   onPlayEpisode: onPlay,
                 ),
@@ -155,8 +158,6 @@ Future<FocusNode> _openFirstSeason(WidgetTester tester) async {
   await tester.sendKeyEvent(LogicalKeyboardKey.enter);
   await _finishMotion(tester);
   expect(_episodeList(1), findsOneWidget);
-  await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-  await _finishMotion(tester);
   final node = FocusManager.instance.primaryFocus!;
   expect(focusRouteKey(node), 'media.episode.list.season-1');
   return node;
@@ -179,12 +180,35 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
+  testWidgets('remote leaves the episode rail for series information', (tester) async {
+    final repo = _SeasonRepository(db, const [2, 2]);
+    final episodes = repo.episodeItems['season-1']!;
+    episodes[1] = episodes[1].copyWith(extra: const {
+      'metadata': {'tvmaze': {
+        'id': 42,
+        'airdate': '2025-02-14',
+        'guest_cast': [{'name': 'Guest', 'character': 'Role'}],
+        'episode_crew': [{'name': 'A Director', 'job': 'Director'}],
+      }},
+    });
+    var plays = 0;
+    await _pumpDetails(tester, repo: repo, item: _series.copyWith(durationSeconds: 2400), onPlay: (_) => plays++);
+    await _openFirstSeason(tester);
+    await _moveRight(tester, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await _finishMotion(tester);
+    expect(focusRouteKey(FocusManager.instance.primaryFocus), 'media.details.synopsis');
+    expect(find.text('Episode details'), findsNothing);
+    expect(plays, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in const [Size(960, 540), Size(390, 844)]) {
     for (final disableAnimations in [false, true]) {
       testWidgets(
         'opening a season reveals episodes at $size, reduced motion $disableAnimations',
         (tester) async {
-          final repo = _SeasonRepository(db, const [7]);
+          final repo = _SeasonRepository(db, const [7, 7]);
           await _pumpDetails(
             tester,
             repo: repo,
@@ -194,16 +218,16 @@ void main() {
           );
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           await _finishMotion(tester);
-          final header = _seasonFocus(tester, 1);
-          final beforeExpansion = _outerScroll(tester).offset;
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await _finishMotion(tester);
+          final header = _seasonFocus(tester, 2);
 
-          await tester.tap(find.text('Season 1'));
+          await tester.tap(find.text('Season 2'));
           await _finishMotion(tester);
 
-          expect(_outerScroll(tester).offset, greaterThan(beforeExpansion));
           expect(_episode(0).hitTestable(), findsOneWidget);
           expect(
-            tester.getBottomLeft(_episodeList(1)).dy,
+            tester.getBottomLeft(_episodeList(2)).dy,
             lessThanOrEqualTo(size.height),
           );
           expect(FocusManager.instance.primaryFocus, same(header));
@@ -218,24 +242,27 @@ void main() {
     tester,
   ) async {
     final gate = Completer<void>();
-    final repo = _SeasonRepository(db, const [7])..episodeGate = gate.future;
+    final repo = _SeasonRepository(db, const [7, 7]);
     await _pumpDetails(tester, repo: repo, onPlay: (_) {});
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _finishMotion(tester);
-    final header = _seasonFocus(tester, 1);
-    await tester.tap(find.text('Season 1'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _finishMotion(tester);
+    final header = _seasonFocus(tester, 2);
+    repo.episodeGate = gate.future;
+    await tester.tap(find.text('Season 2'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(_episodeList(1), findsNothing);
+    expect(_episodeList(2), findsNothing);
 
     gate.complete();
     await _finishMotion(tester);
 
     expect(_episode(0).hitTestable(), findsOneWidget);
-    expect(tester.getBottomLeft(_episodeList(1)).dy, lessThanOrEqualTo(540));
+    expect(tester.getBottomLeft(_episodeList(2)).dy, lessThanOrEqualTo(540));
     expect(FocusManager.instance.primaryFocus, same(header));
-    expect(repo.episodeLoads, {'season-1': 1});
+    expect(repo.episodeLoads, {'season-1': 1, 'season-2': 1});
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -244,26 +271,29 @@ void main() {
     tester,
   ) async {
     final gate = Completer<void>();
-    final repo = _SeasonRepository(db, const [7])..episodeGate = gate.future;
+    final repo = _SeasonRepository(db, const [7, 7]);
     await _pumpDetails(tester, repo: repo, onPlay: (_) {});
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _finishMotion(tester);
-    await tester.tap(find.text('Season 1'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _finishMotion(tester);
+    repo.episodeGate = gate.future;
+    await tester.tap(find.text('Season 2'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     final beforeDrag = _outerScroll(tester).offset;
     await tester.drag(
-      find.byType(SingleChildScrollView),
-      const Offset(0, -80),
+      find.byKey(const ValueKey('media.details.scroll')),
+      const Offset(0, 80),
     );
     await tester.pump(const Duration(seconds: 1));
     final draggedOffset = _outerScroll(tester).offset;
-    expect(draggedOffset, greaterThan(beforeDrag));
+    expect(draggedOffset, lessThan(beforeDrag));
 
     gate.complete();
     await _finishMotion(tester);
 
-    expect(_episodeList(1), findsOneWidget);
+    expect(_episodeList(2), findsOneWidget);
     expect(_outerScroll(tester).offset, closeTo(draggedOffset, 0.1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -272,14 +302,17 @@ void main() {
   testWidgets('collapsing a season stops its running scroll animation', (
     tester,
   ) async {
-    final repo = _SeasonRepository(db, const [7]);
+    final repo = _SeasonRepository(db, const [7, 7]);
     await _pumpDetails(tester, repo: repo, onPlay: (_) {});
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _finishMotion(tester);
-    final header = _seasonFocus(tester, 1);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _finishMotion(tester);
+    final header = _seasonFocus(tester, 2);
+    await tester.tap(find.text('Season 2'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
     await tester.pump(const Duration(milliseconds: 40));
     expect(_outerScroll(tester).position.isScrollingNotifier.value, isTrue);
     expect(FocusManager.instance.primaryFocus, same(header));
@@ -289,7 +322,7 @@ void main() {
     await tester.pump();
     expect(_outerScroll(tester).position.isScrollingNotifier.value, isFalse);
     await _finishMotion(tester);
-    expect(_episodeList(1), findsNothing);
+    expect(_episodeList(2), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -297,6 +330,7 @@ void main() {
   testWidgets('episode cards show and refresh watched and resume progress', (
     tester,
   ) async {
+    final (size, compact) = _episodeCardLayouts.currentValue!;
     await tester.runAsync(() async {
       await db.savePlaybackPosition(
         'demo',
@@ -314,24 +348,29 @@ void main() {
       );
     });
     final repo = _SeasonRepository(db, const [3]);
-    await _pumpDetails(
-      tester,
-      repo: repo,
-      size: const Size(1280, 960),
-      onPlay: (_) {},
-    );
+    await _pumpDetails(tester, repo: repo, size: size, onPlay: (_) {});
     await _openFirstSeason(tester);
     // This read is queued behind the UI's batch read on the same database.
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
 
-    expect(find.text('Watched'), findsOneWidget);
-    expect(find.text('Resume from 12:34 · Supporter'), findsOneWidget);
-    expect(find.bySemanticsLabel('S1E1, Episode 0, Watched'), findsOneWidget);
+    Finder episodeText(String label) =>
+        find.descendant(of: _episodeList(1), matching: find.text(label));
+    Finder episodeStatus(int index, String status) => find.bySemanticsLabel(
+      [
+        'S1E${index + 1}, Episode $index',
+        status,
+        if (compact) repo.episodeItems['season-1']![index].description!,
+      ].join(', '),
+    );
+
+    expect(episodeText('Watched').hitTestable(), findsOneWidget);
     expect(
-      find.bySemanticsLabel('S1E2, Episode 1, Resume from 12:34 · Supporter'),
+      episodeText('Resume from 12:34 · Supporter').hitTestable(),
       findsOneWidget,
     );
+    expect(episodeStatus(0, 'Watched'), findsOneWidget);
+    expect(episodeStatus(1, 'Resume from 12:34 · Supporter'), findsOneWidget);
     final progress = find.descendant(
       of: _episodeList(1),
       matching: find.byType(LinearProgressIndicator),
@@ -341,7 +380,7 @@ void main() {
       tester
           .widgetList<LinearProgressIndicator>(progress)
           .map((bar) => bar.value),
-      contains(closeTo(754 / 1800, 0.001)),
+      unorderedEquals([1.0, closeTo(754 / 1800, 0.001)]),
     );
 
     final offset = _outerScroll(tester).offset;
@@ -356,8 +395,15 @@ void main() {
     );
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
-    expect(find.text('Watched'), findsNWidgets(2));
-    expect(find.text('Resume from 12:34 · Supporter'), findsNothing);
+    expect(episodeText('Watched').hitTestable(), findsNWidgets(2));
+    expect(episodeText('Resume from 12:34 · Supporter'), findsNothing);
+    expect(episodeStatus(1, 'Watched'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<LinearProgressIndicator>(progress)
+          .map((bar) => bar.value),
+      [1.0, 1.0],
+    );
     expect(_outerScroll(tester).offset, closeTo(offset, 0.1));
 
     await tester.runAsync(() async {
@@ -385,22 +431,26 @@ void main() {
     expect(_outerScroll(tester).offset, closeTo(offset, 0.1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, variant: _episodeCardLayouts);
 
   testWidgets('TV series shows compact seasons and episode totals before info', (
     tester,
   ) async {
     final series = _series.copyWith(durationSeconds: 2700);
     final repo = _SeasonRepository(db, const [3, 7]);
+    repo.seasons[0] = repo.seasons[0].copyWith(
+      year: '2025',
+      description: 'Season-specific overview.',
+    );
     await _pumpDetails(tester, repo: repo, item: series, onPlay: (_) {});
 
-    final description = find.text(series.description!);
+    final description = find.byKey(const ValueKey('media.details.synopsis'));
     final information = find.byKey(const ValueKey('media.details.information'));
     expect(find.text(series.title).hitTestable(), findsOneWidget);
     expect(find.text('Seasons: 2').hitTestable(), findsOneWidget);
     expect(find.text('Season 1').hitTestable(), findsOneWidget);
-    expect(repo.episodeLoads, isEmpty);
-    expect(find.textContaining('Episodes:'), findsNothing);
+    expect(repo.episodeLoads, {'season-1': 1});
+    expect(find.text('Episodes: 3'), findsOneWidget);
     expect(
       tester.getBottomLeft(find.text('Season 2')).dy,
       lessThan(tester.getTopLeft(description).dy),
@@ -412,6 +462,8 @@ void main() {
 
     await _openFirstSeason(tester);
     expect(find.text('Episodes: 3'), findsOneWidget);
+    expect(find.text('2025'), findsOneWidget);
+    expect(find.text('Season-specific overview.'), findsOneWidget);
     expect(find.text('Episodes: 7'), findsNothing);
     expect(repo.episodeLoads, {'season-1': 1});
     expect(
@@ -431,20 +483,21 @@ void main() {
             ),
           )
           .width,
-      lessThanOrEqualTo(240),
+      lessThanOrEqualTo(330),
     );
     expect(_episode(0).hitTestable(), findsOneWidget);
     expect(find.byTooltip('Close details').hitTestable(), findsOneWidget);
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await _finishMotion(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await _finishMotion(tester);
     expect(FocusManager.instance.primaryFocus, same(_seasonFocus(tester, 2)));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _finishMotion(tester);
     expect(find.text('Episodes: 7'), findsOneWidget);
+    expect(_episodeList(1), findsNothing);
     expect(repo.episodeLoads, {'season-1': 1, 'season-2': 1});
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await _finishMotion(tester);
     expect(
       focusRouteKey(FocusManager.instance.primaryFocus),
       'media.episode.list.season-2',
@@ -463,6 +516,30 @@ void main() {
       'media.details.info.duration',
     );
     expect(find.text('Duration').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV keeps the title visible when OK focuses an episode', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await _pumpDetails(
+      tester,
+      repo: _SeasonRepository(db, const [3, 7]),
+      onPlay: (_) => fail('Selecting a season must not start playback'),
+    );
+
+    await _openFirstSeason(tester);
+
+    expect(
+      find.byKey(const ValueKey('media.details.title')).hitTestable(),
+      findsOneWidget,
+    );
+    final rail = tester.getSize(_episodeList(1));
+    expect(rail.height, lessThan(130));
+    expect(_episode(0).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -677,14 +754,27 @@ void main() {
   }
 
   testWidgets(
-    'episode previews prefer posters then backdrops and series artwork',
+    'episode previews prefer posters then backdrops and fallback artwork',
     (tester) async {
-      for (final series in [
-        _series.copyWith(backdrop: 'https://images.test/series-backdrop.jpg'),
-        _series.copyWith(poster: 'https://images.test/series-poster.jpg'),
-        _series,
+      final (size, compact) = _episodeCardLayouts.currentValue!;
+      const seasonBackdrop = 'https://images.test/season-backdrop.jpg';
+      for (final (series, seasonImage) in [
+        (
+          _series.copyWith(backdrop: 'https://images.test/series-backdrop.jpg'),
+          null,
+        ),
+        (
+          _series.copyWith(poster: 'https://images.test/series-poster.jpg'),
+          null,
+        ),
+        (
+          _series.copyWith(poster: 'https://images.test/series-poster.jpg'),
+          seasonBackdrop,
+        ),
+        (_series, null),
       ]) {
         final repo = _SeasonRepository(db, const [3]);
+        repo.seasons[0] = repo.seasons[0].copyWith(backdrop: seasonImage);
         final episodes = repo.episodeItems['season-1']!;
         episodes[0] = episodes[0].copyWith(
           backdrop: 'https://images.test/episode-backdrop.jpg',
@@ -697,25 +787,31 @@ void main() {
           tester,
           repo: repo,
           item: series,
-          size: const Size(1280, 960),
+          size: size,
           onPlay: (_) {},
         );
         await _openFirstSeason(tester);
         for (var index = 0; index < episodes.length; index++) {
+          final card = compact
+              ? find.bySemanticsLabel(
+                  'S1E${index + 1}, Episode $index, ${episodes[index].description}',
+                )
+              : _episodeSemantics(1, index);
+          expect(card, findsOneWidget);
           final preview = find.descendant(
-            of: _episodeSemantics(1, index),
+            of: card,
             matching: find.byType(CachedNetworkImage),
           );
           final expectedUrl = switch (index) {
             0 => episodes[0].backdrop,
             1 => episodes[1].poster,
-            _ => series.backdrop ?? series.poster,
+            _ => seasonImage ?? series.backdrop ?? series.poster,
           };
           if (expectedUrl == null) {
             expect(preview, findsNothing);
             expect(
               find.descendant(
-                of: _episodeSemantics(1, index),
+                of: card,
                 matching: find.byIcon(Icons.tv_outlined),
               ),
               findsOneWidget,
@@ -725,26 +821,75 @@ void main() {
             final image = tester.widget<CachedNetworkImage>(preview);
             expect(image.imageUrl, expectedUrl);
             expect(image.fit, BoxFit.cover);
-            expect(tester.getSize(preview).aspectRatio, closeTo(16 / 9, 0.001));
+            expect(
+              tester.getSize(preview).aspectRatio,
+              closeTo(compact ? 2.64 : 16 / 9, 0.001),
+            );
           }
-          expect(
-            tester
-                .widget<Text>(
-                  find.descendant(
-                    of: _episodeSemantics(1, index),
-                    matching: find.text(episodes[index].description!),
-                  ),
-                )
-                .maxLines,
-            2,
-          );
+          if (!compact)
+            expect(
+              tester
+                  .widget<Text>(
+                    find.descendant(
+                      of: card,
+                      matching: find.text(episodes[index].description!),
+                    ),
+                  )
+                  .maxLines,
+              2,
+            );
         }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await _finishMotion(tester);
       }
     },
+    variant: _episodeCardLayouts,
   );
+
+  testWidgets('series details request larger artwork with a small-image fallback', (
+    tester,
+  ) async {
+    const poster = 'https://static.tvmaze.com/uploads/images/medium_portrait/1/5.jpg';
+    const original = 'https://static.tvmaze.com/uploads/images/original_untouched/1/5.jpg';
+    const episode = 'https://image.tmdb.org/t/p/w185/example.jpg';
+    const largerEpisode = 'https://image.tmdb.org/t/p/w500/example.jpg';
+    final series = _series.copyWith(poster: poster, extra: const {
+      'metadata': {
+        'tvmaze': {
+          'image': {'medium': poster, 'original': original},
+        },
+      },
+    });
+    final repo = _SeasonRepository(db, const [1]);
+    final episodes = repo.episodeItems['season-1']!;
+    episodes[0] = episodes[0].copyWith(poster: episode);
+    await _pumpDetails(
+      tester,
+      repo: repo,
+      item: series,
+      size: const Size(1280, 720),
+      onPlay: (_) {},
+    );
+    final hero = find.byWidgetPredicate(
+      (widget) => widget is CachedNetworkImage && widget.imageUrl == original,
+    );
+    expect(hero, findsOneWidget);
+    await _openFirstSeason(tester);
+    final preview = find.byWidgetPredicate(
+      (widget) => widget is CachedNetworkImage && widget.imageUrl == largerEpisode,
+    );
+    expect(preview, findsOneWidget);
+    final image = tester.widget<CachedNetworkImage>(preview);
+    final fallback = image.errorWidget!(
+      tester.element(preview),
+      largerEpisode,
+      StateError('Larger image unavailable'),
+    ) as CachedNetworkImage;
+    expect(fallback.imageUrl, episode);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _finishMotion(tester);
+  });
 
   testWidgets('long-season edges and reopening work with doubled text', (
     tester,
@@ -783,13 +928,13 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await _finishMotion(tester);
     _expectSelected(tester, 1, 40);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await _finishMotion(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await _finishMotion(tester);
     expect(FocusManager.instance.primaryFocus, same(_seasonFocus(tester, 2)));
 
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await _finishMotion(tester);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await _finishMotion(tester);
     expect(
       focusRouteKey(FocusManager.instance.primaryFocus),
@@ -804,10 +949,14 @@ void main() {
       focusRouteKey(FocusManager.instance.primaryFocus),
       'media.details.synopsis',
     );
-    expect(find.text(_series.description!).hitTestable(), findsOneWidget);
+    expect(find.byKey(const ValueKey('media.details.synopsis')).hitTestable(), findsOneWidget);
 
     await tester.ensureVisible(find.text('Season 1'));
     await _finishMotion(tester);
+    await tester.tap(find.text('Season 1'));
+    await _finishMotion(tester);
+    expect(_episodeList(2), findsNothing);
+    expect(_episodeList(1), findsOneWidget);
     await tester.tap(find.text('Season 1'));
     await _finishMotion(tester);
     expect(_episodeList(1), findsNothing);
@@ -885,6 +1034,7 @@ class _SeasonRepository extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
     if (kind == ContentKind.episode) {
       episodeLoads.update(parent!.id, (value) => value + 1, ifAbsent: () => 1);

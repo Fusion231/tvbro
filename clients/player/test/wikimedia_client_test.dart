@@ -81,6 +81,69 @@ MetadataReply _poster(String license, {String restrictions = ''}) =>
     });
 
 void main() {
+  test('matches a Polish series title and retrieves its Polish synopsis', () async {
+    final show = {
+      'claims': {
+        'P31': [_claim({'id': 'Q5398426'})],
+      },
+      'labels': {'pl': {'value': 'Plotkara'}, 'en': {'value': 'Gossip Girl'}},
+      'sitelinks': {
+        'plwiki': {'title': 'Plotkara (serial telewizyjny 2007)'},
+        'enwiki': {'title': 'Gossip Girl'},
+      },
+    };
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'pl.wikipedia.org') {
+        return const MetadataReply({
+          'query': {'pages': [{'title': 'Plotkara (serial telewizyjny 2007)', 'extract': 'Polski opis serialu.'}]},
+        });
+      }
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q199853'}]});
+      }
+      return MetadataReply({'entities': {'Q199853': show}});
+    });
+    final client = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final metadata = await client.search(const MediaItem(
+      id: 'm3u-series',
+      title: 'PL - Plotkara',
+      kind: ContentKind.series,
+    ));
+    expect(metadata?.overview, 'Polski opis serialu.');
+    expect(metadata?.payload['wikipedia_url'], contains('https://pl.wikipedia.org/'));
+  });
+
+  test('returns film writers, producers and wins without nominations', () async {
+    final film = _film('Q1', '2025');
+    final claims = film['claims'] as Map;
+    claims['P58'] = [_claim({'id': 'Q11'})];
+    claims['P162'] = [_claim({'id': 'Q12'})];
+    claims['P166'] = [_claim({'id': 'Q13'})];
+    claims['P1411'] = [_claim({'id': 'Q14'})];
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'en.wikipedia.org') return _article();
+      if (uri.host == 'commons.wikimedia.org') return _poster('cc-by-sa-4.0');
+      final query = uri.queryParameters;
+      if (query['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      if (query['ids'] == 'Q1') return MetadataReply({'entities': {'Q1': film}});
+      return const MetadataReply({'entities': {
+        'Q11': {'labels': {'pl': {'value': 'Scenarzystka'}}},
+        'Q12': {'labels': {'pl': {'value': 'Producent'}}},
+        'Q13': {'labels': {'pl': {'value': 'Złoty Lew'}}},
+        'Q14': {'labels': {'pl': {'value': 'Oscar'}}},
+      }});
+    });
+    final client = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final metadata = await client.search(_movie);
+    expect(metadata?.payload['writers'], ['Scenarzystka']);
+    expect(metadata?.payload['producers'], ['Producent']);
+    expect(metadata?.payload['awards_won'], ['Złoty Lew']);
+  });
+
   test(
     'looks up a cleaned title and rejects an unrelated entity and remake',
     () async {
@@ -271,7 +334,10 @@ void main() {
             'entities': {
               'Q88': {
                 'labels': {
-                  'en': {'value': 'Actor Name'},
+                  'en': {'value': 'Actor Legal Name'},
+                },
+                'aliases': {
+                  'en': [{'value': 'Actor Name'}],
                 },
                 'claims': {
                   'P18': [_claim('Actor photo.jpg')],

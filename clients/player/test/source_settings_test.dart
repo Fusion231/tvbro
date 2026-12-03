@@ -274,6 +274,29 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('guide settings save a signed source offset and reject invalid values', (tester) async {
+      final store = await mount(tester, config);
+      final offset = find.byKey(const ValueKey('sourceSettings.epgOffset'));
+      final field = find.descendant(of: offset, matching: find.byType(TextField));
+      await tester.tap(offset);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '-90');
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Save EPG guides'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump();
+      expect((await store.list()).single.epgOffsetMinutes, -90);
+
+      await tester.tap(offset);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '1441');
+      await tester.tap(find.text('Save EPG guides'));
+      await tester.pump();
+      expect(find.text('Enter EPG offset minutes from -1440 to 1440.'), findsOneWidget);
+      expect((await store.list()).single.epgOffsetMinutes, -90);
+    });
+
     testWidgets('adding a guide, typing and saving persists it', (
       tester,
     ) async {

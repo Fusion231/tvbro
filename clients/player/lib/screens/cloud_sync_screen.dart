@@ -17,7 +17,6 @@ import '../data/source_store.dart';
 import '../sources/source_config.dart';
 import '../theme.dart';
 import '../widgets/focusable_card.dart';
-import '../widgets/google_play_supporter.dart';
 import '../widgets/pairing_qr.dart';
 import '../widgets/pin_entry.dart';
 import 'profile_pick_screen.dart';
@@ -381,6 +380,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       setState(() {
         _code = code;
         _error = null;
+        _status = null;
       });
     } catch (error) {
       failed = true;
@@ -403,7 +403,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     });
   }
 
-  Future<void> _checkClaim() async {
+  Future<void> _checkClaim({bool manual = false}) async {
     if (!mounted || _paired || _pairingRequestPending || _pairingCoolingDown) {
       return;
     }
@@ -420,14 +420,29 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       if (await _sync.pairingStatus(code.code)) {
         _poll?.cancel();
         if (!mounted) return;
-        setState(() => _paired = true);
+        setState(() {
+          _paired = true;
+          _error = null;
+          _status = null;
+        });
         await _loadProfiles();
         if (_isOnboarding) {
           await _refreshOnboarding();
         }
+      } else if (manual && mounted) {
+        setState(() {
+          _error = null;
+          _status = tr('Waiting for this device to be linked.');
+        });
       }
-    } catch (_) {
+    } catch (error) {
       failed = true;
+      if (manual && mounted) {
+        setState(() {
+          _status = null;
+          _error = tr(friendlyCloudError(error));
+        });
+      }
     } finally {
       _pairingRequestPending = false;
       _schedulePairingCheck(failed: failed);
@@ -1090,16 +1105,23 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       AppAppearance(child: Builder(builder: _buildScreen));
 
   Widget _buildScreen(BuildContext context) {
+    final accountScreen =
+        !widget.onboarding &&
+        widget.reloadProfileId == null &&
+        (!_paired || !_isOnboarding);
+    final accountEntry = accountScreen && _direction == null;
     return PopScope(
       canPop: !_committing,
       child: Scaffold(
         appBar: AppBar(
           title: Text(
-            tr(widget.reloadProfileId != null
-                ? 'Download again from panel'
-                : _isOnboarding
-                ? 'Download from cloud'
-                : 'Cloud sync'),
+            tr(
+              widget.reloadProfileId != null
+                  ? 'Download again from panel'
+                  : accountScreen
+                  ? 'TVBro account'
+                  : 'Download from cloud',
+            ),
           ),
         ),
         // Edge-to-edge (targetSdk 35+): keep the pairing/push controls clear of the
@@ -1122,7 +1144,11 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                     return Center(
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
-                          maxWidth: !_paired ? 840 : kSettingsMaxContentWidth,
+                          maxWidth: accountEntry
+                              ? 1180
+                              : !_paired
+                              ? 840
+                              : kSettingsMaxContentWidth,
                         ),
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
@@ -1135,9 +1161,12 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                                 ...(_isOnboarding
                                     ? _onboardingBody()
                                     : _pairedBody())
+                              else if (accountEntry)
+                                ..._accountPairingBody()
                               else
                                 ..._pairingBody(),
                               if (_status != null &&
+                                  !accountEntry &&
                                   (!_paired || _isOnboarding)) ...[
                                 const SizedBox(height: 20),
                                 Text(
@@ -1254,11 +1283,165 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     ),
   );
 
-  List<Widget> _pairingBody() => [
-    Text(
-      tr('Pair this device'),
-      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+  static const _accountTitle = TextStyle(
+    fontSize: 32,
+    fontWeight: FontWeight.w700,
+  );
+  static const _accountCardTitle = TextStyle(
+    fontSize: 21,
+    fontWeight: FontWeight.w700,
+  );
+  static const _accountDescription = TextStyle(
+    fontSize: 16,
+    color: AppColors.textLo,
+  );
+
+  Widget _accountColumns(
+    Widget first,
+    Widget second, {
+    int firstFlex = 1,
+    int secondFlex = 1,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 800) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [first, const SizedBox(height: 16), second],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(flex: firstFlex, child: first),
+          const SizedBox(width: 16),
+          Expanded(flex: secondFlex, child: second),
+        ],
+      );
+    },
+  );
+
+  Widget _accountCard(List<Widget> children) => Container(
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: AppAppearance.surface,
+      border: Border.all(color: AppAppearance.line),
+      borderRadius: BorderRadius.circular(AppAppearance.radius),
     ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    ),
+  );
+
+  List<Widget> _accountPairingBody() => [
+    Text(tr('Connect this device to your account'), style: _accountTitle),
+    const SizedBox(height: 8),
+    Text(tr('Take your profile to other devices.'), style: _accountDescription),
+    const SizedBox(height: 16),
+    _accountColumns(
+      _accountCard([
+        Text(tr('Pair this device'), style: _accountCardTitle),
+        const SizedBox(height: 14),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final qr = _pairingQr(showCaption: false);
+            final instructions = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  tr(
+                    'Scan the code or enter it under Devices in the panel.',
+                  ),
+                  style: _accountDescription,
+                ),
+                const SizedBox(height: 8),
+                _pairingCode(),
+              ],
+            );
+            if (qr == null) return instructions;
+            if (constraints.maxWidth < 450) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [qr, const SizedBox(height: 12), instructions],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: PairingQrView.maxSide + 2 * PairingQrView.plateInset,
+                  child: qr,
+                ),
+                const SizedBox(width: 16),
+                Expanded(child: instructions),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              autofocus: true,
+              onPressed: _busy || _code == null
+                  ? null
+                  : () => _checkClaim(manual: true),
+              icon: const Icon(Icons.link),
+              label: Text(tr('Check connection')),
+            ),
+            _newPairingCodeButton(primary: false),
+          ],
+        ),
+        if (_status case final status?) ...[
+          const SizedBox(height: 8),
+          Semantics(liveRegion: true, child: Text(status)),
+        ],
+        const SizedBox(height: 10),
+        _pairingPanelLink(),
+        if (_suggestedLabel.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _pairingDeviceHint(),
+        ],
+      ]),
+      _accountCard([
+        Row(
+          children: [
+            const Icon(Icons.circle, size: 12, color: AppColors.warning),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(tr('Device not connected'), style: _accountCardTitle),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Divider(),
+        const SizedBox(height: 10),
+        Text(tr('What you can transfer'), style: _accountCardTitle),
+        for (final (icon, label) in [
+          (Icons.playlist_play, 'Playlists'),
+          (Icons.favorite_border, 'Favorites'),
+          (Icons.settings_outlined, 'Profile settings'),
+        ])
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: Row(
+              children: [
+                Icon(icon, color: AppColors.accent),
+                const SizedBox(width: 12),
+                Expanded(child: Text(tr(label), style: _accountDescription)),
+              ],
+            ),
+          ),
+      ]),
+      firstFlex: 3,
+      secondFlex: 2,
+    ),
+  ];
+
+  List<Widget> _pairingBody() => [
+    Text(tr('Pair this device'), style: _accountCardTitle),
     const SizedBox(height: 8),
     Text(
       tr(
@@ -1270,137 +1453,144 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     const SizedBox(height: 20),
     LayoutBuilder(
       builder: (context, constraints) {
-        final copyCode = Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
-                child: InkWell(
-                  onTap: _code == null ? null : _copyCode,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 18,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppAppearance.raised,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        // Balances the trailing copy icon so the code stays centered.
-                        const SizedBox(width: 38),
-                        // Scale the code down so any glyph mix fits the box on a
-                        // narrow phone instead of overflowing.
-                        Expanded(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.center,
-                            child: Text(
-                              _code?.code ?? '········',
-                              maxLines: 1,
-                              style: const TextStyle(
-                                fontSize: 40,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 8,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        const Icon(Icons.copy_rounded, color: AppColors.textLo),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Center(
-              child: Text(
-                tr('Tap the code to copy it'),
-                style: TextStyle(color: AppColors.textLo, fontSize: 12),
-              ),
-            ),
-          ],
-        );
-        final code = _code;
-        if (code == null) return copyCode;
-        final qr = PairingQrView(
-          link: pairingPanelLink(
-            CloudConfig.accountPanelUrl(),
-            code.code,
-            language: AppLanguageController.instance.language.code,
-          ),
-        );
+        final code = _pairingCode();
+        final qr = _pairingQr();
+        if (qr == null) return code;
         if (constraints.maxWidth < 600) {
-          return Column(children: [copyCode, const SizedBox(height: 20), qr]);
+          return Column(children: [code, const SizedBox(height: 20), qr]);
         }
         return Row(
           children: [
-            Expanded(child: copyCode),
+            Expanded(child: code),
             const SizedBox(width: 28),
             Expanded(child: qr),
           ],
         );
       },
     ),
-    // Read-only on purpose: naming happens in the panel, on a real keyboard.
-    // Adding a text field here would put a focus target — and a Back-ladder
-    // rung — on a screen reached by D-pad remote.
+    // Naming uses the panel's keyboard, leaving the TV screen remote-friendly.
     if (_suggestedLabel.isNotEmpty) ...[
       const SizedBox(height: 12),
-      Center(
-        child: Text(
-          tr(
-            'This device will appear as "{name}". '
-            'You can give it another name in the panel.',
-            {'name': _suggestedLabel},
-          ),
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: AppColors.textLo, fontSize: 12),
-        ),
-      ),
+      _pairingDeviceHint(),
     ],
     const SizedBox(height: 16),
-    Center(
-      child: InkWell(
-        onTap: _openPanel,
-        borderRadius: BorderRadius.circular(6),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.open_in_new, size: 16, color: AppColors.accent),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  CloudConfig.accountPanelUrl(),
-                  softWrap: true,
-                  style: const TextStyle(
-                    color: AppColors.accent,
-                    decoration: TextDecoration.underline,
-                    decorationColor: AppColors.accent,
-                  ),
-                ),
+    _pairingPanelLink(),
+    const SizedBox(height: 24),
+    _newPairingCodeButton(),
+  ];
+
+  Widget _pairingCode() => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: InkWell(
+            onTap: _code == null ? null : _copyCode,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppAppearance.raised,
+                borderRadius: BorderRadius.circular(12),
               ),
-            ],
+              child: Row(
+                children: [
+                  // Balances the trailing icon so the code stays centered.
+                  const SizedBox(width: 38),
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _code?.code ?? '········',
+                        maxLines: 1,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(
+                          fontSize: 40,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 8,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  const Icon(Icons.copy_rounded, color: AppColors.textLo),
+                ],
+              ),
+            ),
           ),
         ),
       ),
+      const SizedBox(height: 8),
+      Text(
+        tr('Tap the code to copy it'),
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+      ),
+    ],
+  );
+
+  Widget? _pairingQr({bool showCaption = true}) {
+    final code = _code;
+    if (code == null) return null;
+    return PairingQrView(
+      showCaption: showCaption,
+      link: pairingPanelLink(
+        CloudConfig.accountPanelUrl(),
+        code.code,
+        language: AppLanguageController.instance.language.code,
+      ),
+    );
+  }
+
+  Widget _pairingDeviceHint() => Text(
+    tr(
+      'This device will appear as "{name}". '
+      'You can give it another name in the panel.',
+      {'name': _suggestedLabel},
     ),
-    const SizedBox(height: 24),
-    FilledButton.icon(
-      onPressed: _busy ? null : _newCode,
-      icon: const Icon(Icons.refresh),
-      label: Text(tr('New code')),
+    textAlign: TextAlign.center,
+    style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+  );
+
+  Widget _pairingPanelLink() => Center(
+    child: InkWell(
+      onTap: _openPanel,
+      borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.open_in_new, size: 16, color: AppColors.accent),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                CloudConfig.accountPanelUrl(),
+                softWrap: true,
+                style: const TextStyle(
+                  color: AppColors.accent,
+                  decoration: TextDecoration.underline,
+                  decorationColor: AppColors.accent,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     ),
-  ];
+  );
+
+  Widget _newPairingCodeButton({bool primary = true}) {
+    final label = Text(tr('New code'));
+    final onPressed = _busy ? null : _newCode;
+    const icon = Icon(Icons.refresh);
+    return primary
+        ? FilledButton.icon(onPressed: onPressed, icon: icon, label: label)
+        : OutlinedButton.icon(onPressed: onPressed, icon: icon, label: label);
+  }
 
   List<Widget> _reloadProfileBody() => [
     if (_busy)
@@ -1494,41 +1684,60 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
   ];
 
   List<Widget> _pairedBody() => [
-    Row(
-      children: [
-        Icon(Icons.cloud_done_outlined, color: AppColors.accent),
-        SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            tr('This device is paired'),
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          ),
-        ),
-      ],
-    ),
-    const SizedBox(height: 8),
     if (_direction == null) ...[
+      Row(
+        children: [
+          const Icon(Icons.check_circle, color: AppColors.success, size: 36),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(tr('This device is paired'), style: _accountTitle),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
       Text(
-        tr(
-          'Choose what you want to do. Nothing is transferred until you confirm.',
-        ),
-        style: const TextStyle(color: AppColors.textLo),
+        tr('Choose which way to transfer your profile data.'),
+        style: _accountDescription,
       ),
       const SizedBox(height: 24),
-      _directionButton(
-        _TransferDirection.download,
-        Icons.cloud_download_outlined,
-        'Download from panel',
-        'Choose a saved profile and preview its playlists before downloading.',
+      _accountColumns(
+        _directionButton(
+          _TransferDirection.download,
+          Icons.cloud_download_outlined,
+          'Download from panel',
+          'Choose a saved profile and download its playlists, favorites and settings to this device.',
+        ),
+        _directionButton(
+          _TransferDirection.upload,
+          Icons.cloud_upload_outlined,
+          'Upload from this device',
+          'Save playlists, favorites and settings from this device to a profile in your TVBro account.',
+        ),
       ),
+      const SizedBox(height: 16),
+      Text(tr('Transfers require confirmation.'), style: _accountDescription),
       const SizedBox(height: 12),
-      _directionButton(
-        _TransferDirection.upload,
-        Icons.cloud_upload_outlined,
-        'Upload from this device',
-        'Send this device\'s playlists and settings to a profile in your account.',
+      const Divider(),
+      const SizedBox(height: 16),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton.icon(
+          onPressed: _transferLocked ? null : _unpair,
+          icon: const Icon(Icons.link_off),
+          label: Text(tr('Unpair this device')),
+        ),
       ),
     ] else ...[
+      Row(
+        children: [
+          const Icon(Icons.cloud_done_outlined, color: AppColors.accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(tr('This device is paired'), style: _accountCardTitle),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
       Text(
         tr(
           _direction == _TransferDirection.download
@@ -1543,21 +1752,13 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       ..._transferDetails(),
       const SizedBox(height: 20),
       ..._transferActions(),
-    ],
-    if (canOpenGooglePlaySupporter && _direction == null) ...[
-      const SizedBox(height: 12),
-      OutlinedButton.icon(
-        onPressed: () => showGooglePlaySupporter(context),
-        icon: const Icon(Icons.star_outline),
-        label: Text(tr('Supporter in Google Play')),
+      const SizedBox(height: 28),
+      TextButton.icon(
+        onPressed: _transferLocked ? null : _unpair,
+        icon: const Icon(Icons.link_off),
+        label: Text(tr('Unpair this device')),
       ),
     ],
-    const SizedBox(height: 28),
-    TextButton.icon(
-      onPressed: _transferLocked ? null : _unpair,
-      icon: const Icon(Icons.link_off),
-      label: Text(tr('Unpair this device')),
-    ),
   ];
 
   Widget _changeDirectionButton() => TextButton.icon(
@@ -1659,27 +1860,39 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     IconData icon,
     String title,
     String description,
-  ) => OutlinedButton.icon(
+  ) => OutlinedButton(
     key: ValueKey(
       direction == _TransferDirection.download
           ? 'sync-download'
           : 'sync-upload',
     ),
+    autofocus: direction == _TransferDirection.download,
     onPressed: _transferLocked ? null : () => _selectDirection(direction),
-    icon: Icon(icon, size: 28),
-    style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(20)),
-    label: Column(
+    style:
+        OutlinedButton.styleFrom(
+          padding: const EdgeInsets.all(20),
+          minimumSize: const Size(0, 164),
+          alignment: AlignmentDirectional.topStart,
+        ).copyWith(
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const BorderSide(color: AppColors.accent, width: 2)
+                : const BorderSide(color: AppAppearance.line),
+          ),
+        ),
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          tr(title),
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+        Row(
+          children: [
+            Icon(icon, size: 32, color: AppColors.accent),
+            const SizedBox(width: 12),
+            Expanded(child: Text(tr(title), style: _accountCardTitle)),
+            const Icon(Icons.chevron_right),
+          ],
         ),
-        const SizedBox(height: 6),
-        Text(
-          tr(description),
-          style: const TextStyle(color: AppColors.textLo, fontSize: 13),
-        ),
+        const SizedBox(height: 12),
+        Text(tr(description), style: _accountDescription),
       ],
     ),
   );

@@ -29,7 +29,7 @@
   var mutationState = null, mutationProfile = null;
   var parentalUnlocked = null, libraryRevision = 0, catalogRevision = 0;
   var autoTimer = null, autoPullTimer = null, autoPlaybackTimer = null, autoRetry = 0, autoPullRetry = 0, autoStarted = null, autoLastPull = 0, autoOperations = Promise.resolve(), disposed = false;
-  var syncedSettingKeys = ['aspectMode','bufferPreset','catchupTimezone','catchupOffsetMinutes','catchupMaxDays','expiryReminderDays','streamExtension','hiddenCategories','channelOrganization'];
+  var syncedSettingKeys = ['aspectMode','bufferPreset','catchupTimezone','catchupOffsetMinutes','epgOffsetMinutes','catchupMaxDays','expiryReminderDays','streamExtension','hiddenCategories','channelOrganization'];
   var K = { profiles: 'local_profiles_v1', active: 'active_local_profile_id',
     cloudId: 'cloud_profile_id', cloudSources: 'cloud_source_ids', cloudPins: 'cloud_profile_pins_v1',
     cloudSnapshots: 'cloud_profile_snapshots_v1', ownerless: 'profile_state_ownerless',
@@ -301,7 +301,7 @@
     },owner.source); }).then(function () {
       if (active && active.config.id === config.id) {
         // Presentation-only settings do not discard the warm provider cache.
-        var engineKeys=['catchupTimezone','catchupOffsetMinutes','catchupMaxDays','streamExtension','maximumStreams'];
+        var engineKeys=['catchupTimezone','catchupOffsetMinutes','epgOffsetMinutes','catchupMaxDays','streamExtension','maximumStreams'];
         var rebuild=JSON.stringify(before.fields)!==JSON.stringify(config.fields) || engineKeys.some(function (key) {
           return JSON.stringify(before.settings && before.settings[key])!==JSON.stringify(config.settings[key]);
         });
@@ -314,6 +314,7 @@
     var config=sourceConfig(args.sourceId), values=config.settings || {},nativeCapabilities=player.getCapabilities ? player.getCapabilities() : {},buffers=nativeCapabilities.bufferPresets || ['default'];
     var schema=[
       {key:'epgUrls',scope:'fields',type:'urls',label:'Dodatkowe adresy EPG',value:config.fields.epgUrls || '',maxItems:3},
+      {key:'epgOffsetMinutes',type:'number',label:'EPG time offset for this source (minutes)',value:values.epgOffsetMinutes || '',min:-1440,max:1440},
       {key:'catchupTimezone',type:'text',label:'Strefa czasowa archiwum',value:values.catchupTimezone || ''},
       {key:'catchupOffsetMinutes',type:'number',label:'Przesunięcie archiwum (min)',value:values.catchupOffsetMinutes || 0,min:-1440,max:1440},
       {key:'catchupMaxDays',type:'number',label:'Limit dni archiwum',value:values.catchupMaxDays == null ? '' : values.catchupMaxDays,min:0,max:365},
@@ -331,12 +332,12 @@
   }
   function validateSourceSettings(args) {
     var settings=copy(args.settings || {}), fields=copy(args.fields || {});
-    ['catchupOffsetMinutes','catchupMaxDays','expiryReminderDays','maximumStreams'].forEach(function (key) {
+    ['catchupOffsetMinutes','epgOffsetMinutes','catchupMaxDays','expiryReminderDays','maximumStreams'].forEach(function (key) {
       if (!Object.prototype.hasOwnProperty.call(settings,key)) return;
       if (settings[key] === '' || settings[key] == null) {settings[key]=null;return;}
-      var value=Number(settings[key]), minimum=key==='catchupOffsetMinutes'?-1440:0, maximum=key==='catchupMaxDays'?365:key==='maximumStreams'?100:1440;
+      var value=Number(settings[key]), minimum=key==='catchupOffsetMinutes'||key==='epgOffsetMinutes'?-1440:0, maximum=key==='catchupMaxDays'?365:key==='maximumStreams'?100:1440;
       if (!isFinite(value) || value%1 || value<minimum || value>maximum || key==='expiryReminderDays' && [0,1,7,30].indexOf(value)<0) throw error('Nieprawidłowa wartość ustawienia.','settings_invalid');
-      settings[key]=value;
+      settings[key]=key==='epgOffsetMinutes' && value===0 ? null : value;
     });
     if (settings.bufferPreset != null && ['default','stable','low','normal','high','max'].indexOf(settings.bufferPreset)<0) throw error('Nieprawidłowy bufor.','settings_invalid');
     if (settings.streamExtension != null && ['ts','m3u8'].indexOf(settings.streamExtension)<0) throw error('Nieprawidłowy format strumienia.','settings_invalid');
@@ -397,6 +398,16 @@
     autoOperations=pending.catch(function () {});return pending;
   }
   function autoEnabled() {return profileBucket(K.settings,{}).autoCloudSync===true;}
+  function canAutoSync(owner) {
+    return !disposed && autoEnabled() && cloud && cloud.hasSession() && owner && owner.source === 'cloud' && !viewProfile(owner).locked;
+  }
+  function autoSyncAllowed(owner) {
+    var expected = revision;
+    return supporter().then(function (allowed) {
+      var selected = current();
+      return allowed && expected === revision && canAutoSync(selected) && selected.id === owner.id;
+    });
+  }
   function scheduleAutoPull(delay) {
     if (disposed || !autoEnabled()) return;
     clearTimeout(autoPullTimer);autoPullTimer=setTimeout(function () {
@@ -405,20 +416,23 @@
   }
   function autoPush() {
     var owner=current();
-    if (disposed || !autoEnabled() || !cloud || !cloud.hasSession() || !owner || owner.source!=='cloud' || viewProfile(owner).locked) return Promise.resolve({sent:false});
+    if (!canAutoSync(owner)) return Promise.resolve({sent:false});
     var snapshot=copy(pendingOutbox()),managed=owner.snapshot.managedIds || [],present=(owner.snapshot.sources || []).map(function (row) {return row.id;});
     var favorites=Object.keys(snapshot.favorites || {}).map(function (key) {return snapshot.favorites[key];}).filter(function (row) {return managed.indexOf(row.sourceId)>=0 && present.indexOf(row.sourceId)>=0;});
     var settings=Object.keys(snapshot.settings || {}).map(function (key) {return snapshot.settings[key];}).filter(function (row) {return managed.indexOf(row.sourceId)>=0 && present.indexOf(row.sourceId)>=0;});
     if (!favorites.length && !settings.length) return Promise.resolve({sent:false});
-    return cloud.query('push.delta',{profileId:owner.id,favorites:favorites,settings:settings}).then(function () {
+    return autoSyncAllowed(owner).then(function (allowed) {
+      return allowed ? cloud.query('push.delta',{profileId:owner.id,favorites:favorites,settings:settings}) : false;
+    }).then(function (sent) {
+      if (sent === false) return {sent:false};
       return mutateProfile(owner.id,function (state) {
         var pending=pendingOutbox(state);
         ['favorites','settings'].forEach(function (type) {Object.keys(snapshot[type] || {}).forEach(function (key) {
           var row=snapshot[type][key];if (managed.indexOf(row.sourceId)<0 || present.indexOf(row.sourceId)<0) return;
           if (pending[type] && pending[type][key] && pending[type][key].version===row.version) delete pending[type][key];
         });});writeBucket(state,K.outbox,pending);
-      },'cloud');
-    }).then(function () {autoRetry=0;return {sent:true};});
+      },'cloud').then(function () {autoRetry=0;return {sent:true};});
+    });
   }
   function scheduleAutoPush(delay) {
     if (disposed || !autoEnabled()) return;
@@ -431,9 +445,12 @@
   }
   function autoPull() {
     var owner=current();
-    if (disposed || !autoEnabled() || !cloud || !cloud.hasSession() || !owner || owner.source!=='cloud' || viewProfile(owner).locked || now()-autoLastPull<30000) return Promise.resolve({synced:false});
+    if (!canAutoSync(owner) || now()-autoLastPull<30000) return Promise.resolve({synced:false});
     var expected=revision,target=copy(owner.snapshot),sync=profileBucket(K.playbackSync,null);
-    return cloud.query('pull',{profileId:owner.id,localSources:target.sources,localMetadata:target.metadata || {},playbackSync:sync,deferProfileSelection:true}).then(function (snapshot) {
+    return autoSyncAllowed(owner).then(function (allowed) {
+      return allowed ? cloud.query('pull',{profileId:owner.id,localSources:target.sources,localMetadata:target.metadata || {},playbackSync:sync,deferProfileSelection:true}) : false;
+    }).then(function (snapshot) {
+      if (snapshot === false) return false;
       check(expected);
       if (!snapshot.profile || snapshot.profile.id!==owner.id || !Array.isArray(snapshot.sources)) throw error('Nieprawidłowy profil chmurowy.','cloud_profile_required');
       if ((snapshot.profile.pin || null)!==(owner.pin || null)) {
@@ -458,13 +475,14 @@
         });writeBucket(state,K.favorites,rows);
         if (snapshot.playbackPositionsAvailable) {writeBucket(state,K.positions,mergeCloudPositions(profileBucket(K.positions,{},state),snapshot.playbackPositions || [],p.snapshot.managedIds));writeBucket(state,K.playbackSync,snapshot.playbackSync || null);}
         saveCurrentSnapshotInState(state);
-      },'cloud');
-    }).then(function () {
+      },'cloud').then(function () {return true;});
+    }).then(function (synced) {
+      if (!synced) return {synced:false};
       autoLastPull=now();autoPullRetry=0;
       scheduleAutoPush();
       if (active) {
         var config=configList().filter(function (source) {return source.id===active.config.id;})[0];
-        if (config && JSON.stringify(config.fields)===JSON.stringify(active.config.fields) && ['catchupTimezone','catchupOffsetMinutes','catchupMaxDays','streamExtension','maximumStreams'].every(function (key) {
+        if (config && JSON.stringify(config.fields)===JSON.stringify(active.config.fields) && ['catchupTimezone','catchupOffsetMinutes','epgOffsetMinutes','catchupMaxDays','streamExtension','maximumStreams'].every(function (key) {
           return JSON.stringify(config.settings && config.settings[key])===JSON.stringify(active.config.settings && active.config.settings[key]);
         })) active.config=config;
       }
@@ -478,15 +496,44 @@
       return {sourceId:config.id,override:row || {channelId:args.channelId,guideId:null,guideChannelId:null,offsetMinutes:0},available:value.available,channels:value.channels || []};
     });
   }
+  function mappingCoverage(args) {
+    var config=sourceConfig(args.sourceId),source=active,expected=revision;
+    if (!source || source.config.id!==config.id || !source.channels.length) return Promise.resolve(null);
+    function result(value) {
+      check(expected);
+      var lastRefreshFailed=!!(guideFailure && guideFailure.sourceKey===JSON.stringify(source.config) && guideFailure.causeCode!=='epg_unsupported');
+      return value || lastRefreshFailed ? Object.assign({inspected:false,channels:{}},value,{lastRefreshFailed:lastRefreshFailed}) : null;
+    }
+    return Promise.resolve(source.guideReadFlight).catch(function () {}).then(function () {
+      check(expected);
+      return restoreGuide(source,expected);
+    }).then(function () {
+      check(expected);
+      return invoke('epgCoverageCached',{channels:source.channels,at:new Date(now()).toISOString(),_tvEpgScope:source.cacheScope},source);
+    }).then(result,function () {return result(null);});
+  }
   function mappingSet(args) {
     var owner=allowedProfile(),config=sourceConfig(args.sourceId),offset=Number(args.offsetMinutes || 0);
-    if (typeof args.channelId!=='string' || !args.channelId || args.channelId.length>1024 || !isFinite(offset) || offset%1 || Math.abs(offset)>1440 || !!args.guideId!==!!args.guideChannelId ||
+    var additional=args.additionalChannelIds,ids=[args.channelId],selected=Object.create(null);
+    if (additional!==undefined && (!Array.isArray(additional) || additional.length>=10000 || !args.guideId)) throw error('Nieprawidłowe mapowanie EPG.','epg_mapping_invalid');
+    if (additional) ids=ids.concat(additional);
+    if (ids.some(function (id) {
+      if (typeof id!=='string' || !id || id.length>1024 || selected[id]) return true;
+      selected[id]=true;return false;
+    }) || !isFinite(offset) || offset%1 || Math.abs(offset)>1440 || !!args.guideId!==!!args.guideChannelId ||
         args.guideId && (typeof args.guideId!=='string' || !/^[a-f0-9]{64}$/.test(args.guideId) || typeof args.guideChannelId!=='string' || args.guideChannelId.length>1024)) throw error('Nieprawidłowe mapowanie EPG.','epg_mapping_invalid');
     return authorize(args).then(function () {return mutateProfile(owner.id,function (state) {
-      var all=profileBucket(K.mappings,{},state),rows=all[config.id] || {};
-      if (!rows[args.channelId] && (args.guideId || offset) && Object.keys(rows).length>=10000) throw error('Za dużo zapisanych mapowań EPG.','epg_mapping_invalid');
-      if (!args.guideId && !offset) delete rows[args.channelId];
-      else rows[args.channelId]={channelId:args.channelId,guideId:args.guideId || null,guideChannelId:args.guideChannelId || null,offsetMinutes:offset};
+      var all=profileBucket(K.mappings,{},state),rows=Object.assign(Object.create(null),all[config.id]);
+      if (additional) {
+        var known=Object.create(null);
+        if (active && active.config.id===config.id) active.channels.forEach(function (row) {if (selected[row.id]) known[row.id]=true;});
+        if (ids.some(function (id) {return !known[id];})) throw error('Nieprawidłowe mapowanie EPG.','epg_mapping_invalid');
+      }
+      ids.forEach(function (id) {
+        if (!args.guideId && !offset) delete rows[id];
+        else rows[id]={channelId:id,guideId:args.guideId || null,guideChannelId:args.guideChannelId || null,offsetMinutes:offset};
+      });
+      if (Object.keys(rows).length>10000) throw error('Za dużo zapisanych mapowań EPG.','epg_mapping_invalid');
       all[config.id]=rows;writeBucket(state,K.mappings,all);
     },owner.source);}).then(function () {
       ++guideTicket;guideCache=null;guideFailure=null;
@@ -1622,6 +1669,17 @@
     }
     function present(programmes) {
       var currentTime = now(), currentIso = new Date(currentTime).toISOString();
+      var selected = source && source.selectedGuide;
+      if (selected && (offsets[selected.id] || 0) === selected.offset &&
+          channels.some(function (channel) {return channel.id === selected.id;}) &&
+          !overrides.some(function (row) {return row.channelId === selected.id && row.guideId && row.guideChannelId;}) &&
+          !programmes.some(function (p) {return p.channelId===selected.id && Date.parse(p.start)<=currentTime && Date.parse(p.stop)>currentTime;})) {
+        programmes = programmes.concat(selected.rows.filter(function (p) {
+          return Date.parse(p.stop)>currentTime && !programmes.some(function (bulk) {
+            return bulk.channelId===p.channelId && Date.parse(bulk.start)<Date.parse(p.stop) && Date.parse(bulk.stop)>Date.parse(p.start);
+          });
+        }));
+      }
       var byId = Object.create(null), channelJson = Object.create(null), nowNext = {};
       channels.forEach(function (channel) { byId[channel.id] = channel; });
       programmes = programmes.filter(function (programme) { return byId[programme.channelId] && (!args.from || programme.stop > args.from) && (!args.to || programme.start < args.to); });
@@ -1645,7 +1703,7 @@
     var ticket = ++guideTicket;
     var previous = guideFlight || Promise.resolve();
     var progress, servedCached = false;
-    var request = { channels: channels, from: from ? new Date(from-maximumOffset).toISOString() : null, to: to ? new Date(to-minimumOffset).toISOString() : null, _tvEpgScope: source && source.cacheScope };
+    var request = { channels: channels, from: from ? new Date(from-maximumOffset).toISOString() : null, to: to ? new Date(to-minimumOffset).toISOString() : null, _tvEpgScope: source && source.cacheScope, selectedChannelOnly: true };
     function corrected(programmes) {
       return programmes.map(function (programme) {
         var offset=offsets[programme.channelId];
@@ -1720,6 +1778,33 @@
     operation.then(finish, finish);
     return cachedRead.then(function (programmes) { return programmes ? present(programmes) : operation; });
   }
+  function selectedGuide(args) {
+    var source = active, expected = revision, at = now();
+    function currentPlayback() {
+      return playing && playing.sourceId === args.sourceId && playing.channel && playing.channel.id === args.channelId;
+    }
+    if (!source || args.sourceId !== source.config.id || !currentPlayback() ||
+        (source.config.kind !== 'xtream' && source.config.kind !== 'm3u')) return Promise.resolve([]);
+    var channel = source.channels.find(function (row) {return row.id === args.channelId;});
+    if (!channel || !visibleChannels(sourceConfig(source.config.id), [channel]).length) return Promise.resolve([]);
+    var mapping = mappingsFor(source.config.id).find(function (row) {return row.channelId === channel.id;});
+    if (mapping && mapping.guideId && mapping.guideChannelId) return Promise.resolve([]);
+    if (guideCache && guideCache.revision === expected && guideCache.programmes.some(function (p) {
+      return p.channelId===channel.id && Date.parse(p.start)<=at && Date.parse(p.stop)>at;
+    })) return Promise.resolve([]);
+    var before = JSON.stringify(mapping || null);
+    return invoke('epgSelected', {channel: channel}, source).then(function (rows) {
+      if (expected !== revision || source !== active || !currentPlayback()) return [];
+      if (JSON.stringify(mappingsFor(source.config.id).find(function (row) {return row.channelId === channel.id;}) || null) !== before) return [];
+      var offset = mapping ? mapping.offsetMinutes*60000 : 0, current = now();
+      if (offset) rows = rows.map(function (p) {return Object.assign({},p,{
+        start:new Date(Date.parse(p.start)+offset).toISOString(),stop:new Date(Date.parse(p.stop)+offset).toISOString()
+      });});
+      if (!rows.some(function (p) {return Date.parse(p.start)<=current && Date.parse(p.stop)>current;})) return [];
+      source.selectedGuide = {id: channel.id, rows: rows, offset: offset};
+      return rows;
+    }).catch(function () {return [];});
+  }
   function verify(pin, verifier) { return Promise.resolve(verifyPin(String(pin || ''), verifier)); }
   function parental() {
     var profile=current(),recovery=objectValue(K.recovery,{})[profile && profile.id],value = recovery && recovery.parentalRules || decode(K.parental, { version: 1, verifier: null, lockSettings: true, channels: [], categories: [] });
@@ -1743,11 +1828,11 @@
     return parentalProof(args, rules);
   }
   function dataKey(sourceId, item) { return JSON.stringify([sourceId, item.kind || 'live', item.id]); }
-  function supporter() {
+  function supporter(refresh) {
     if (!cloud || !cloud.hasSession()) return Promise.resolve(false);
-    return cloud.query('supporter.status', {}).then(function (status) {
+    return cloud.query('supporter.status', refresh === true ? {refresh:true} : {}).then(function (status) {
       return !!core.supporterActive(JSON.stringify(status), new Date().toISOString());
-    }).catch(function () { return false; });
+    }).catch(function (failure) { if (refresh === true) throw failure; return false; });
   }
   function resume(item, requestedSourceId) {
     var profile = allowedProfile(), expected = revision;
@@ -1820,11 +1905,11 @@
   }
   function metadataStatus() {
     var metadata = allowedProfile().snapshot.metadata || {};
-    var configured = ['tmdbApiKey','tvdbApiKey','mdblistApiKey'].some(function (key) {
+    var configured = ['tvdbApiKey','mdblistApiKey'].some(function (key) {
       return typeof metadata[key] === 'string' && metadata[key].trim().length > 0;
     });
     return {source:'provider',configured:configured,externalLookupsAvailable:false,
-      provider:metadata.provider === 'tvdb' ? 'tvdb' : 'tmdb',status:'provider_metadata'};
+      provider:'tvdb',status:'provider_metadata'};
   }
   function saveProgress(state) {
     if (!playing || !playing.item || playing.item.kind === 'live' || !state || !(state.position >= 0)) return Promise.resolve();
@@ -1855,10 +1940,10 @@
   }
   function autoPushPlayback() {
     var owner=current();
-    if (disposed || !autoEnabled() || !cloud || !cloud.hasSession() || !owner || owner.source!=='cloud' || viewProfile(owner).locked) return Promise.resolve({sent:false});
+    if (!canAutoSync(owner)) return Promise.resolve({sent:false});
     var snapshot=copy(pendingOutbox().playback || {}),managed=owner.snapshot.managedIds || [],keys=Object.keys(snapshot).filter(function (key) {return managed.indexOf(snapshot[key].sourceId)>=0;});
     if (!keys.length) return Promise.resolve({sent:false});
-    return supporter().then(function (allowed) {
+    return autoSyncAllowed(owner).then(function (allowed) {
       if (!allowed) return {sent:false};
       var rows=keys.map(function (key) {var row=snapshot[key];return {source_id:row.sourceId,kind:row.item.kind,item_id:row.item.id,position_ms:Math.round(row.position*1000),duration_ms:Math.round((row.duration || 0)*1000),updated_at:Date.parse(row.updatedAt),removed:row.removed===true};});
       return cloud.query('push.playback',{profileId:owner.id,playbackPositions:rows}).then(function (result) {
@@ -2117,7 +2202,6 @@
         languageSelected: language.languageSelected,
         sources: sources,
         settings: startupSettings,
-        favorites: p && !locked ? profileBucket(K.favorites, []) : [],
         history: p && !locked ? profileBucket(K.history, []) : [],
         activeSourceId: activeSource ? activeSource.id : null,
         capabilities: capabilities(), cloud: cloudStatus || { configured: false } };
@@ -2390,7 +2474,11 @@
       if (!result.showProfilePicker && profile && profile.source === 'cloud' && !profile.locked && cloudListingAvailable) {
         var row = cloudRow(profile.id), saved = cloudSnapshot(storage.read(), profile.id);
         if (row && (!row.updated_at || saved.cloudRevision !== row.updated_at)) {
-          return selectCloudProfile({profileId:profile.id}, false);
+          if (!saved.sources || !saved.sources.length) return selectCloudProfile({profileId:profile.id}, false);
+          if (!canAutoSync(current())) return result;
+          return autoSyncAllowed(profile).then(function (allowed) {
+            return allowed ? selectCloudProfile({profileId:profile.id}, false) : result;
+          });
         }
       }
       return result;
@@ -2553,6 +2641,7 @@
     if (action === 'sourceSettings.set') {var validatedSettings=validateSourceSettings(args);return saveSourceSettings(args,validatedSettings.settings,validatedSettings.fields).then(function () {return sourceSettingsGet(args);});}
     if (action === 'guide.mapping.get') return authorize(args).then(function () {return mappingGet(args);});
     if (action === 'guide.mapping.set') return mappingSet(args);
+    if (action === 'guide.mapping.coverage') return authorize(args).then(function () {return mappingCoverage(args);});
     if (action === 'guide.search') {
       var searchConfig=sourceConfig(args.sourceId),searchQuery=String(args.query || '').trim().toLowerCase().slice(0,120),searchLimit=Math.min(80,Math.max(1,Number(args.limit)||40)),searchRows=[],searchChannels=Object.create(null);
       if (active && active.config.id===searchConfig.id) visibleChannels(searchConfig,active.channels).forEach(function (channel) {searchChannels[channel.id]=channel;});
@@ -2612,6 +2701,13 @@
       }).then(function (items) { check(enrichmentRevision); scheduleMetadataSave(enriching); return items; });
     }
     if (action === 'media.details') return mediaDetailsWithMetadata(args.item, active);
+    if (action === 'media.episodeDetails') {
+      var episodeSource = active, episodeRevision = revision;
+      if (!episodeSource || !episodeSource.capabilities || episodeSource.capabilities.fullCatalogCache !== true) return Promise.resolve(args.item);
+      return Promise.resolve(setupMetadata(episodeSource, episodeRevision)).then(function () {
+        return invoke('metadata.episodeDetails', args, episodeSource);
+      }).then(function (item) { check(episodeRevision); scheduleMetadataSave(episodeSource); return item; });
+    }
     if (action === 'media.refresh') {
       var refreshing = active, expectedRefresh = revision, oldCatalog = refreshing && refreshing.catalog, oldAt = refreshing && refreshing.catalogAt;
       if (!refreshing) return Promise.reject(error('Najpierw wybierz źródło.'));
@@ -2706,28 +2802,47 @@
     if (action === 'playback.preferences.set') return savePlaybackPreferences(args.sourceId || active.config.id,args.item || {id:args.channelId,kind:'live'},args.settings || {});
     if (action === 'resume.get') return resume(args.item, args.sourceId);
     if (action === 'history.list') return historyWrite.then(function () { return { items: profileBucket(K.history, []) }; });
-    if (action === 'favorites.list') return favoritesList();
-    if (action === 'favorites.toggle') {
-      var content = args.item || args.channel, sourceId = args.sourceId || (active && active.config.id), favorite;
-      return mutate(function (state) {
-        var rows = profileBucket(K.favorites, [], state), key = dataKey(sourceId, content);
-        var index = rows.map(function (r) { return dataKey(r.sourceId, r.item || r.channel); }).indexOf(key);
-        favorite = index < 0;
-        if (favorite) rows.push({ sourceId: sourceId, item: args.item || null, channel: args.channel || null });
-        else rows.splice(index, 1);
-        writeBucket(state, K.favorites, rows);
-        queueFavoriteInState(state,owner,sourceId,content,favorite);
-      }).then(function () {scheduleAutoPush();return { favorite: favorite }; });
+    if (action === 'favorites.list' || action === 'favorites.toggle') {
+      var expected = revision;
+      var sourceId = args.sourceId || (active && active.config.id);
+      return supporter().then(function (allowed) {
+        check(expected);
+        if (!allowed) {
+          if (action === 'favorites.list' && args.silent === true) return {items:[]};
+          throw error('Favorites require Supporter.', 'favorite_supporter_required');
+        }
+        if (action === 'favorites.list') return favoritesList();
+        var content = args.item || args.channel, favorite;
+        return mutateProfile(owner.id, function (state) {
+          check(expected);
+          var rows = profileBucket(K.favorites, [], state), key = dataKey(sourceId, content);
+          var index = rows.map(function (r) { return dataKey(r.sourceId, r.item || r.channel); }).indexOf(key);
+          favorite = index < 0;
+          if (favorite) rows.push({ sourceId: sourceId, item: args.item || null, channel: args.channel || null });
+          else rows.splice(index, 1);
+          writeBucket(state, K.favorites, rows);
+          queueFavoriteInState(state,owner,sourceId,content,favorite);
+        }, owner.source).then(function () {
+          scheduleAutoPush();
+          return {favorite:favorite};
+        });
+      });
     }
     if (action === 'guide') {
       return guide(args);
     }
+    if (action === 'guide.selected') return selectedGuide(args);
     if (action === 'settings.get') {
       var settingsState = storage.read(), settingsProfile = current(settingsState);
-      return Promise.resolve({ settings: effectiveSettings(settingsState, settingsProfile, true), fields: [
+      var settingsData = { settings: effectiveSettings(settingsState, settingsProfile, true), supporterUrl:cloud && cloud.supporterUrl, fields: [
       { key: 'profilePickerStartup', label: 'Wybór profilu przy starcie', type: 'select', options: ['auto', 'always', 'off'].map(function (v) { return { value: v, label: v }; }) },
       { key: 'autoCloudSync', label: 'Automatyczna synchronizacja', type:'select', options:[{value:false,label:'Wyłączona'},{value:true,label:'Włączona'}] }
-      ] });
+      ] };
+      if (args.includeSupporter !== true && args.refreshSupporter !== true) return Promise.resolve(settingsData);
+      return supporter(args.refreshSupporter).then(function (allowed) {
+        settingsData.autoSyncAllowed = allowed;
+        return settingsData;
+      });
     }
     if (action === 'settings.set') {
       var incomingSettings = Object.assign({}, args.settings || {});
@@ -2742,7 +2857,12 @@
         if (incomingSettings.autoCloudSync==='false') incomingSettings.autoCloudSync=false;
         if (typeof incomingSettings.autoCloudSync!=='boolean') throw error('Nieprawidłowa synchronizacja.','settings_invalid');
       }
-      return authorize(args).then(function () { return mutateProfile(profileId, function (state) {
+      return authorize(args).then(function () {
+        if (incomingSettings.autoCloudSync !== true) return;
+        return supporter().then(function (allowed) {
+          if (!allowed) throw error('Automatic sync requires Supporter on this device.', 'auto_sync_supporter_required');
+        });
+      }).then(function () { return mutateProfile(profileId, function (state) {
       if (hasPickerMode) state[K.pickerStartup] = pickerMode;
       var next = Object.assign({}, profileBucket(K.settings, {}, state), incomingSettings);
       delete next.profilePickerStartup;

@@ -56,6 +56,10 @@ class FocusableCard extends StatefulWidget {
   final String? semanticsLabel;
   final bool? selected;
 
+  /// Draws the focus ring when navigation is owned by a parent widget.
+  final bool highlighted;
+  final bool enabled;
+
   /// Optional external focus node, so a parent can move focus to this card
   /// programmatically (e.g. land on a specific row after returning from a
   /// pushed route).
@@ -74,6 +78,8 @@ class FocusableCard extends StatefulWidget {
     this.debugLabel,
     this.semanticsLabel,
     this.selected,
+    this.highlighted = false,
+    this.enabled = true,
   });
 
   @override
@@ -146,6 +152,7 @@ class _FocusableCardState extends State<FocusableCard> {
   @override
   Widget build(BuildContext context) {
     final refreshed = AppAppearance.isApplied(context);
+    final highlighted = _focused || widget.highlighted;
     final radius = BorderRadius.circular(
       refreshed ? AppAppearance.radius : AppRadius.tile,
     );
@@ -158,6 +165,7 @@ class _FocusableCardState extends State<FocusableCard> {
         skipTraversal: true,
         onKeyEvent: widget.onKeyEvent,
         child: FocusableActionDetector(
+          enabled: widget.enabled,
           autofocus: widget.autofocus,
           focusNode: _effectiveFocusNode,
           mouseCursor: SystemMouseCursors.click,
@@ -174,17 +182,18 @@ class _FocusableCardState extends State<FocusableCard> {
             label: widget.semanticsLabel,
             button: true,
             selected: widget.selected,
-            onTap: widget.onTap,
+            enabled: widget.enabled ? null : false,
+            onTap: widget.enabled ? widget.onTap : null,
             child: ExcludeSemantics(
               excluding: widget.semanticsLabel != null,
               child: AnimatedContainer(
                 duration: appMotion(context, const Duration(milliseconds: 120)),
                 decoration: BoxDecoration(
                   color: refreshed
-                      ? (_focused
+                      ? (highlighted
                             ? AppAppearance.focusFill
                             : AppAppearance.surface)
-                      : (_focused ? _focusedFill : AppColors.panel),
+                      : (highlighted ? _focusedFill : AppColors.panel),
                   borderRadius: radius,
                   // Transparent and fixed-width: this border exists only to
                   // reserve the ring's space, so the child's constraints are
@@ -202,9 +211,9 @@ class _FocusableCardState extends State<FocusableCard> {
                   borderRadius: radius,
                   border: Border.all(
                     color: refreshed
-                        ? (_focused ? Colors.white : AppAppearance.line)
-                        : (_focused ? AppColors.accent : AppColors.line),
-                    width: _focused ? 2 : 1,
+                        ? (highlighted ? Colors.white : AppAppearance.line)
+                        : (highlighted ? AppColors.accent : AppColors.line),
+                    width: highlighted ? 2 : 1,
                   ),
                 ),
                 child: Material(
@@ -215,8 +224,8 @@ class _FocusableCardState extends State<FocusableCard> {
                     hoverColor: refreshed
                         ? AppAppearance.raised
                         : AppColors.panelHi,
-                    onTap: widget.onTap,
-                    onLongPress: widget.onLongPress,
+                  onTap: widget.enabled ? widget.onTap : null,
+                  onLongPress: widget.enabled ? widget.onLongPress : null,
                     child: widget.child,
                   ),
                 ),

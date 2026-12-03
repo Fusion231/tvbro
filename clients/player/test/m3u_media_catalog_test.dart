@@ -356,7 +356,7 @@ https://example.invalid/movie/six.mkv
     },
   );
 
-  test('ambiguous numeric titles need VOD evidence to be episodes', () {
+  test('extensionless episodes keep strong 1x02 notation without changing live shorthand', () {
     final parsed = parseM3uPlaylist('''#EXTM3U
 #EXTINF:-1,News 24X7
 https://example.invalid/fixture/10
@@ -368,16 +368,21 @@ https://example.invalid/series/12
 https://example.invalid/fixture/13.mkv
 #EXTINF:-1,Example S01E04
 https://example.invalid/fixture/14
+#EXTINF:-1,Example 1x05
+https://example.invalid/fixture/15
+#EXTINF:-1,Explicit live 1x02
+https://example.invalid/live/16
 ''');
     expect(parsed.channels.map((channel) => channel.name), [
       'News 24X7',
       'Arena Sport 1x2 HD',
+      'Explicit live 1x02',
     ]);
     final series = parsed.media.roots[ContentKind.series]!.single;
     final season = parsed.media.children[series.id]!.single;
     expect(
       parsed.media.children[season.id]!.map((episode) => episode.episodeNumber),
-      [2, 3, 4],
+      [2, 3, 4, 5],
     );
   });
 

@@ -55,6 +55,9 @@ void main() {
     final fullRead = await measure(
       () => db.readMediaItems('source', ContentKind.movie),
     );
+    final firstRead = await measure(
+      () => db.readMediaItems('source', ContentKind.movie, limit: 65),
+    );
     final search = await measure(
       () => db.searchMediaItems('source', ContentKind.movie, 'wanted'),
     );
@@ -76,7 +79,7 @@ void main() {
     expect(db.vault.decryptCount, 0);
     // ignore: avoid_print
     print(
-      'MOVIE_CACHE_BASELINE ${jsonEncode({'catalogItems': count, 'payloadBytesPerRow': payload.length, 'matchedItems': matches.length, 'medianFullReadUs': fullRead, 'medianSelectiveSearchUs': search, 'medianBroadSearchUs': broad, 'medianNoMatchSearchUs': miss, 'medianCountOnlyUs': countOnly})}',
+      'MOVIE_CACHE_BASELINE ${jsonEncode({'catalogItems': count, 'payloadBytesPerRow': payload.length, 'matchedItems': matches.length, 'medianFullReadUs': fullRead, 'medianFirstReadUs': firstRead, 'medianSelectiveSearchUs': search, 'medianBroadSearchUs': broad, 'medianNoMatchSearchUs': miss, 'medianCountOnlyUs': countOnly})}',
     );
   }, skip: Platform.environment['IPTVS_RUN_MOVIE_BASELINE'] != '1');
 }

@@ -38,6 +38,24 @@
     "Profiles & data": "Profile i dane",
     "Help & information": "Pomoc i informacje",
     "Advanced settings": "Ustawienia zaawansowane",
+    "Automatic sync": "Automatyczna synchronizacja",
+    "Automatic sync requires Supporter on this device.": "Automatyczna synchronizacja wymaga Supportera na tym urządzeniu.",
+    "What Supporter unlocks": "Co odblokowuje Supporter",
+    "Save and manage your favorite channels, movies and series.": "Zapisywanie i zarządzanie ulubionymi kanałami, filmami i serialami.",
+    "Automatically sync your profile, settings and favorites across linked devices.": "Automatyczna synchronizacja profilu, ustawień i ulubionych między połączonymi urządzeniami.",
+    "Resume movies and series from your saved position.": "Wznawianie filmów i seriali od zapisanego miejsca.",
+    "Your saved favorites will be available when you activate Supporter.": "Zapisane ulubione będą dostępne po aktywacji Supportera.",
+    "Unlock Supporter": "Odblokuj Supportera",
+    "Refresh access": "Odśwież dostęp",
+    "Scan to open the Supporter plans. After purchase, assign a place to this TV under Devices and refresh access here.": "Zeskanuj kod, aby otworzyć ofertę Supportera. Po zakupie przypisz miejsce do tego telewizora w zakładce Urządzenia i odśwież tutaj dostęp.",
+    "Supporter plans QR code": "Kod QR do oferty Supportera",
+    "Supporter is not active on this device yet.": "Supporter nie jest jeszcze aktywny na tym urządzeniu.",
+    "Could not refresh Supporter access. Try again.": "Nie udało się odświeżyć dostępu Supporter. Spróbuj ponownie.",
+    "Download this profile?": "Pobrać ten profil?",
+    "Download playlists, favorites and settings from “{profile}” to this device.": "Pobierz playlisty, ulubione i ustawienia z profilu „{profile}” na to urządzenie.",
+    "Downloaded “{profile}” from the panel.": "Pobrano profil „{profile}” z panelu.",
+    "Uploaded to “{profile}” in the panel.": "Wysłano dane do profilu „{profile}” w panelu.",
+    "Account panel QR code": "Kod QR do panelu konta",
     "TVBro sends provider requests directly from this TV.": "TVBro wysyła zapytania do dostawcy bezpośrednio z tego telewizora.",
     "On Titan OS, this TV version requires HTTPS. HTTP provider and media addresses are blocked before a request or playback.": "Na Titan OS ta wersja TV wymaga HTTPS. Adresy dostawcy i multimedia HTTP są blokowane przed wysłaniem zapytania lub odtworzeniem.",
     "The provider must allow TVBro to connect from this app. Ask them to enable access for TVBro.": "Dostawca musi zezwolić aplikacji TVBro na połączenie. Poproś go o włączenie dostępu dla TVBro.",
@@ -194,7 +212,7 @@
     "Previous channel": "Poprzedni kanał",
     "Channels": "Kanały",
     "No channel {number}": "Brak kanału {number}",
-    "OK — controls · ↑ / ↓ — channel · ← — channels · → — previous · 0–9 — channel number": "OK — kontrolki · ↑ / ↓ — kanał · ← — kanały · → — poprzedni · 0–9 — numer kanału",
+    "OK — controls · ↑ / ↓ — browse channels · ← / → — channel list · 0–9 — channel number": "OK — kontrolki · ↑ / ↓ — przeglądaj kanały · ← / → — lista kanałów · 0–9 — numer kanału",
     "OK — controls · Up / down with controls hidden — change channel": "OK — kontrolki · Góra / dół przy ukrytych kontrolkach — zmień kanał",
     "Enter your parental PIN.": "Podaj PIN kontroli rodzicielskiej.",
     "Incorrect PIN.": "Nieprawidłowy PIN.",
@@ -220,6 +238,18 @@
     "Channels stay in your source.": "Kanały pozostaną w źródle.",
     "Hide categories": "Ukryj kategorie",
     "EPG mapping": "Dopasowanie EPG",
+    "Current programme in cache": "Bieżący program w pamięci podręcznej",
+    "Programmes saved for other times": "Zapisane programy na inne godziny",
+    "No cached programmes": "Brak zapisanych programów",
+    "Cached EPG coverage unavailable": "Pokrycie zapisanej ramówki jest niedostępne",
+    "Last EPG refresh failed.": "Ostatnie odświeżenie EPG nie powiodło się.",
+    "{covered} of {total} channels have a current programme": "{covered} z {total} kanałów ma bieżącą ramówkę",
+    "Latest cached programme ends {date}": "Ostatni zapisany program kończy się {date}",
+    "Current programmes found on {covered} checked channels": "Znaleziono bieżący program na {covered} sprawdzonych kanałach",
+    "Only channels without a current programme": "Tylko kanały bez bieżącej ramówki",
+    "Apply correction to other channels": "Zastosuj korektę do innych kanałów",
+    "This channel and the channels you select will use this guide channel and time correction.": "Ten kanał i wybrane kanały otrzymają to przypisanie EPG i tę korektę czasu.",
+    "Save for {count} channels": "Zapisz dla {count} kanałów",
     "Find a guide channel by name or ID": "Szukaj kanału EPG według nazwy lub ID",
     "Automatic matching": "Automatyczne dopasowanie",
     "Selected guide channel: {id}": "Wybrany kanał EPG: {id}",
@@ -363,6 +393,7 @@
     });
   }
   function routeAfterLanguage() {
+    if (!view.profile && !view.profiles.length) { showProfileLocation(); return; }
     if (view.profile && view.profile.locked && view.settings.profilePickerStartup !== 'always') {
       showProfiles(); selectExistingProfile(view.profile); return;
     }
@@ -401,6 +432,7 @@
     languages.forEach(function (language) {
       var selected = language.code === uiLanguage;
       var node = button(null, 'button language-choice', function () {
+        if (!view.languageReturn) { saveLanguage(language.code); return; }
         applyUiLanguage(language.code); renderLanguages(true); text(byId('language-error'), '');
       });
       var name = element('span', 'language-choice-name', language.name);
@@ -412,6 +444,7 @@
       }
       node.setAttribute('aria-pressed', selected ? 'true' : 'false'); node.disabled = view.languageSaving; parent.appendChild(node);
     });
+    byId('language-continue').hidden = !view.languageReturn && languages.length > 0;
     byId('language-continue').disabled = view.languageSaving; byId('language-back').hidden = !view.languageReturn;
     byId('language-back').disabled = view.languageSaving;
     parent.scrollTop = previousScroll;
@@ -507,18 +540,27 @@
   }
   function element(tag, className, value) { var node = document.createElement(tag); if (className) node.className = className; if (value != null) text(node, value); return node; }
   function button(label, className, action) { var node = element('button', className, label); node.type = 'button'; node.setAttribute('data-nav', ''); node.addEventListener('click', action); return node; }
-  function artworkUrl(url, className) {
+  function artworkUrl(url, className, item) {
     if (className !== 'media-poster' && className !== 'details-poster' && className !== 'details-backdrop' && className !== 'episode-image') return url;
-    var match = /^((?:https?:)?\/\/image\.tmdb\.org\/t\/p\/)(original|w([0-9]+))(\/[a-z0-9_-]+\.(?:jpe?g|png|webp))$/i.exec(url);
-    var maximum = className === 'details-backdrop' ? 780 : 342;
-    if (!match || match[2] !== 'original' && Number(match[3]) <= maximum) return url;
-    // Reuse one CDN thumbnail in the grid and details instead of decoding full posters.
-    return match[1] + 'w' + maximum + match[4];
+    var sharper = className === 'episode-image' || className === 'details-backdrop' && item && item.kind !== 'movie';
+    if (sharper && /^https:\/\/static\.tvmaze\.com\//i.test(url)) {
+      var tvmaze = item && item.extra && item.extra.metadata && item.extra.metadata.tvmaze;
+      var providerImage = tvmaze && tvmaze.image;
+      if (providerImage && providerImage.medium === url && /^https:\/\/static\.tvmaze\.com\//i.test(providerImage.original)) return providerImage.original;
+    }
+    var match = /^((?:https?:)?\/\/image\.tmdb\.org\/t\/p\/)(original|w([0-9]+)(?:_and_h[0-9]+_bestv2)?)(\/[a-z0-9_-]+\.(?:jpe?g|png|webp))$/i.exec(url);
+    var width = className === 'details-backdrop' || sharper ? 780 : 342;
+    if (!match || match[2] !== 'original' && (sharper ? Number(match[3]) >= width : Number(match[3]) <= width)) return url;
+    return match[1] + 'w' + width + match[4];
   }
-  function image(url, className, parent) {
-    var thumbnail = artworkUrl(url, className), fallback = thumbnail !== url ? url : null;
-    var node = element('img', className); node.alt = ''; node.addEventListener('error', function () {
-      if (fallback) { var original = fallback; fallback = null; this.setAttribute('data-artwork-src', original); scheduleArtwork(); }
+  function image(url, className, parent, item, alternatives) {
+    var thumbnail = artworkUrl(url, className, item), fallbacks = thumbnail !== url ? [url] : [];
+    if (alternatives) fallbacks = fallbacks.concat(alternatives);
+    var node = element('img', className); node.alt = ''; node.hasArtworkFallback = fallbacks.length > 0;
+    node.addEventListener('error', function () {
+      var fallback = fallbacks.shift();
+      this.hasArtworkFallback = fallbacks.length > 0;
+      if (fallback) { this.setAttribute('data-artwork-src', fallback); scheduleArtwork(); }
       else this.hidden = true;
     });
     node.setAttribute('data-artwork-src', thumbnail); parent.appendChild(node); scheduleArtwork(); return node;
@@ -534,7 +576,13 @@
       if (Object.keys(artworkHosts).length >= 64) return;
       state = artworkHosts[host] = { next: 0, until: 0, failures: 0 };
     }
-    if (state.until > now || artworkFailures[url] > now) return;
+    if (state.until > now || artworkFailures[url] > now) {
+      if (node.hasArtworkFallback) {
+        node.removeAttribute('data-artwork-src');
+        node.dispatchEvent(new Event('error'));
+      }
+      return;
+    }
     if (artworkInFlight >= 2 || artworkFlights[url]) return;
     state.next = now; artworkFlights[url] = true; artworkInFlight++;
     var done = false, timeout;
@@ -556,7 +604,7 @@
     function failedLoad() { finish(true); }
     node.addEventListener('load', loaded); node.addEventListener('error', failedLoad);
     timeout = setTimeout(function () {
-      finish(true); node.removeAttribute('src'); node.hidden = true;
+      finish(true); node.removeAttribute('src'); node.dispatchEvent(new Event('error'));
     }, 15000);
     node.removeAttribute('data-artwork-src'); node.src = url;
   }
@@ -624,7 +672,7 @@
     stopSeekHold();
     cancelPlayerZap();
     var layer = byId('modal-layer'); if (dialogs.length) dialogs[dialogs.length - 1].node.hidden = true;
-    var styled = view.player || ['home', 'language', 'profiles', 'setup', 'sources', 'settings', 'pairing'].indexOf(view.screen) >= 0;
+    var styled = view.player || ['home', 'language', 'profile-location', 'profiles', 'setup', 'sources', 'settings', 'pairing'].indexOf(view.screen) >= 0;
     var settings = view.screen === 'settings';
     var node = element('section', 'dialog' + (wide ? ' dialog-wide' : '') + (styled ? ' app-dialog' : '') + (settings ? ' settings-dialog' : ''));
     if (settings) {
@@ -647,6 +695,7 @@
       var layer = byId('modal-layer'); layer.hidden = true; layer.classList.remove('settings-modal'); document.body.classList.remove('dialog-open');
       if (view.screen === 'settings') byId('settings-view').setAttribute('aria-hidden', 'false');
     }
+    if (record.playerChannels) document.body.classList.remove('player-channel-panel');
     var settingKey = view.screen === 'settings' && record.focus && record.focus.getAttribute && record.focus.getAttribute('data-setting-key');
     if (settingKey && !dialogs.length && !visible(record.focus)) focusSetting(settingKey); else focus(record.focus);
     if (!visible(document.activeElement) || document.activeElement === document.body) {
@@ -655,7 +704,7 @@
       for (var j = 0; j < candidates.length; j++) if (visible(candidates[j])) { focus(candidates[j]); break; }
     }
     if (cancel && record.onCancel) record.onCancel();
-    if (!dialogs.length && view.player) showChrome(true);
+    if (!dialogs.length && view.player && !record.followsPlayback) showChrome(true);
     resetPreviewIdleTimer();
   }
   function closeAllDialogs() { while (dialogs.length) closeDialog(true); }
@@ -669,7 +718,7 @@
     parent.appendChild(caption); parent.appendChild(node); return node;
   }
   // Editors reuse the loaded catalogue and mount only one small page of rows.
-  function pagedEditor(title, rows, label, action, searchLabel) {
+  function pagedEditor(title, rows, label, action, searchLabel, pressed) {
     var record = dialog(title, true), page = 0, timer = null;
     var input = editableInput(record.body, searchLabel || t('Search channels'), 'search', '', 200);
     var list = element('div', 'dialog-list'), count = element('p', 'muted editor-count'); record.body.appendChild(list); record.body.appendChild(count);
@@ -679,7 +728,15 @@
       if (!keepPage) page = 0;
       var term = input.value.toLowerCase(), filtered = record.rows.filter(function (row) { return !term || label(row).toLowerCase().indexOf(term) >= 0; });
       var pages = Math.max(1, Math.ceil(filtered.length / 40)); page = Math.max(0, Math.min(page, pages - 1)); clear(list);
-      filtered.slice(page * 40, (page + 1) * 40).forEach(function (row) { list.appendChild(button(label(row), 'button editor-item', function () { action(row, record); })); });
+      filtered.slice(page * 40, (page + 1) * 40).forEach(function (row) {
+        var choice = button(label(row), 'button editor-item', function () {
+          action(row, record);
+          if (pressed) mark();
+        });
+        function mark() { var value = pressed(row); choice.setAttribute('aria-pressed', value ? 'true' : 'false'); choice.classList.toggle('selected-option', value); }
+        if (pressed) mark();
+        list.appendChild(choice);
+      });
       previous.disabled = page === 0; next.disabled = page + 1 >= pages; text(count, (page + 1) + ' / ' + pages + ' · ' + filtered.length);
     };
     input.addEventListener('input', function () { window.clearTimeout(timer); timer = window.setTimeout(function () { timer = null; record.repaint(); }, 180); });
@@ -717,16 +774,20 @@
       beginEditing(input);
     });
   }
-  function confirmAction(title, description, action) {
+  function confirmAction(title, description, action, lockClose) {
     var record = dialog(title); record.body.appendChild(element('p', 'muted', description));
     dialogButton(record, t("Confirm"), function () {
       var controls = record.actions.querySelectorAll('button'); for (var i = 0; i < controls.length; i++) controls[i].disabled = true;
+      record.lockClose = lockClose;
       Promise.resolve().then(action).then(function () { closeDialog(false, record); }, function (error) {
+        record.lockClose = false;
         for (var j = 0; j < controls.length; j++) controls[j].disabled = false;
-        text(record.error, message(error, t("Could not perform this action.")));
+        if (lockClose) focus(cancel);
+        text(record.error, lockClose && error && error.code === 'ui_cancelled' ? '' : message(error, t("Could not perform this action.")));
       });
     }, true);
-    focus(dialogButton(record, t("Cancel"), function () { closeDialog(true); }));
+    var cancel = dialogButton(record, t("Cancel"), function () { closeDialog(true); });
+    focus(cancel);
   }
   function requestExit() {
     if (exitPending) return;
@@ -778,7 +839,7 @@
     var toolbar = section && byId(name + '-view').querySelector('.catalog-toolbar, .guide-toolbar');
     if (toolbar) toolbar.insertBefore(header, toolbar.firstChild);
     else shell.insertBefore(header, shell.firstChild);
-    var onboarding = name === 'language' || name === 'profiles' || name === 'setup' || name === 'pairing' && view.pairingOnboarding;
+    var onboarding = name === 'language' || name === 'profile-location' || name === 'profiles' || name === 'setup' || name === 'pairing';
     byId('show-home').hidden = !view.source || name === 'home' || onboarding;
     byId('show-sources').hidden = section || !view.profile || name === 'sources' || onboarding;
     byId('show-profiles').hidden = section || !cap('profiles') || onboarding;
@@ -788,7 +849,7 @@
   }
   function applyBootstrap(data) {
     view.profiles = array(data.profiles); view.profile = data.profile || null; view.sources = array(data.sources);
-    view.settings = data.settings || {}; view.caps = data.capabilities || {}; view.favorites = array(data.favorites); view.history = array(data.history);
+    view.settings = data.settings || {}; view.caps = data.capabilities || {}; view.favorites = []; view.history = array(data.history);
     view.activeSourceId = data.activeSourceId || null;
     view.showProfilePicker = data.showProfilePicker === true;
     view.languageSelected = data.languageSelected === true; view.languageCode = data.languageCode || 'en';
@@ -834,6 +895,10 @@
       if (request !== view.request || view.screen !== 'profiles') return;
       profileSelectionBusy(false); report(error);
     });
+  }
+  function showProfileLocation(target) {
+    var cloud = byId('profile-location-cloud'); cloud.hidden = !cap('pairing');
+    showScreen('profile-location', target === cloud && !cloud.hidden ? cloud : byId('profile-location-local'));
   }
   function showProfiles() { showScreen('profiles', false); renderProfiles(); focus(byId('profile-list').querySelector('button') || byId('add-profile')); }
   function renderProfiles() {
@@ -953,7 +1018,52 @@
     var current = editorContext();
     return query('organization.get', {sourceId:config.id}).then(function (data) {
       if (!current()) return;
-      pagedEditor(t('EPG mapping'), array(data.channels), function (channel) { return channel.name; }, function (channel) { epgMapping(config, channel); });
+      var channels = array(data.channels), coverage, missingOnly = false;
+      var record = pagedEditor(t('EPG mapping'), channels, function (channel) {
+        if (!coverage) return channel.name;
+        var state = coverage.channels[channel.id];
+        var label = state === 'current' ? 'Current programme in cache' : state === 'outside' ? 'Programmes saved for other times' : coverage.inspected ? 'No cached programmes' : 'Cached EPG coverage unavailable';
+        return channel.name + ' · ' + t(label);
+      }, function (channel) { epgMapping(config, channel, channels, loadCoverage); });
+      var summary = element('p', 'muted'); summary.setAttribute('role', 'status');
+      record.body.insertBefore(summary, record.body.firstChild);
+      var filter = button(t('Only channels without a current programme'), 'button', function () {
+        missingOnly = !missingOnly;
+        filter.setAttribute('aria-pressed', missingOnly ? 'true' : 'false');
+        filter.classList.toggle('selected-option', missingOnly);
+        repaint(false);
+      });
+      filter.setAttribute('aria-pressed', 'false'); filter.disabled = true;
+      record.body.insertBefore(filter, summary.nextSibling);
+      function repaint(keepPage) {
+        record.rows = missingOnly && coverage ? channels.filter(function (channel) {
+          var state = coverage.channels[channel.id];
+          return state === 'outside' || (!state && coverage.inspected);
+        }) : channels;
+        record.repaint(keepPage);
+      }
+      function loadCoverage() {
+        text(summary, t('Loading…'));
+        query('guide.mapping.coverage', {sourceId:config.id}).catch(function () { return null; }).then(function (result) {
+          if (record.closed) return;
+          coverage = result && (result.inspected || Object.keys(result.channels).length) ? result : null;
+          filter.disabled = !coverage;
+          var status;
+          if (filter.disabled) {
+            missingOnly = false;
+            filter.setAttribute('aria-pressed', 'false'); filter.classList.remove('selected-option');
+            status = t('Cached EPG coverage unavailable');
+          } else {
+            var covered = channels.filter(function (channel) { return coverage.channels[channel.id] === 'current'; }).length;
+            status = t(coverage.inspected ? '{covered} of {total} channels have a current programme' : 'Current programmes found on {covered} checked channels', {covered:covered,total:channels.length});
+            if (coverage.latestStop) status += ' · ' + t('Latest cached programme ends {date}', {date:new Date(coverage.latestStop).toLocaleString(uiLanguage)});
+          }
+          if (result && result.lastRefreshFailed) status += ' · ' + t('Last EPG refresh failed.');
+          text(summary, status);
+          repaint(true);
+        });
+      }
+      loadCoverage();
     }).catch(report);
   }
   function applyEditedCatalog(data) {
@@ -1082,7 +1192,7 @@
           update(); record.body.appendChild(row); inputs.push({field:field,read:function () { return value; }});
         } else if (field.type === 'text' || field.type === 'number') {
           var input = editableInput(record.body, uiLabel(field.label), 'text', current == null ? '' : String(current), field.maxLength || 4096);
-          if (field.type === 'number') input.setAttribute('inputmode', 'numeric');
+          if (field.type === 'number' && !(field.min < 0)) input.setAttribute('inputmode', 'numeric');
           inputs.push({field:field,read:function () { return input.value.trim(); }});
         }
       });
@@ -1098,13 +1208,17 @@
       dialogButton(record, t('Back'), function () { closeDialog(true, record); }); focus(record.body.querySelector('[data-nav]') || record.actions.firstChild);
     }).catch(report);
   }
-  function epgMapping(config, channel) {
+  function epgMapping(config, channel, channels, loadCoverage) {
     var current = editorContext();
     return query('guide.mapping.get', {sourceId:config.id,channelId:channel.id,limit:40}).then(function (data) {
       if (!current()) return;
       var record = dialog(t('EPG mapping') + ' · ' + channel.name, true), selected = data.override || {}, revision = 0;
       var selection = element('p', 'muted'); record.body.appendChild(selection);
-      function updateSelection() { text(selection, selected.guideChannelId ? t('Selected guide channel: {id}', {id:selected.guideChannelId}) : t('Automatic matching')); }
+      var bulk;
+      function updateSelection() {
+        text(selection, selected.guideChannelId ? t('Selected guide channel: {id}', {id:selected.guideChannelId}) : t('Automatic matching'));
+        if (bulk) bulk.disabled = !selected.guideId;
+      }
       updateSelection();
       record.body.appendChild(button(t('Automatic matching'), 'button', function () { selected = {}; updateSelection(); }));
       var offset = editableInput(record.body, t('Time correction in minutes'), 'text', String((data.override || {}).offsetMinutes || 0), 6); offset.setAttribute('inputmode', 'numeric');
@@ -1125,15 +1239,42 @@
           query('guide.mapping.get', {sourceId:config.id,channelId:channel.id,query:search.value,limit:40}).then(function (result) { if (!record.closed && current === revision) renderCandidates(result.channels); }).catch(function (error) { if (!record.closed && current === revision) text(record.error, message(error)); });
         }, 180);
       });
-      dialogButton(record, t('Save'), function () {
-        if (record.saving) return;
-        if (!/^-?\d+$/.test(offset.value.trim()) || Math.abs(Number(offset.value)) > 1440) { text(record.error, t('Enter whole minutes between −1440 and 1440.')); return; }
+      function validOffset() {
+        if (/^-?\d+$/.test(offset.value.trim()) && Math.abs(Number(offset.value)) <= 1440) return true;
+        text(record.error, t('Enter whole minutes between −1440 and 1440.')); return false;
+      }
+      function save(additional, picker) {
+        if (record.saving || !validOffset()) return;
         record.saving = true;
-        query('guide.mapping.set', {sourceId:config.id,channelId:channel.id,guideId:selected.guideId || null,guideChannelId:selected.guideChannelId || null,offsetMinutes:Number(offset.value)}).then(function () {
+        var correction = {sourceId:config.id,channelId:channel.id,guideId:selected.guideId || null,guideChannelId:selected.guideChannelId || null,offsetMinutes:Number(offset.value)};
+        if (additional) correction.additionalChannelIds = additional;
+        query('guide.mapping.set', correction).then(function () {
           view.guideData = Object.create(null); view.guideDataOrder = []; view.guideDataRange = ''; view.nowNext = {}; view.nowNextAt = Object.create(null);
+          if (picker) closeDialog(false, picker);
           closeDialog(false, record); if (view.screen === 'catalog' && view.source && view.source.id === config.id) renderChannels();
-        }).catch(function (error) { record.saving = false; text(record.error, message(error)); });
-      }, true);
+          if (loadCoverage) loadCoverage();
+        }).catch(function (error) { record.saving = false; text(picker && !picker.closed ? picker.error : record.error, message(error)); });
+      }
+      dialogButton(record, t('Save'), function () { save(); }, true);
+      if (channels && channels.length > 1) {
+        bulk = dialogButton(record, t('Apply correction to other channels'), function () {
+          if (record.saving || !validOffset()) return;
+          var chosen = Object.create(null);
+          var picker = pagedEditor(t('Apply correction to other channels'), channels.filter(function (row) { return row.id !== channel.id; }), function (row) { return row.name; }, function (row) {
+            if (chosen[row.id]) delete chosen[row.id]; else chosen[row.id] = true;
+            updateConfirm();
+          }, null, function (row) { return chosen[row.id] === true; });
+          picker.body.insertBefore(element('p', 'muted', t('This channel and the channels you select will use this guide channel and time correction.')), picker.body.firstChild);
+          var confirm = dialogButton(picker, '', function () { save(Object.keys(chosen), picker); }, true);
+          function updateConfirm() {
+            var count = Object.keys(chosen).length;
+            confirm.disabled = count === 0;
+            text(confirm, count ? t('Save for {count} channels', {count:count + 1}) : t('Save'));
+          }
+          updateConfirm();
+        });
+        updateSelection();
+      }
       dialogButton(record, t('Back'), function () { window.clearTimeout(timer); closeDialog(true, record); }); focus(offset);
     }).catch(report);
   }
@@ -1314,22 +1455,58 @@
   function showLive() {
     if (!view.source || view.screen === 'catalog') return;
     showScreen('catalog'); renderCategories(); renderChannels();
-    focus(firstLiveChannel() || byId('category-list').querySelector('button'));
+    var pane = byId('category-list').parentNode;
+    focus(firstLiveChannel() || pane.lastCategory || pane.querySelector('[aria-pressed="true"]'));
     if (!usesLiveGuide()) loadNowNext(view.filtered.slice(view.page * pageSize, (view.page + 1) * pageSize));
   }
   function usesLiveGuide() { return cap('guide') && view.guideVisible; }
   function firstLiveChannel() { return usesLiveGuide() ? byId('guide-grid').querySelector('.guide-channel[data-nav]') : byId('channel-list').querySelector('button'); }
   function renderCategories() {
-    var parent = byId('category-list'); clear(parent);
-    function add(id, title) {
-      var node = button(title, 'button category-button' + (id === view.category ? ' is-active' : ''), function () {
-        if (id === view.category && view.page === 0 && !searchTimer) { focus(firstLiveChannel() || byId('channel-search')); return; }
-        window.clearTimeout(searchTimer); searchTimer = null;
-        view.category = id; view.page = 0; renderCategories(); renderChannels(); focus(firstLiveChannel() || byId('channel-search'));
-        if (!usesLiveGuide()) loadNowNext(view.filtered.slice(0, pageSize));
-      }); node.setAttribute('aria-pressed', id === view.category ? 'true' : 'false'); node.setAttribute('data-category-id', JSON.stringify(id)); parent.appendChild(node);
+    var list = byId('category-list');
+    renderCategoryMenu(list, view.categories, view.category, t('All channels'), function (id) {
+      if (id === view.category && view.page === 0 && !searchTimer) { focus(firstLiveChannel()); return; }
+      window.clearTimeout(searchTimer); searchTimer = null;
+      list.parentNode.browseFocus = null;
+      view.category = id; view.page = 0; renderChannels(); focus(firstLiveChannel());
+      if (!usesLiveGuide()) loadNowNext(view.filtered.slice(0, pageSize));
+    });
+  }
+  function renderCategoryMenu(list, categories, selectedId, allLabel, select) {
+    var pinned = list.previousElementSibling, pane = list.parentNode, active = document.activeElement;
+    var sameSource = pane.categorySource === view.source, scroll = sameSource ? list.scrollTop : 0;
+    var cursorId = sameSource && pane.lastCategory && pane.lastCategory.getAttribute('data-category-id');
+    var restoreFocus = active && pane.contains(active);
+    if (!sameSource) pane.browseFocus = null;
+    pane.categorySource = view.source; pane.lastCategory = null;
+    clear(pinned); clear(list);
+    function add(parent, id, label) {
+      var selected = id === selectedId, key = JSON.stringify(id);
+      var row = button('', 'button category-button' + (selected ? ' is-active' : ''), function () {
+        var previous = pane.querySelector('[aria-pressed="true"]');
+        if (previous !== row) {
+          if (previous) { previous.classList.remove('is-active'); previous.setAttribute('aria-pressed', 'false'); }
+          row.classList.add('is-active'); row.setAttribute('aria-pressed', 'true');
+        }
+        focus(row); select(id);
+      });
+      var tagged = id === null ? null : /^\s*(?:\|([A-Z0-9]{2,5})\||([A-Z0-9]{2,5})\||\[([A-Z0-9]{2,5})\])\s*(\S[\s\S]*)$/.exec(label);
+      if (id === null) {
+        var icon = element('span', 'category-icon', '▦');
+        icon.setAttribute('aria-hidden', 'true'); row.appendChild(icon);
+      }
+      row.appendChild(element('span', 'category-name', tagged ? tagged[4] : label));
+      if (tagged) row.appendChild(element('span', 'category-tag', tagged[1] || tagged[2] || tagged[3]));
+      row.setAttribute('aria-label', label); row.title = label;
+      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      row.setAttribute('data-category-id', key);
+      row.addEventListener('focus', function () { pane.lastCategory = row; });
+      if (key === cursorId) pane.lastCategory = row;
+      parent.appendChild(row);
     }
-    add(null, t("All channels")); view.categories.forEach(function (category) { add(category.id, category.title || category.name); });
+    add(pinned, null, allLabel);
+    categories.forEach(function (category) { add(list, category.id, category.title || category.name); });
+    list.scrollTop = scroll;
+    if (restoreFocus) focus(pane.lastCategory || pane.querySelector('[aria-pressed="true"]'));
   }
   function renderChannels(retainGuidePosition) {
     window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null;
@@ -1421,6 +1598,8 @@
       clear(node); var line = view.channel && view.nowNext[view.channel.id]; if (!line) return;
       ['now', 'next'].forEach(function (key) { if (line[key]) { var row = element('p', 'now-next'); row.appendChild(element('span', 'muted', key === 'now' ? t("Now") : t("Next"))); row.appendChild(element('span', '', line[key].title)); node.appendChild(row); } });
     });
+    var panel = dialogs[dialogs.length - 1];
+    if (panel && panel.followsPlayback) panel.renderChannels();
   }
   function previewRect() { var r = byId('preview-slot').getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }; }
   function fullRect() { return { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }; }
@@ -1454,6 +1633,28 @@
     cancelPreviewIdleTimer(); syncPreviewIdleTimer();
     if (event && event.type === 'focusin' && view.player) updatePlayerHint(view.playingState);
   }
+  function loadSelectedChannelGuide(channel, sourceId, request) {
+    var line = view.source && view.source.id === sourceId && view.nowNext[channel.id];
+    if (line && line.now && Date.parse(line.now.stop)>Date.now()) return;
+    query('guide.selected', {channelId: channel.id, sourceId: sourceId}).then(function (rows) {
+      if (request !== view.playbackRequest || view.sourceId !== sourceId || !rows.length) return;
+      var at = Date.now(), current = view.nowNext[channel.id] || {};
+      if (current.now && Date.parse(current.now.stop)>at && view.source && view.source.id === sourceId) return;
+      var programmes = array(view.guideData && view.guideData[channel.id]);
+      rows.forEach(function (row) {
+        var start=Date.parse(row.start), stop=Date.parse(row.stop);
+        if (start<=at && stop>at) current.now=row;
+        if (start>at && (!current.next || row.start<current.next.start)) current.next=row;
+        if (!programmes.some(function (old) {return old.start<row.stop && old.stop>row.start;})) programmes=programmes.concat([row]);
+      });
+      view.nowNext[channel.id]=current;
+      if (view.source && view.source.id===sourceId) {
+        rememberGuideProgrammes([channel], programmes);
+        if (view.screen==='catalog' && usesLiveGuide()) renderGuide(guideWindowChannels(), view.guideFrom, view.guideFrom+7200000);
+      }
+      renderNowNext(); refreshChannelRows();
+    }).catch(function () {});
+  }
   function previewChannel(channel) {
     cancelPreviewIdleTimer();
     var request = ++view.playbackRequest; view.channel = channel; view.item = null; view.sourceId = view.source.id; view.preview = true; view.player = false; updateLockButtons();
@@ -1463,6 +1664,7 @@
     refreshChannelRows();
     start.promise = query('playback.preview', { channel: channel, sourceId: view.sourceId, rect: previewRect() }).then(function () {
       if (request !== view.playbackRequest) return; start.ready = true; rememberReadyPlayer(channel, view.sourceId); updatePlayer(platform.getState()); refreshChannelRows();
+      loadSelectedChannelGuide(channel, start.sourceId, request);
     }).catch(function (error) { if (request === view.playbackRequest) { text(byId('preview-status'), message(error, t("Could not start the preview."))); report(error); } }).then(function () { start.pending = false; syncPreviewIdleTimer(); });
     return start.promise;
   }
@@ -1529,7 +1731,10 @@
       return query('player.rect', { rect: fullRect() }).then(function () {
         if (request !== view.playbackRequest) return;
         nativeRect(fullRect()); document.body.classList.add('player-open'); document.body.classList.remove('preview-open');
-        if (args.channel && !args.programme) rememberReadyPlayer(args.channel, sourceId);
+        if (args.channel && !args.programme) {
+          rememberReadyPlayer(args.channel, sourceId);
+          loadSelectedChannelGuide(args.channel, sourceId, request);
+        }
         view.playerReady = true; byId('player-view').setAttribute('aria-busy', 'false'); updatePlayer(platform.getState());
       });
     }).catch(function (error) { if (request === view.playbackRequest) { byId('player-view').setAttribute('aria-busy', 'false'); text(byId('player-status'), message(error, t("Could not start playback."))); showChrome(true); } }).then(function () { if (playerStart === start) playerStart = null; });
@@ -1687,7 +1892,11 @@
     if (digits) channel = channels[Number(digits) - 1];
     var keepChromeHidden = !view.chrome, sourceId = view.sourceId;
     cancelPlayerZap();
-    if (channel && channelIndex(channels, channel) >= 0) playContent({ channel: channel, sourceId: sourceId, keepChromeHidden: keepChromeHidden });
+    if (channel && channelIndex(channels, channel) >= 0) {
+      var panel = dialogs[dialogs.length - 1];
+      if (panel && panel.followsPlayback && digits) panel.showChannel(channel);
+      playContent({ channel: channel, sourceId: sourceId, keepChromeHidden: keepChromeHidden });
+    }
     else if (digits) {
       showPlayerZap(t('No channel {number}', { number: digits }));
       playerZapFeedbackTimer = window.setTimeout(function () { showPlayerZap(''); }, 1500);
@@ -1700,7 +1909,9 @@
     if (index < 0) { channels = all; index = channelIndex(channels, current); }
     if (index < 0 || channels.length < 2) return;
     playerZapDigits = ''; playerZapPending = channels[(index + delta + channels.length) % channels.length];
-    showPlayerZap((channelIndex(all, playerZapPending) + 1) + ' · ' + playerZapPending.name);
+    var panel = dialogs[dialogs.length - 1];
+    if (panel && panel.followsPlayback) panel.showChannel(playerZapPending);
+    else showPlayerZap((channelIndex(all, playerZapPending) + 1) + ' · ' + playerZapPending.name);
     var directSource = view.source.kind === 'm3u' || view.source.kind === 'xtream';
     window.clearTimeout(playerZapTimer); playerZapTimer = window.setTimeout(commitZap, directSource ? 350 : 600);
   }
@@ -1716,27 +1927,79 @@
     var channels = playerChannels(), previous = previousPlayer;
     cancelPlayerZap();
     if (!previous || previous.sourceId !== view.sourceId || previous.profileId !== (view.profile && view.profile.id) || channelIndex(channels, previous.channel) < 0) return;
+    var panel = dialogs[dialogs.length - 1];
+    if (panel && panel.followsPlayback) panel.showChannel(previous.channel);
     playContent({ channel: previous.channel, sourceId: view.sourceId, keepChromeHidden: !view.chrome });
   }
-  function openPlayerChannels() {
+  function openPlayerChannels(followPlayback, offset) {
     var all = playerChannels(); if (!all.length) return;
     cancelPlayerZap();
     var channels = view.filtered.length && channelIndex(view.filtered, view.channel) >= 0 ? view.filtered : all;
     var selected = Math.max(0, channelIndex(channels, view.channel)), first = Math.max(0, selected - 10);
-    var record = dialog(t('Channel list')), list = element('div', 'dialog-list'); record.playerChannels = true; record.body.appendChild(list);
+    var record = dialog(t('Channel list')); record.playerChannels = true;
+    record.followsPlayback = followPlayback === true;
+    var list = element('div', record.followsPlayback ? 'player-channel-overlay-list' : 'dialog-list'); record.body.appendChild(list);
+    if (record.followsPlayback) {
+      record.node.className += ' player-channel-overlay';
+      record.node.firstChild.hidden = record.error.hidden = record.actions.hidden = true;
+    }
+    document.body.classList.add('player-channel-panel');
+    function tune(channel) {
+      closeDialog(false, record);
+      if (!record.followsPlayback || !view.playerReady || !view.channel || String(view.channel.id) !== String(channel.id)) {
+        playContent({ channel: channel, sourceId: view.sourceId, keepChromeHidden: true });
+      }
+    }
     function render() {
       clear(list); clear(record.actions);
-      var end = Math.min(channels.length, first + 21), current = null;
-      for (var i = first; i < end; i++) (function (index) {
-        var channel = channels[index], row = button((channelIndex(all, channel) + 1) + ' · ' + channel.name, 'button' + (String(channel.id) === String(view.channel.id) ? ' selected-option' : ''), function () {
-          closeDialog(false, record); playContent({ channel: channel, sourceId: view.sourceId, keepChromeHidden: true });
+      var follows = record.followsPlayback, start = follows ? selected - 2 : first;
+      var end = follows ? selected + 3 : Math.min(channels.length, first + 21), current = null;
+      for (var i = start; i < end; i++) (function (index) {
+        var channel = channels[index], active = index === selected;
+        if (!channel) {
+          var slot = element('div', 'player-channel-overlay-slot');
+          slot.setAttribute('aria-hidden', 'true'); list.appendChild(slot); return;
+        }
+        var row = button(follows ? null : (channelIndex(all, channel) + 1) + ' · ' + channel.name,
+          (follows ? 'player-channel-overlay-slot' : 'button') + (active ? ' selected-option' : ''), function () {
+          tune(channel);
         });
-        row.id = 'player-channel-' + index; list.appendChild(row); if (index === selected) current = row;
+        var guide = view.nowNext[channel.id];
+        if (follows) {
+          if (!active) {
+            row.setAttribute('tabindex', '-1');
+            row.removeAttribute('data-nav');
+          }
+          var nowTitle = active && guide && guide.now && typeof guide.now.title === 'string' && guide.now.title.trim();
+          row.appendChild(element('span', nowTitle ? 'player-channel-station' : active ? 'player-channel-current' : '', channel.name));
+          if (nowTitle) row.appendChild(element('span', 'player-channel-current', nowTitle));
+          var next = active && guide && guide.next;
+          if (next && typeof next.title === 'string' && Date.parse(next.start) > Date.now()) {
+            var nextTitle = next.title.trim();
+            if (nextTitle) row.appendChild(element('span', 'player-channel-upcoming', t('Next') + ' ' + clock(next.start) + ' · ' + nextTitle));
+          }
+        } else if (guide && guide.now) {
+          row.appendChild(element('span', 'player-channel-programme', guide.now.title));
+        }
+        row.id = 'player-channel-' + index; list.appendChild(row); if (active) current = row;
       }(i));
-      if (first > 0) dialogButton(record, t('Previous channels'), function () { first = Math.max(0, first - 21); render(); });
-      if (end < channels.length) dialogButton(record, t('Next channels'), function () { first = end; render(); });
-      dialogButton(record, t('Back'), function () { closeDialog(true); }); focus(current || list.firstChild);
+      if (!follows) {
+        if (first > 0) dialogButton(record, t('Previous channels'), function () { first = Math.max(0, first - 21); render(); });
+        if (end < channels.length) dialogButton(record, t('Next channels'), function () { first = end; render(); });
+        dialogButton(record, t('Back'), function () { closeDialog(true); });
+      }
+      focus(current || list.firstChild);
     }
+    record.showChannel = function (channel) {
+      selected = Math.max(0, channelIndex(channels, channel)); first = Math.max(0, selected - 10); render();
+    };
+    record.moveSelection = function (delta) {
+      var index = Math.max(0, Math.min(channels.length - 1, selected + delta));
+      if (index !== selected) { selected = index; render(); }
+    };
+    record.activateSelected = function () { tune(channels[selected]); };
+    record.renderChannels = render;
+    if (offset) selected = Math.max(0, Math.min(channels.length - 1, selected + offset));
     render();
   }
   function updatePlayerTimeline(state) {
@@ -1762,7 +2025,7 @@
   }
   function updatePlayerHint(state) {
     var onSlider = scrub || document.activeElement === byId('player-progress-track');
-    text(byId('player-hint'), state.isLive ? t('OK — controls · ↑ / ↓ — channel · ← — channels · → — previous · 0–9 — channel number') :
+    text(byId('player-hint'), state.isLive ? t('OK — controls · ↑ / ↓ — browse channels · ← / → — channel list · 0–9 — channel number') :
       onSlider ? t('← / → — adjust · OK — seek · Back — cancel') : t('OK — controls · Back — hide controls · Hold seek — keep seeking'));
   }
   function time(seconds) { var n = Math.max(0, Math.floor(Number(seconds) || 0)), m = Math.floor(n / 60); return m + ':' + (n % 60 < 10 ? '0' : '') + (n % 60); }
@@ -1828,9 +2091,11 @@
   function refreshLibraryPresentation(catalogOnly) {
     if (!view.profile) return;
     var request = view.request, profileId = view.profile.id, sourceId = view.source && view.source.id;
-    Promise.all([query('sources.catalog'),query('sources.list'),query('favorites.list')]).then(function (data) {
+    var favoritesOpen = view.screen === 'media' && view.mediaKind === 'favorites';
+    Promise.all([query('sources.catalog'),query('sources.list'), favoritesOpen
+      ? query('favorites.list', {silent:true}) : null]).then(function (data) {
       if (request !== view.request || !view.profile || view.profile.id !== profileId || sourceId !== (view.source && view.source.id)) return;
-      view.sources = array(data[1]); view.favorites = array(data[2]);
+      view.sources = array(data[1]); if (favoritesOpen) view.favorites = array(data[2]);
       var catalog = data[0];
       if (catalog && catalog.source && catalog.source.id === sourceId) {
         if (JSON.stringify(view.source) !== JSON.stringify(catalog.source)) view.source = catalog.source;
@@ -1937,20 +2202,32 @@
     }
     nextBatch();
   }
-  function showMedia(kind) {
+  function showMedia(kind, favoritesData) {
     if (!view.source && kind !== 'favorites' || view.screen === 'media' && view.mediaKind === kind) return;
+    if (kind === 'favorites' && !favoritesData) {
+      var profileRequest = view.request, mediaRequest = ++view.mediaRequest;
+      function currentRequest() { return profileRequest === view.request && mediaRequest === view.mediaRequest; }
+      return query('favorites.list').then(function (data) {
+        if (currentRequest()) showMedia(kind, data);
+      }).catch(function (error) {
+        if (currentRequest()) return favoriteError(error, null, function () { showMedia(kind); });
+      });
+    }
     window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null;
     var request = ++view.mediaRequest, sourceRequest = view.request;
     function current() { return request === view.mediaRequest && sourceRequest === view.request && view.mediaKind === kind && view.screen === 'media'; }
     view.mediaKind = kind; view.mediaCategory = null; view.mediaPage = 1; view.mediaSlice = 0; byId('media-search').value = '';
     byId('media-view').setAttribute('data-kind', kind);
-    byId('media-view').querySelector('.category-panel').hidden = kind === 'favorites';
+    var categoryList = byId('media-categories'), categoryPane = categoryList.parentNode;
+    categoryPane.hidden = kind === 'favorites'; categoryPane.lastCategory = categoryPane.browseFocus = null;
+    view.mediaCategories = []; categoryList.scrollTop = 0;
     text(byId('media-title'), kind === 'movie' ? t("Movies") : kind === 'series' ? t("Series") : t("Favorites")); text(byId('media-kind-label'), kind === 'favorites' ? t("Your library") : t("On demand"));
-    showScreen('media'); clear(byId('media-items')); clear(byId('media-categories')); byId('media-history').hidden = true;
+    showScreen('media', byId('media-search')); clear(byId('media-items')); byId('media-history').hidden = true;
     byId('media-pagination').hidden = kind === 'series'; byId('media-loading').hidden = true; byId('media-retry').hidden = true; seriesList = null;
     byId('media-previous').disabled = true; byId('media-next').disabled = true;
-    if (kind === 'favorites') query('favorites.list').then(function (data) { if (current()) { view.favorites = array(data); renderFavoriteItems(); } }).catch(function (error) { if (current()) report(error); });
+    if (kind === 'favorites') { view.favorites = array(favoritesData); renderFavoriteItems(); }
     else {
+      renderMediaCategories();
       query('catalog.categories', { kind: kind }).then(function (data) {
         if (!current()) return;
         view.mediaCategories = array(data); renderMediaCategories(); fetchMedia();
@@ -1958,14 +2235,18 @@
     }
   }
   function renderMediaCategories() {
-    var parent = byId('media-categories'); clear(parent);
-    function add(id, title) { parent.appendChild(button(title, 'button category-button' + (id === view.mediaCategory ? ' is-active' : ''), function () {
-      if (id === view.mediaCategory && (view.mediaKind === 'series' || view.mediaPage === 1 && view.mediaSlice === 0) && !mediaSearchTimer) { focus(byId('media-items').querySelector('button') || byId('media-search')); return; }
-      view.mediaCategory = id; view.mediaPage = 1; view.mediaSlice = 0; renderMediaCategories(); fetchMedia();
-    })); }
-    add(null, t("All")); view.mediaCategories.forEach(function (row) { add(row.id, row.title); }); updateLockButtons();
+    var list = byId('media-categories');
+    renderCategoryMenu(list, view.mediaCategories, view.mediaCategory, t('All categories'), function (id) {
+      if (id === view.mediaCategory && (view.mediaKind === 'series' || view.mediaPage === 1 && view.mediaSlice === 0) && !mediaSearchTimer) return;
+      view.mediaCategory = id; view.mediaPage = 1; view.mediaSlice = 0;
+      list.parentNode.browseFocus = null;
+      if (view.mediaKind === 'movie') clear(byId('media-items'));
+      byId('media-view').querySelector('.media-panel').scrollTop = 0;
+      updateLockButtons(); fetchMedia(true);
+    });
+    updateLockButtons();
   }
-  function fetchMedia() {
+  function fetchMedia(keepFocus) {
     window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null;
     var args = { kind: view.mediaKind, categoryId: view.mediaCategory, page: view.mediaPage, query: byId('media-search').value }, source = view.source;
     var key = JSON.stringify([view.request, source && source.id, args]);
@@ -1983,7 +2264,9 @@
       view.mediaItems = array(data); view.mediaPage = data.page || view.mediaPage; view.mediaHasMore = !!data.hasMore;
       if (args.kind === 'series') { seriesList.loading = false; seriesList.ready = true; }
       if (view.mediaSlice < 0) view.mediaSlice = Math.max(0, Math.ceil(view.mediaItems.length / pageSize) - 1);
-      renderMediaBuffer(); status(''); if (!(document.activeElement === byId('media-search') && !byId('media-search').readOnly)) focus(byId('media-items').querySelector('button') || byId('media-search'));
+      renderMediaBuffer(); status('');
+      var active = document.activeElement, search = byId('media-search');
+      if (!keepFocus && !(active && active.classList.contains('category-button')) && !(active === search && !search.readOnly)) focus(byId('media-items').querySelector('button') || search);
     }).catch(function (error) { if (current()) { if (args.kind === 'series') { seriesList.loading = false; seriesList.failed = true; renderSeriesLoading(); } report(error); } }).then(function () { if (mediaStart === start) mediaStart = null; });
     return start.promise;
   }
@@ -2173,54 +2456,64 @@
       return start.promise;
     }
     status(t("Loading details…"), false, true);
-    start.promise = contextFor(args.sourceId, current).then(function () { if (!current()) throw cancelled(); return query('media.details', { item: args.item }); }).then(function (item) { if (current()) { status(''); showDetails(item || args.item, args.sourceId, args.item); } }).catch(function (error) { if (current()) report(error); }).then(function () { if (detailsStart === start) detailsStart = null; });
+    start.promise = contextFor(args.sourceId, current).then(function () {
+      if (!current()) return;
+      status('');
+      var pending = Promise.resolve().then(function () { return query('media.details', {item:args.item}); });
+      showDetails(args.item, args.sourceId, args.item, pending);
+    }).catch(function (error) { if (current()) report(error); }).then(function () { if (detailsStart === start) detailsStart = null; });
     return start.promise;
   }
-  function showDetails(item, sourceId, originalItem) {
+  function showDetails(item, sourceId, originalItem, pending) {
     sourceId = sourceId || view.source && view.source.id;
     var record = dialog(item.title, true), scroll = element('div', 'details-scroll'), hero = element('div', 'details-hero');
     record.mediaDetails = true; record.item = item; record.sourceId = sourceId; record.request = view.request; record.profileId = view.profile && view.profile.id; record.seasons = [];
     record.node.classList.add('media-details'); record.node.setAttribute('data-kind', item.kind); record.scroll = scroll;
-    var close = button('×', 'button details-close', function () { closeDialog(true, record); }); close.setAttribute('aria-label', t('Close details')); record.node.appendChild(close);
-    var artwork = item.backdrop || item.poster;
-    if (artwork) image(artwork, 'details-backdrop', hero);
-    hero.appendChild(element('div', 'details-hero-shade'));
+    var close = button('×', 'button details-close', function () { closeDialog(true, record); }); close.setAttribute('aria-label', t('Close details')); record.node.appendChild(close); record.close = close;
+    var backdrop, backdropUrl, shade = element('div', 'details-hero-shade');
+    hero.appendChild(shade);
     var heroContent = element('div', 'details-hero-content'), copy = element('div', 'details-copy'), badges = element('div', 'details-badges'), actions = element('div', 'details-actions');
+    var heading = element('p', 'details-window-title');
+    heading.appendChild(element('strong', '', 'TVBro')); heading.appendChild(element('span', '', ' / ' + t('Information')));
+    copy.appendChild(heading);
     copy.appendChild(element('p', 'details-kind', t(item.kind === 'series' ? 'Series' : item.kind === 'season' ? 'Season' : item.kind === 'episode' ? 'Episode' : 'Movie')));
-    copy.appendChild(element('h1', 'details-title', item.title));
-    [item.year, runtimeLabel(item.durationSeconds || item.info && item.info.durationSeconds), item.rating ? '★ ' + item.rating : ''].forEach(function (value) { if (value) badges.appendChild(element('span', 'details-badge', value)); });
-    copy.appendChild(badges); copy.appendChild(actions); heroContent.appendChild(copy); hero.appendChild(heroContent); scroll.appendChild(hero);
+    var title = element('h1', 'details-title', item.title);
+    copy.appendChild(title); copy.appendChild(badges);
+    var description = element('p', 'details-description');
+    description.tabIndex = 0; description.setAttribute('data-nav', ''); copy.appendChild(description);
+    copy.appendChild(actions); heroContent.appendChild(copy); hero.appendChild(heroContent); scroll.appendChild(hero);
     var content = element('div', 'details-content'); record.content = content; scroll.appendChild(content); record.body.appendChild(scroll);
     var primary;
     if (item.kind === 'series' || item.kind === 'season') {
       record.series = element('div', 'details-seasons'); record.series.appendChild(element('h2', '', t('Episodes'))); content.appendChild(record.series);
       primary = button(t('View episodes'), 'button button-primary details-primary', function () {
-        if (record.seriesContinuation && record.seriesResumeAllowed) chooseResume(record.seriesContinuation, record.sourceId, record);
+        if (record.seriesContinuation && record.seriesHasResume) chooseResume(record.seriesContinuation, record.sourceId, record);
         else if (record.seriesContinuation) startDetailsPlayback(record, record.seriesContinuation, 'beginning');
-        else focus(record.seasons.length ? record.seasons[0].header : close);
+        else focus((record.activeSeason || record.seasons[0] || {}).header || close);
       });
       if (item.kind === 'series') {
         record.seriesProgressRevision = 0;
         record.seriesProgress = element('div', 'details-series-progress'); record.seriesProgress.hidden = true;
         record.seriesWatched = element('p', 'details-series-watched'); record.seriesLatest = element('p', 'details-series-latest'); record.seriesNext = element('p', 'details-series-next');
         record.seriesProgress.appendChild(record.seriesWatched); record.seriesProgress.appendChild(record.seriesLatest); record.seriesProgress.appendChild(record.seriesNext);
-        copy.appendChild(record.seriesProgress); copy.appendChild(actions);
-        record.browseEpisodes = button(t('View episodes'), 'button details-browse-episodes', function () { focus(record.seasons.length ? record.seasons[0].header : close); });
+        copy.appendChild(record.seriesProgress);
+        record.browseEpisodes = button(t('View episodes'), 'button details-browse-episodes', function () { focus((record.activeSeason || record.seasons[0] || {}).header || close); });
         record.browseEpisodes.hidden = true;
       }
       loadDetailsSeasons(record);
     } else {
-      primary = button(t('Play'), 'button button-primary', function () { startDetailsPlayback(record, item, primary.resumeMode || 'beginning'); });
+      primary = button(t('Play'), 'button button-primary', function () {
+        if (primary.fromBeginning) startDetailsPlayback(record, item, 'beginning');
+        else chooseResume(item, sourceId, record, true);
+      });
       var fromStart = button(t('From start'), 'button', function () { startDetailsPlayback(record, item, 'beginning'); }); fromStart.hidden = true;
       actions.appendChild(primary); actions.appendChild(fromStart);
       query('media.progress', {items:[item],sourceId:sourceId}).then(function (data) {
         if (!detailsCurrent(record)) return;
         var saved = data.positions && data.positions[item.id];
         if (saved && saved.position > 0 && !saved.finished) {
-          if (data.resumeAllowed) {
-            primary.resumeMode = 'resume'; text(primary, t('Resume from {position}', {position:time(saved.position)})); fromStart.hidden = false;
-          } else text(primary, t('From start'));
-        }
+          text(primary, t('Resume from {position}', {position:time(saved.position)})); fromStart.hidden = false;
+        } else primary.fromBeginning = true;
       }).catch(function () {});
     }
     record.primary = primary;
@@ -2232,33 +2525,73 @@
         if (!detailsCurrent(record)) return;
         closeDialog(false, record); showDetails(updated || item, sourceId, originalItem || item);
       }).catch(function (error) { if (detailsCurrent(record)) text(record.error, message(error, t('Could not refresh details.'))); }).then(function () { refresh.disabled = false; });
-    }); actions.appendChild(refresh);
-    if (item.trailerUrl && cap('trailer')) actions.appendChild(button(t('Watch trailer'), 'button', function () { query('media.trailer', {item:item}).catch(function (error) { if (detailsCurrent(record)) text(record.error, message(error, t('Could not open the trailer or YouTube.'))); }); }));
+    });
+    var trailer;
+    if ((item.trailerUrl || pending) && cap('trailer')) {
+      trailer = button('', 'button', function () { query('media.trailer', {item:item}).catch(function (error) { if (detailsCurrent(record)) text(record.error, message(error, t('Could not open the trailer or YouTube.'))); }); });
+      actions.appendChild(trailer);
+    }
     if (cap('favorites')) {
       record.favoriteRevision = 0;
       var favorite = button(t('♡ Favorites'), 'button', function () {
         var revision = ++record.favoriteRevision; favorite.disabled = true;
-        query('favorites.toggle', {item:item,sourceId:sourceId}).then(function (data) { if (detailsCurrent(record) && revision === record.favoriteRevision) text(favorite, data.favorite ? t('♥ Favorites') : t('♡ Favorites')); }).catch(function (error) { if (detailsCurrent(record)) text(record.error, message(error)); }).then(function () { favorite.disabled = false; });
+        query('favorites.toggle', {item:item,sourceId:sourceId}).then(function (data) { if (detailsCurrent(record) && revision === record.favoriteRevision) text(favorite, data.favorite ? t('♥ Favorites') : t('♡ Favorites')); }).catch(function (error) { if (detailsCurrent(record)) return favoriteError(error, record); }).then(function () { favorite.disabled = false; });
       }); actions.appendChild(favorite);
-      query('favorites.list').then(function (rows) {
+      query('favorites.list', {silent:true}).then(function (rows) {
         if (!detailsCurrent(record) || record.favoriteRevision) return;
         var saved = array(rows).some(function (row) { var entry = row.item || {}; return row.sourceId === sourceId && entry.id === item.id && entry.kind === item.kind; });
         text(favorite, saved ? t('♥ Favorites') : t('♡ Favorites'));
       }).catch(function () {});
     }
     if (view.parental && view.parental.enabled && (item.kind === 'movie' || item.kind === 'series')) actions.appendChild(button(t('Lock / unlock item'), 'button', function () { parentalToggle('channel', item.id, item.kind, record); }));
-    if (item.description) { var description = element('p', 'details-description', item.description); description.tabIndex = 0; description.setAttribute('data-nav', ''); content.appendChild(description); }
-    renderDetailsInformation(content, item);
-    if (item.sourceHints && item.sourceHints.length) content.appendChild(element('p', 'muted details-source-hints', item.sourceHints.join(' · ')));
-    if (item.sourceTitle && item.sourceTitle !== item.title) content.appendChild(element('p', 'muted', t('Source title: {title}', {title:item.sourceTitle})));
-    var metadataStatus = element('p', 'muted details-metadata-status'); content.appendChild(metadataStatus);
-    query('media.metadataStatus').then(function (data) {
-      if (!detailsCurrent(record)) return;
+    var information = element('div'); content.appendChild(information);
+    var footer = element('div', 'details-footer'); content.appendChild(footer);
+    var sourceHints = element('p', 'muted'), sourceTitle = element('p', 'muted');
+    footer.appendChild(sourceHints); footer.appendChild(sourceTitle);
+    var metadataStatus = element('p', 'muted details-metadata-status');
+    metadataStatus.setAttribute('role', 'status'); footer.appendChild(metadataStatus); footer.appendChild(refresh);
+    function paintDetails() {
+      var artwork = item.backdrop || item.poster;
+      if (artwork !== backdropUrl) {
+        if (backdrop) hero.removeChild(backdrop);
+        backdrop = artwork ? image(artwork, 'details-backdrop', hero, item) : null;
+        if (backdrop) hero.insertBefore(backdrop, shade);
+        backdropUrl = artwork;
+      }
+      text(title, item.title); clear(badges);
+      [item.year, runtimeLabel(detailsDuration(item)), item.rating ? '★ ' + item.rating : ''].forEach(function (value) { if (value) badges.appendChild(element('span', 'details-badge', value)); });
+      description.hidden = !item.description; text(description, item.description || '');
+      if (trailer) {
+        trailer.hidden = !item.trailerUrl;
+        text(trailer, t(item.hasTrailer === false ? 'Find trailer on YouTube' : 'Watch trailer'));
+      }
+      sourceHints.hidden = !(item.sourceHints && item.sourceHints.length); text(sourceHints, sourceHints.hidden ? '' : item.sourceHints.join(' · '));
+      sourceTitle.hidden = !item.sourceTitle || item.sourceTitle === item.title; text(sourceTitle, sourceTitle.hidden ? '' : t('Source title: {title}', {title:item.sourceTitle}));
+      var focusedDetail = information.contains(document.activeElement) && document.activeElement;
+      clear(information); renderDetailsInformation(information, item);
+      if (focusedDetail) {
+        var controls = information.querySelectorAll('[data-nav]'), target = controls[0] || refresh;
+        for (var i = 0; i < controls.length; i++) {
+          if (focusedDetail.detailsFocusKey === controls[i].detailsFocusKey) { target = controls[i]; break; }
+        }
+        focus(target);
+      }
       var savedMetadata = item.extra && item.extra.metadata;
-      text(metadataStatus, t(savedMetadata && (savedMetadata.tmdb || savedMetadata.tvdb || savedMetadata.tvmaze || savedMetadata.wikimedia) ? 'Details from your provider and saved metadata.' : 'Details from your provider.'));
-    }).catch(function () { if (detailsCurrent(record)) text(metadataStatus, t('Details from your provider.')); });
+      text(metadataStatus, t(savedMetadata && (savedMetadata.tvdb || savedMetadata.tvmaze || savedMetadata.wikimedia) ? 'Details from your provider and saved metadata.' : 'Details from your provider.'));
+    }
+    paintDetails();
+    if (pending) {
+      text(metadataStatus, t('Loading provider details…'));
+      pending.then(function (updated) {
+        if (!detailsCurrent(record)) return;
+        item = updated || item; record.item = item; paintDetails();
+      }).catch(function () {
+        if (detailsCurrent(record)) text(metadataStatus, t('Could not refresh details.'));
+      });
+    }
     focus(primary); return record;
   }
+  function detailsDuration(item) { return item.info ? item.info.durationSeconds : item.durationSeconds; }
   function runtimeLabel(seconds) { return Number(seconds) > 0 ? Math.max(1, Math.round(Number(seconds) / 60)) + ' min' : ''; }
   function episodeNumberLabel(item) {
     return item.seasonNumber != null && item.episodeNumber != null
@@ -2268,14 +2601,19 @@
     var number = episodeNumberLabel(item); return number === item.title ? item.title : number + ', ' + item.title;
   }
   function updateSeriesProgress(record) {
-    if (!record.seriesProgress || !detailsCurrent(record)) return Promise.resolve();
+    if (!detailsCurrent(record)) return Promise.resolve();
+    if (!record.seriesProgress) {
+      selectDetailsSeason(record, null);
+      return Promise.resolve();
+    }
     var revision = ++record.seriesProgressRevision;
     return query('media.seriesProgress', {item:record.item,sourceId:record.sourceId}).then(function (data) {
       if (!detailsCurrent(record) || revision !== record.seriesProgressRevision || record.sourceId !== (view.source && view.source.id)) return;
       var latest = data.latestEpisode, position = data.latestPosition, next = data.complete ? null : data.nextEpisode;
       var scroll = record.scroll.scrollTop;
       record.seriesContinuation = next || null;
-      record.seriesResumeAllowed = data.resumeAllowed === true && !!position && !position.finished;
+      record.seriesHasResume = !!(latest && next && next.id === latest.id && position && position.position > 0 && !position.finished);
+      record.seriesResumeAllowed = data.resumeAllowed === true && record.seriesHasResume;
       record.seriesProgress.hidden = !latest || !position;
       text(record.seriesWatched, t('Watched episodes: {count}', {count:data.watchedCount || 0}));
       text(record.seriesLatest, latest ? t('Last watched: {episode}', {episode:episodeSummaryLabel(latest)}) : '');
@@ -2287,28 +2625,41 @@
       if (!next && document.activeElement === record.browseEpisodes) focus(record.primary);
       record.browseEpisodes.hidden = !next;
       record.scroll.scrollTop = scroll;
-    }).catch(function () {});
+      selectDetailsSeason(record, next || latest);
+    }).catch(function () {
+      if (detailsCurrent(record) && revision === record.seriesProgressRevision) selectDetailsSeason(record, null);
+    });
   }
   function detailsCurrent(record) {
     return !record.closed && record.request === view.request && record.profileId === (view.profile && view.profile.id) && (dialogs.indexOf(record) >= 0 || suspendedDetails && suspendedDetails.records.indexOf(record) >= 0);
   }
   function renderDetailsInformation(parent, item) {
-    var info = item.info || {}, rows = element('div', 'details-info-grid'), section = element('section', 'details-section');
+    var info = item.info || {}, rows = element('div', 'details-info-grid');
+    var grid = element('div', 'details-information'), section = element('section', 'details-section');
+    parent.appendChild(grid);
     function row(label, value) {
       if (Array.isArray(value)) value = value.join(', ');
       if (!value) return;
-      var node = element('div', 'details-info-row'); node.tabIndex = 0; node.setAttribute('data-nav', '');
+      var node = element('div', 'details-info-row'); node.tabIndex = 0; node.setAttribute('data-nav', ''); node.detailsFocusKey = label;
       node.appendChild(element('span', 'details-info-label', t(label))); node.appendChild(element('span', 'details-info-value', value)); rows.appendChild(node);
     }
-    row('Original title', info.originalTitle); row('Genres', info.genres); row('Director', info.directors); row('Creators', info.creators); row('Country', info.countries); row('Release date', info.releaseDate); row('Duration', runtimeLabel(info.durationSeconds || item.durationSeconds));
-    if (rows.children.length) { section.appendChild(element('h2', '', t('Information'))); section.appendChild(rows); parent.appendChild(section); }
+    if (item.kind === 'episode') {
+      row('Air date', info.airDate); row('Guest cast', info.guestCast); row('Crew', info.crew);
+      if (!rows.children.length) grid.appendChild(element('p', 'muted', t('No additional episode information.')));
+    } else {
+      row('Original title', info.originalTitle); row('Genres', info.genres); row('Director', info.directors); row('Creators', info.creators); row('Country', info.countries); row('Release date', info.releaseDate); row('Duration', runtimeLabel(detailsDuration(item)));
+      row('Screenplay', info.writers); row('Producers', info.producers); row('Awards won', info.awards);
+    }
+    if (rows.children.length) { section.appendChild(element('h2', '', t('Information'))); section.appendChild(rows); grid.appendChild(section); }
     if (info.cast && info.cast.length) {
-      var castSection = element('section', 'details-section'), cast = element('div', 'details-cast'); castSection.appendChild(element('h2', '', t('Cast')));
+      var castSection = element('section', 'details-section details-cast-section'), cast = element('div', 'details-cast'); castSection.appendChild(element('h2', '', t('Cast')));
       info.cast.forEach(function (person) {
         var node = element('div', 'details-person'); node.tabIndex = 0; node.setAttribute('data-nav', '');
-        if (person.photoUrl) image(person.photoUrl, 'details-person-photo', node);
+        node.detailsFocusKey = JSON.stringify([person.name, person.role]);
+        var portrait = element('span', 'details-person-portrait'); node.appendChild(portrait);
+        if (person.photoUrl) image(person.photoUrl, 'details-person-photo', portrait, null, person.photoFallbackUrls);
         node.appendChild(element('span', 'details-person-name', person.name)); if (person.role) node.appendChild(element('span', 'details-person-role', person.role)); cast.appendChild(node);
-      }); castSection.appendChild(cast); parent.appendChild(castSection);
+      }); castSection.appendChild(cast); grid.appendChild(castSection);
     }
     var metadata = item.extra && item.extra.metadata, tvmaze = metadata && metadata.tvmaze, wiki = metadata && metadata.wikimedia;
     var credits = [], shareAlike = ['CC BY-SA 4.0', 'https://creativecommons.org/licenses/by-sa/4.0/'];
@@ -2320,7 +2671,7 @@
     }
     if (tvmaze) {
       var id = Number(tvmaze.id);
-      credits.push([t('TVmaze metadata (formatting adapted)'), 'https://www.tvmaze.com' + (id > 0 && Math.floor(id) === id ? '/shows/' + id : '')], shareAlike);
+      credits.push([t('TVmaze metadata (formatting adapted)'), 'https://www.tvmaze.com' + (id > 0 && Math.floor(id) === id ? (item.kind === 'episode' ? '/episodes/' : '/shows/') + id : '')], shareAlike);
     }
     if (wiki) {
       if (/^Q[1-9]\d*$/.test(wiki.id)) credits.push([t('Wikidata'), 'https://www.wikidata.org/wiki/' + wiki.id]);
@@ -2328,7 +2679,7 @@
       commonsCredit(wiki, 'Wikimedia Commons');
       (info.cast || []).forEach(function (person) {
         var photo = wiki.cast_photos && wiki.cast_photos[person.name.toLowerCase()];
-        if (photo && person.photoUrl && photo.photo_url === person.photoUrl) commonsCredit(photo, person.name);
+        if (photo && photo.photo_url && (photo.photo_url === person.photoUrl || (person.photoFallbackUrls || []).indexOf(photo.photo_url) >= 0)) commonsCredit(photo, person.name);
       });
     }
     if (credits.length) {
@@ -2340,7 +2691,7 @@
           link.setAttribute('href', pair[1]);
           link.setAttribute('target', '_blank');
           link.setAttribute('rel', 'noopener noreferrer');
-          link.setAttribute('data-nav', '');
+          link.setAttribute('data-nav', ''); link.detailsFocusKey = pair[1];
         }
         attribution.appendChild(link);
       });
@@ -2353,13 +2704,24 @@
     ready.then(function (data) {
       if (!detailsCurrent(record)) return; loading.parentNode.removeChild(loading);
       var items = array(data);
-      updateSeriesProgress(record);
-      if (!items.length) { record.series.appendChild(element('p', 'details-empty', t('No episodes found'))); return; }
+      if (!items.length) {
+        record.series.appendChild(element('p', 'details-empty', t('No episodes found')));
+        return updateSeriesProgress(record);
+      }
+      var tabs = element('div', 'season-tabs'), panels = element('div', 'season-panels');
+      record.series.appendChild(tabs); record.series.appendChild(panels);
       items.forEach(function (season) {
         var section = {record:record,item:season,items:null,cursor:0,start:0,positions:Object.create(null),progressLoaded:Object.create(null),progressRevision:0};
-        section.node = element('div', 'season-section'); section.header = button(season.title, 'button season-button', function () { toggleDetailsSeason(section); }); section.header.detailsSeason = section;
-        section.header.setAttribute('aria-expanded', 'false'); section.rail = element('div', 'episode-rail'); section.rail.hidden = true;
-        section.node.appendChild(section.header); section.node.appendChild(section.rail); record.series.appendChild(section.node); record.seasons.push(section);
+        section.node = element('div', 'season-section'); section.node.hidden = true;
+        var title = season.seasonNumber != null && String(season.title || '').trim().toLowerCase() === 'season ' + season.seasonNumber ? t('Season {number}', {number:season.seasonNumber}) : season.title;
+        section.header = button(title, 'button season-button', function () { toggleDetailsSeason(section); }); section.header.detailsSeason = section;
+        section.header.setAttribute('aria-expanded', 'false');
+        var meta = element('div', 'season-meta');
+        section.summary = element('p', 'season-summary'); meta.appendChild(section.summary);
+        if (season.description) meta.appendChild(element('p', 'season-description', season.description));
+        section.rail = element('div', 'episode-rail'); section.rail.hidden = true;
+        section.node.appendChild(meta); section.node.appendChild(section.rail);
+        tabs.appendChild(section.header); panels.appendChild(section.node); record.seasons.push(section);
         section.rail.addEventListener('scroll', function () {
           if (!section.items || section.paintScheduled) return; section.paintScheduled = true;
           afterLoadingPaint().then(function () {
@@ -2369,20 +2731,73 @@
           });
         });
       });
-    }).catch(function (error) { if (detailsCurrent(record)) { loading.className = 'details-empty'; text(loading, message(error, t('No episodes found'))); } });
+      return updateSeriesProgress(record);
+    }).catch(function (error) { if (detailsCurrent(record) && loading.parentNode) { loading.className = 'details-empty'; text(loading, message(error, t('No episodes found'))); } });
   }
-  function toggleDetailsSeason(section) {
-    var expanded = section.header.getAttribute('aria-expanded') !== 'true';
-    section.header.setAttribute('aria-expanded', expanded ? 'true' : 'false'); section.rail.hidden = !expanded;
-    if (!expanded) { section.savedScroll = section.rail.scrollLeft; clear(section.rail); return; }
-    if (section.items) { renderEpisodeWindow(section, section.cursor, false); section.rail.scrollLeft = section.savedScroll || 0; return; }
+  function selectDetailsSeason(record, episode) {
+    if (!record.seasons.length || record.seasonChosen || record.activeSeason && !episode) return;
+    var preferred = episode && record.seasons.filter(function (section) { return section.item.id === episode.parentId; })[0];
+    var firstSeason = record.seasons.filter(function (section) { return section.item.seasonNumber === 1; })[0];
+    var section = preferred || firstSeason || record.seasons[0];
+    section.preferredEpisodeId = episode && episode.id;
+    if (record.activeSeason !== section) toggleDetailsSeason(section, true);
+    else if (selectDetailsEpisode(section)) {
+      renderEpisodeWindow(section, section.cursor, false);
+      section.rail.scrollLeft = section.cursor * 252;
+    }
+  }
+  function selectDetailsEpisode(section) {
+    if (!section.items || !section.preferredEpisodeId) return false;
+    var index = section.items.map(function (item) { return item.id; }).indexOf(section.preferredEpisodeId);
+    section.preferredEpisodeId = null;
+    if (index < 0 || index === section.cursor) return false;
+    section.cursor = index;
+    return true;
+  }
+  function toggleDetailsSeason(section, automatic) {
+    var record = section.record, active = record.activeSeason;
+    var enterRail = !automatic && document.activeElement === section.header;
+    var enterDefault = active === section && !record.seasonChosen && enterRail;
+    if (!automatic) record.seasonChosen = true;
+    if (active && !enterDefault) {
+      active.header.setAttribute('aria-expanded', 'false');
+      active.node.hidden = active.rail.hidden = true;
+      active.savedScroll = active.rail.scrollLeft;
+      clear(active.rail);
+      record.activeSeason = null;
+    }
+    if (active === section && !enterDefault) return;
+    record.activeSeason = section;
+    section.enterRail = enterRail;
+    section.header.setAttribute('aria-expanded', 'true');
+    section.node.hidden = section.rail.hidden = false;
+    function paint() {
+      if (!detailsCurrent(record) || record.activeSeason !== section) return;
+      var moveFocus = section.enterRail && document.activeElement === section.header;
+      var parts = [];
+      if (section.item.year) parts.push(section.item.year);
+      parts.push(t('Episodes: {count}', {count:section.items.length}));
+      text(section.summary, parts.join(' · '));
+      renderEpisodeWindow(section, section.cursor, moveFocus);
+      if (!moveFocus) section.rail.scrollLeft = section.savedScroll == null ? section.cursor * 252 : section.savedScroll;
+    }
+    if (section.items) { paint(); return; }
+    clear(section.rail);
+    var loading = element('p', 'details-loading', t('Loading…')); section.rail.appendChild(loading);
     if (section.loading) return;
-    section.loading = true; var loading = element('p', 'details-loading', t('Loading…')); section.rail.appendChild(loading);
+    section.loading = true;
     query('media.children', {item:section.item}).then(function (data) {
-      section.loading = false; if (!detailsCurrent(section.record)) return;
-      section.items = array(data); renderEpisodeWindow(section, 0, false);
-      updateSeriesProgress(section.record);
-    }).catch(function (error) { section.loading = false; if (detailsCurrent(section.record)) { text(loading, message(error, t('No episodes found'))); } });
+      section.loading = false; if (!detailsCurrent(record)) return;
+      section.items = array(data);
+      selectDetailsEpisode(section);
+      paint();
+      if (record.seriesProgress) updateSeriesProgress(record);
+    }).catch(function (error) {
+      section.loading = false;
+      if (!detailsCurrent(record) || record.activeSeason !== section) return;
+      clear(section.rail);
+      section.rail.appendChild(element('p', 'details-empty', message(error, t('No episodes found'))));
+    });
   }
   function renderEpisodeWindow(section, index, select) {
     var items = section.items || [], rail = section.rail, retained = document.activeElement, retainedIndex = retained && retained.detailsSeason === section ? retained.episodeIndex : null;
@@ -2391,12 +2806,12 @@
     spacer(section.start);
     items.slice(section.start, section.start + 12).forEach(function (item, offset) {
       var itemIndex = section.start + offset;
-      var card = button('', 'episode-card', function () { section.cursor = itemIndex; view.episodes = {parent:section.item,sourceId:section.record.sourceId}; chooseResume(item, section.record.sourceId, section.record); });
+      var card = button('', 'episode-card', function () { section.record.seasonChosen = true; section.cursor = itemIndex; view.episodes = {parent:section.item,sourceId:section.record.sourceId}; chooseResume(item, section.record.sourceId, section.record); });
       card.setAttribute('data-episode-index', String(itemIndex)); card.detailsSeason = section; card.episodeIndex = itemIndex;
-      card.addEventListener('focus', function () { section.cursor = itemIndex; });
-      var thumb = element('div', 'episode-thumb'), artwork = item.backdrop || item.poster || section.record.item.backdrop || section.record.item.poster;
-      if (artwork) image(artwork, 'episode-image', thumb); thumb.appendChild(element('span', 'episode-play', '▶'));
-      var duration = item.durationSeconds || item.info && item.info.durationSeconds; if (duration) thumb.appendChild(element('span', 'episode-runtime', runtimeLabel(duration))); card.appendChild(thumb);
+      card.addEventListener('focus', function () { section.record.seasonChosen = true; section.cursor = itemIndex; });
+      var thumb = element('div', 'episode-thumb'), artwork = item.backdrop || item.poster || section.item.backdrop || section.item.poster || section.record.item.backdrop || section.record.item.poster;
+      if (artwork) image(artwork, 'episode-image', thumb, item); thumb.appendChild(element('span', 'episode-play', '▶'));
+      var duration = detailsDuration(item); if (duration) thumb.appendChild(element('span', 'episode-runtime', runtimeLabel(duration))); card.appendChild(thumb);
       card.appendChild(element('span', 'episode-title', (item.episodeNumber ? item.episodeNumber + '. ' : '') + item.title));
       if (item.year) card.appendChild(element('span', 'episode-meta', item.year)); if (item.description) card.appendChild(element('span', 'episode-description', item.description));
       rail.appendChild(card); updateEpisodeProgress(card, section.positions[item.id]);
@@ -2459,15 +2874,29 @@
         section.cursor = next; var target = section.rail.querySelector('[data-episode-index="' + next + '"]'); if (target) focus(target); else renderEpisodeWindow(section, next, true); return true;
       }
       if (key === 38) { focus(section.header); return true; }
-      if (seasonIndex + 1 < seasons.length) { focus(seasons[seasonIndex + 1].header); return true; }
-    } else if (key === 40 && section.items && section.items.length && !section.rail.hidden) {
-      renderEpisodeWindow(section, section.cursor, true); return true;
+      var info = record.content.querySelector('.details-information');
+      var footer = record.content.querySelector('.details-footer');
+      focus((info && info.querySelector('[data-nav]')) || record.content.querySelector('.details-attribution a') ||
+        (footer && footer.querySelector('button')) || record.close);
+      return true;
+    } else {
+      if (key === 37 || key === 39) {
+        var adjacent = seasons[seasonIndex + (key === 37 ? -1 : 1)];
+        if (adjacent) focus(adjacent.header);
+        return true;
+      }
+      if (key === 40 && record.activeSeason === section && (section.loading || section.items && section.items.length)) {
+        record.seasonChosen = true;
+        if (section.loading) section.enterRail = true;
+        else renderEpisodeWindow(section, section.cursor, true);
+        return true;
+      }
     }
     return false;
   }
   function showChildren(parent, sourceId) {
     if (dialogs.length && dialogs[dialogs.length - 1].mediaDetails) {
-      var details = dialogs[dialogs.length - 1]; focus(details.seasons.length ? details.seasons[0].header : details.node.querySelector('.details-close')); return Promise.resolve();
+      var details = dialogs[dialogs.length - 1]; focus((details.activeSeason || details.seasons[0] || {}).header || details.close); return Promise.resolve();
     }
     var owner = dialogs.length ? dialogs[dialogs.length - 1] : null, request = view.request, screen = view.screen, player = view.player, playbackRequest = view.playbackRequest;
     var key = JSON.stringify([sourceId, parent.kind, parent.id]);
@@ -2497,24 +2926,47 @@
     }).catch(function (error) { if (current()) report(error); }).then(function () { if (childrenStart === start) childrenStart = null; });
     return start.promise;
   }
-  function chooseResume(item, sourceId, details) {
-    var ready = cap('resume') ? query('resume.get', { item: item, sourceId: sourceId }) : Promise.resolve({ allowed: false, position: 0 });
-    ready.then(function (resume) {
-      if (details && !detailsCurrent(details)) return;
-      function start(mode) { if (details) startDetailsPlayback(details, item, mode); else { closeAllDialogs(); playContent({ item: item, sourceId: sourceId, resumeMode: mode }); } }
-      if (resume.allowed && resume.position > 0) {
+  function chooseResume(item, sourceId, details, direct) {
+    var request = view.request, parent = dialogs[dialogs.length - 1], args = { item: item, sourceId: sourceId };
+    function current() { return request === view.request && dialogs[dialogs.length - 1] === parent && (!details || detailsCurrent(details)); }
+    function start(mode) {
+      if (!current()) return;
+      if (details) startDetailsPlayback(details, item, mode);
+      else { closeAllDialogs(); playContent({ item: item, sourceId: sourceId, resumeMode: mode }); }
+    }
+    var ready = cap('resume') ? query('resume.get', args) : Promise.resolve({ allowed: false, position: 0 });
+    return ready.then(function (resume) {
+      if (!current()) return;
+      if (!(resume.position > 0)) start('beginning');
+      else if (resume.allowed === true && direct) start('resume');
+      else if (resume.allowed === true) {
         optionDialog(t("Continue watching?"), [{ value: 'resume', label: t('Resume from {position}', { position: time(resume.position) }) }, { value: 'beginning', label: t("From start") }], 'resume', function (mode) {
           window.setTimeout(function () { start(mode); }, 0);
         });
-      } else start('beginning');
-    }).catch(report);
+      } else return query('settings.get').catch(function () { return {}; }).then(function (settings) {
+        if (current()) resumeSupporterDialog(item, resume, settings.supporterUrl, function () {
+          return query('settings.get', {refreshSupporter:true}).then(function (updated) {
+            return updated.autoSyncAllowed === true ? query('resume.get', args) : null;
+          });
+        }, start);
+      });
+    }).catch(function (error) { if (current()) report(error); });
   }
   function toggleFavorite(args, record) {
     return query('favorites.toggle', args).then(function (data) {
       var label = data.favorite ? t("Added to favorites.") : t("Removed from favorites."); if (record) text(record.error, label); else status(label);
       if (view.player) text(byId('player-favorite'), data.favorite ? t("♥ Favorites") : t("♡ Favorites"));
       if (view.screen === 'media' && view.mediaKind === 'favorites') query('favorites.list').then(function (rows) { view.favorites = array(rows); renderFavoriteItems(); }).catch(report);
-    }).catch(function (error) { if (record) text(record.error, message(error, t("Could not update favorites."))); else report(error); });
+    }).catch(function (error) { return favoriteError(error, record); });
+  }
+  function favoriteError(error, record, onAllowed) {
+    if (error && error.code === 'favorite_supporter_required') {
+      var request = view.request;
+      return query('settings.get').then(function (data) {
+        if (request === view.request && (!record || !record.closed)) supporterDialog(data.supporterUrl, onAllowed);
+      }).catch(report);
+    }
+    if (record) text(record.error, message(error, t('Could not update favorites.'))); else report(error);
   }
   function showGuide() {
     view.guideVisible = !usesLiveGuide();
@@ -2760,7 +3212,7 @@
     var request = view.request, read = view.settingsRead = (view.settingsRead || 0) + 1;
     clear(byId('settings-list')); text(byId('settings-profile'), view.profile ? view.profile.name : ''); status(t("Loading settings…"));
     function current() { return view.screen === 'settings' && request === view.request && read === view.settingsRead; }
-    Promise.all([query('settings.get'), refreshParental()]).then(function (data) {
+    Promise.all([query('settings.get', {includeSupporter:true}), refreshParental()]).then(function (data) {
       if (!current()) return;
       renderSettings(data[0], preferred); status('');
     }).catch(function (error) { if (current()) report(error); });
@@ -2803,40 +3255,148 @@
       }).then(function () { if (view.screen === 'settings' && request === view.request && read === view.settingsRead) showSettings('protected'); }).catch(report);
     });
     var profiles = settingsGroup(parent, 'Profiles & data');
+    var fields = array(data.fields).filter(function (field) { return field.type === 'select' && Array.isArray(field.options); });
+    var autoSync = fields.filter(function (field) { return field.key === 'autoCloudSync'; })[0];
+    fields = fields.filter(function (field) { return field.key !== 'autoCloudSync'; });
     var selectedLanguage = (view.languages.length ? view.languages : JSON.parse(core.appLanguages())).filter(function (row) { return row.code === view.languageCode; })[0];
     settingRow(profiles, 'language', '◎', t('Language'), selectedLanguage ? selectedLanguage.name : view.languageCode, function () { showLanguage(true); });
     if (cap('profiles')) settingRow(profiles, 'profiles', '○', t('Profiles'), null, function () { openProfiles(true); });
     if (cap('pairing')) {
-      var pairing = settingRow(profiles, 'cloud', '⇅', t('Link to cloud account'), null, function () { showPairing(false, 'settings'); });
+      var pairing = settingRow(profiles, 'cloud', '⇅', t('TVBro account'), null, function () { showPairing(false, 'settings'); });
       pairing.id = 'settings-pairing';
+      if (autoSync && data.autoSyncAllowed) addSettingField(profiles, autoSync);
+      else if (autoSync) settingRow(profiles, autoSync.key, '⇅', t('Automatic sync'), 'Supporter', function () {
+        supporterDialog(data.supporterUrl, function (updated) { renderSettings(updated, 'autoCloudSync'); });
+      });
     }
     if (cap('backupExport')) settingRow(profiles, 'backup-export', '↑', t('Export encrypted backup'), null, function () { backupFlow(true); });
     if (cap('backupImport')) settingRow(profiles, 'backup-import', '↓', t('Import encrypted backup'), null, function () { backupFlow(false); });
     settingRow(settingsGroup(parent, 'Help & information'), 'help', '?', t('Help & connection'), null, connectionHelp);
-    var fields = array(data.fields).filter(function (field) { return field.type === 'select' && Array.isArray(field.options); });
     if (fields.length) {
       var advanced = settingRow(parent, 'advanced', '⚙', t('Advanced settings'), null, function () {
         view.settingsAdvanced = !view.settingsAdvanced; renderSettings(data, 'advanced');
       });
       advanced.setAttribute('aria-expanded', view.settingsAdvanced ? 'true' : 'false');
     }
-    if (view.settingsAdvanced) fields.forEach(function (field) {
+    if (view.settingsAdvanced) fields.forEach(function (field) { addSettingField(parent, field); });
+    focusSetting(preferred);
+
+    function addSettingField(group, field) {
       var choices = field.options.map(function (option) {
         var labels = { auto: 'Auto', always: 'Always', off: 'Never' };
-        return { value: option.value, label: field.key === 'profilePickerStartup' ? t(labels[option.value] || option.label) : uiLabel(option.label) };
+        var optionLabel = field.key === 'profilePickerStartup' ? t(labels[option.value] || option.label) : uiLabel(option.label);
+        return { value: option.value, label: optionLabel };
       });
       var current = view.settings[field.key], selected = choices.filter(function (option) { return option.value === current; })[0];
-      settingRow(parent, field.key, '·', uiLabel(field.label), selected ? selected.label : t('Default'), function () {
+      var label = field.key === 'autoCloudSync' ? t('Automatic sync') : uiLabel(field.label);
+      settingRow(group, field.key, '·', label, selected ? selected.label : t('Default'), function () {
         var read = view.settingsRead;
-        optionDialog(uiLabel(field.label), choices, current, function (value) {
+        optionDialog(label, choices, current, function (value) {
           var settings = {}; settings[field.key] = value;
           return query('settings.set', {settings:settings}).then(function (updated) {
-            if (view.screen === 'settings' && read === view.settingsRead) renderSettings(updated, field.key);
+            if (view.screen === 'settings' && read === view.settingsRead) renderSettings(Object.assign({}, data, updated), field.key);
           });
         });
       });
+    }
+  }
+  function supporterQr(purchaseUrl, existing) {
+    var purchase = element('div');
+    purchase.appendChild(element('p', '', t(existing ? 'Assign an existing Supporter place to this device in the panel, then refresh access.'
+      : 'Scan to open the Supporter plans. After purchase, assign a place to this TV under Devices and refresh access here.')));
+    var qrData;
+    try { qrData = core.pairingQrDataUri(purchaseUrl); } catch (_) {}
+    if (qrData) {
+      var qr = element('img', 'pairing-qr supporter-qr');
+      qr.alt = t(existing ? 'Account panel QR code' : 'Supporter plans QR code'); qr.src = qrData; purchase.appendChild(qr);
+    }
+    purchase.appendChild(element('p', 'muted supporter-purchase-url', purchaseUrl));
+    return purchase;
+  }
+  function openSupporterQr(purchaseUrl, existing) {
+    var record = dialog(existing ? t('Manage existing access') : 'TVBro Supporter');
+    record.body.appendChild(supporterQr(existing ? purchaseUrl.replace(/\?billing=1$/, '') : purchaseUrl, existing));
+    focus(dialogButton(record, t('Back'), function () { closeDialog(false, record); }));
+  }
+  function resumeSupporterDialog(item, resume, purchaseUrl, refreshAccess, start) {
+    var position = time(resume.position), record = dialog(t('Resume from {position}', {position:position}));
+    record.node.classList.add('resume-supporter-dialog');
+    record.node.insertBefore(element('p', 'resume-supporter-brand', 'TVBro Supporter'), record.node.firstChild);
+    record.body.appendChild(element('p', '', t('Continue watching “{title}”.', {title:item.title})));
+    if (resume.duration > 0) {
+      var total = time(resume.duration), progress = element('progress', 'resume-supporter-progress');
+      progress.max = resume.duration; progress.value = Math.min(resume.position, resume.duration);
+      progress.setAttribute('aria-label', t('Saved position: {position} of {total}', {position:position,total:total}));
+      record.body.appendChild(progress);
+      var labels = element('p', 'resume-supporter-times muted');
+      labels.setAttribute('aria-hidden', 'true');
+      labels.appendChild(element('span', '', position)); labels.appendChild(element('span', '', total));
+      record.body.appendChild(labels);
+    }
+    record.body.appendChild(element('p', 'muted', t('Supporter also includes profile and favorites sync and recurring recordings on supported devices.')));
+    if (purchaseUrl) {
+      var price = element('p', 'resume-supporter-price');
+      price.appendChild(element('strong', '', t('5 devices · PLN 24.99/year')));
+      price.appendChild(element('span', 'muted', t('Plus applicable tax')));
+      record.body.appendChild(price);
+      dialogButton(record, t('See offer'), function () { openSupporterQr(purchaseUrl); }, true);
+    }
+    var beginning = dialogButton(record, t('Watch from beginning'), function () { closeDialog(false, record); start('beginning'); });
+    dialogButton(record, t('I already have Supporter'), function () {
+      var access = dialog(t('Check Supporter access'));
+      access.body.appendChild(element('p', 'muted', t('If you activated Supporter on this device, check access and return to the movie.')));
+      access.error.setAttribute('role', 'status');
+      var refresh = dialogButton(access, t('Check access'), function () {
+        if (access.saving) return;
+        access.saving = true;
+        text(access.error, t('Checking…'));
+        refreshAccess().then(function (updated) {
+          if (access.closed) return;
+          if (dialogs[dialogs.length - 1] !== access) { text(access.error, ''); return; }
+          if (updated && updated.allowed === true) {
+            closeDialog(false, access); closeDialog(false, record); start(updated.position > 0 ? 'resume' : 'beginning');
+          } else text(access.error, t('Supporter is not active on this device yet.'));
+        }).catch(function () {
+          if (!access.closed) text(access.error, t('Could not refresh Supporter access. Try again.'));
+        }).then(function () { access.saving = false; });
+      }, true);
+      if (purchaseUrl) dialogButton(access, t('Manage existing access'), function () { openSupporterQr(purchaseUrl, true); });
+      dialogButton(access, t('Back to options'), function () { closeDialog(false, access); focus(beginning); });
+      focus(refresh);
     });
-    focusSetting(preferred);
+    dialogButton(record, t('Close'), function () { closeDialog(false, record); });
+    focus(beginning);
+  }
+  function supporterDialog(purchaseUrl, onAllowed) {
+    if (dialogs.some(function (open) { return open.supporter; })) return;
+    var record = dialog(t('What Supporter unlocks'));
+    record.supporter = true;
+    record.body.appendChild(element('p', '', t('Save and manage your favorite channels, movies and series.')));
+    record.body.appendChild(element('p', '', t('Automatically sync your profile, settings and favorites across linked devices.')));
+    record.body.appendChild(element('p', '', t('Resume movies and series from your saved position.')));
+    record.body.appendChild(element('p', 'muted', t('Your saved favorites will be available when you activate Supporter.')));
+    var purchase;
+    if (purchaseUrl) dialogButton(record, t('Unlock Supporter'), function () {
+      if (purchase) return;
+      purchase = supporterQr(purchaseUrl);
+      record.body.appendChild(purchase);
+      focus(refresh);
+    }, true);
+    var refresh = dialogButton(record, t('Refresh access'), function () {
+      if (record.saving) return;
+      record.saving = true;
+      query('settings.get', {refreshSupporter:true}).then(function (updated) {
+        if (record.closed) return;
+        if (updated.autoSyncAllowed) {
+          closeDialog(false, record);
+          if (onAllowed) onAllowed(updated);
+        } else text(record.error, t('Supporter is not active on this device yet.'));
+      }).catch(function () {
+        if (!record.closed) text(record.error, t('Could not refresh Supporter access. Try again.'));
+      }).then(function () { record.saving = false; });
+    });
+    dialogButton(record, t('Back'), function () { closeDialog(false, record); });
+    focus(record.actions.firstChild);
   }
   function connectionHelp() {
     var record = dialog(t('Help & connection'));
@@ -2888,7 +3448,10 @@
       if (!code || view.pairingExpiresAt && Date.now() >= view.pairingExpiresAt) { pairingAction('start'); return; }
       query('pairing.status', { code: code }).then(function (claimed) {
         if (request !== view.pairingRequest || view.screen !== 'pairing' || document.hidden || code !== view.pairingCode) return;
-        if (claimed === true) { renderPairing({ paired: true }); return chooseCloudProfile(); }
+        if (claimed === true) {
+          renderPairing({ paired: true });
+          if (view.pairingOnboarding) return chooseCloudProfile();
+        }
       }).catch(function (error) {
         if (request !== view.pairingRequest || view.screen !== 'pairing' || code !== view.pairingCode) return;
         view.pairingRetryAt = Number(error.retryAt) || Date.now() + 5000;
@@ -2908,7 +3471,7 @@
     text(byId('pairing-title'), view.pairingOnboarding ? t("Download from cloud") : t("TVBro account"));
     text(byId('pairing-profile'), ''); showScreen('pairing'); pairingAction('get');
   }
-  function chooseCloudProfile() {
+  function chooseCloudProfile(transfer) {
     if (view.pairingBusy) return Promise.resolve();
     stopPairingWatch();
     var request = ++view.pairingRequest;
@@ -2921,15 +3484,28 @@
       view.pairingBusy = false; status(''); renderPairing(view.pairingState || {});
       var rows = array(data);
       function selectProfile(profile, record) {
-        var selected = view.pairingOnboarding ? Promise.resolve() : query('pairing.selectProfile', { profileId: profile.id });
-        return selected.then(function () {
-          if (request !== view.pairingRequest || view.screen !== 'pairing') return;
-          view.cloudProfile = profile; view.pairingReady = false;
-          text(byId('pairing-profile'), t('From panel: {profile}', { profile: profile.name })); if (record) closeDialog(false, record); renderPairing({ paired: true });
-          if (view.pairingOnboarding) return pairingAction('pull');
-        }).catch(function (error) { if (request === view.pairingRequest) { if (record) text(record.error, message(error, t("Could not select the profile."))); else report(error); } });
+        if (request !== view.pairingRequest || view.screen !== 'pairing') return;
+        if (record) closeDialog(false, record);
+        if (transfer) {
+          var download = transfer === 'pull', name = {profile:profile.name};
+          var description = download ? 'Download playlists, favorites and settings from “{profile}” to this device.'
+            : 'This replaces the source list, metadata settings, and favorites of the selected profile ({profile}) with the ones on this device. Anything in that profile that isn\'t on this device will be removed.';
+          confirmAction(t(download ? 'Download this profile?' : 'Push to panel?'), t(description, name), function () {
+            if (request !== view.pairingRequest || view.screen !== 'pairing') throw cancelled();
+            return query('pairing.' + transfer, {profileId:profile.id}).then(function (snapshot) {
+              if (request !== view.pairingRequest || view.screen !== 'pairing') return;
+              if (download) { view.source = null; applyBootstrap(snapshot); }
+              text(byId('pairing-profile'), t(download ? 'Downloaded “{profile}” from the panel.' : 'Uploaded to “{profile}” in the panel.', name));
+            });
+          }, true);
+          return;
+        }
+        view.cloudProfile = profile; view.pairingReady = false;
+        text(byId('pairing-profile'), t('From panel: {profile}', { profile: profile.name })); renderPairing({ paired: true });
+        return pairingAction('pull');
       }
       if (view.pairingOnboarding && rows.length === 1) return selectProfile(rows[0]);
+      if (transfer) focus(byId('pairing-' + transfer));
       var record = dialog(t("Panel profiles"), false, function () { ++view.pairingRequest; }), list = element('div', 'dialog-list');
       if (view.pairingOnboarding && rows.length) {
         record.body.appendChild(element('p', 'muted', t('Choose a profile. Its playlists and settings will be downloaded automatically.')));
@@ -2945,12 +3521,15 @@
   }
   function pairingAction(action) {
     if (view.pairingBusy) return Promise.resolve();
-    if ((action === 'pull' || action === 'push') && !view.cloudProfile) { chooseCloudProfile(); return Promise.resolve(); }
+    if (action === 'pull' || action === 'push') {
+      if (!view.pairingPaired) return Promise.resolve();
+      if (!view.pairingOnboarding) return chooseCloudProfile(action);
+      if (!view.cloudProfile) return chooseCloudProfile();
+    }
     stopPairingWatch();
-    var request = ++view.pairingRequest, onboarding = view.pairingOnboarding, wasWaiting = !!view.pairingCode;
+    var request = ++view.pairingRequest, onboarding = view.pairingOnboarding;
     view.pairingBusy = true; view.pairingDownloading = onboarding && action === 'pull';
-    view.pairingStage = action === 'pull' ? onboarding ? t('Downloading your profile…') : t('Downloading from panel…')
-      : action === 'push' ? t('Uploading to panel…') : action === 'start' ? t('Generating pairing code…') : t('Checking pairing…');
+    view.pairingStage = action === 'pull' ? t('Downloading your profile…') : action === 'start' ? t('Generating pairing code…') : t('Checking pairing…');
     renderPairing(view.pairingState || {});
     status(view.pairingStage);
     var ready = afterLoadingPaint().then(function () {
@@ -2972,9 +3551,8 @@
       }
       status(''); renderPairing(data || {});
       if (onboarding && action === 'pull') return continuePairing();
-      if (!onboarding && (action === 'pull' || action === 'unpair')) return refreshBootstrap().then(function () { renderSources(); });
-      if (view.pairingPaired && !view.cloudProfile && (onboarding || action === 'check' || wasWaiting)) return chooseCloudProfile();
-      if (onboarding && action === 'get' && !view.pairingPaired && !view.pairingCode && !data.error) return pairingAction('start');
+      if (onboarding && view.pairingPaired && !view.cloudProfile) return chooseCloudProfile();
+      if (action === 'get' && data && data.paired === false && !view.pairingCode && !data.error) return pairingAction('start');
     }).catch(function (error) {
       if (request !== view.pairingRequest || view.screen !== 'pairing') return;
       view.pairingBusy = false; view.pairingDownloading = false;
@@ -2994,14 +3572,19 @@
     if (data.panelLink || data.panelUrl || data.url) view.pairingUrl = data.panelLink || data.panelUrl || data.url;
     if (linked) { view.pairingCode = null; view.pairingExpiresAt = 0; view.pairingUrl = ''; }
     var pairingStatus = byId('pairing-status');
-    pairingStatus.className = 'muted' + (view.pairingBusy ? ' pairing-loading' : ''); pairingStatus.setAttribute('aria-busy', view.pairingBusy ? 'true' : 'false');
+    var connectedAccount = linked && !onboarding;
+    byId('pairing-view').setAttribute('data-onboarding', onboarding ? 'true' : 'false');
+    pairingStatus.className = 'muted' + (view.pairingBusy ? ' pairing-loading' : connectedAccount ? ' pairing-connected' : ''); pairingStatus.setAttribute('aria-busy', view.pairingBusy ? 'true' : 'false');
     text(pairingStatus, view.pairingBusy ? view.pairingStage
       : view.pairingReady ? t("Your profile, playlists and settings are downloaded. Continue to open your library.")
       : selected ? t(protectedProfile ? "Enter the profile PIN to download playlists and settings." : "Download the selected profile to open its playlists.")
       : data.message ? uiLabel(data.message)
       : linked ? t(onboarding ? "Choose the profile you want to download." : "This device is paired")
-      : t(view.pairingCode ? "Enter this code in the TVBro panel, then check the connection." : "Pair this device"));
+      : t(view.pairingCode && onboarding ? "Enter this code in the TVBro panel, then check the connection." : "Pair this device"));
+    byId('pairing-account-intro').hidden = byId('pairing-account-contents').hidden = linked || onboarding;
+    byId('pairing-connect').hidden = linked;
     byId('pairing-intro').hidden = linked || !view.pairingCode;
+    text(byId('pairing-intro'), t(onboarding ? 'Open the panel on your phone or computer, sign in, and enter this code under Devices:' : 'Scan the code or enter it under Devices in the panel.'));
     text(byId('pairing-code'), view.pairingCode || ''); text(byId('pairing-url'), view.pairingUrl || '');
     if (view.pairingCode && view.pairingUrl && view.pairingQrLink !== view.pairingUrl) {
       view.pairingQrLink = view.pairingUrl; view.pairingQrData = '';
@@ -3014,18 +3597,21 @@
     qr.hidden = !qrData;
     if (qrData) { if (qr.getAttribute('src') !== qrData) qr.src = qrData; } else qr.removeAttribute('src');
     byId('pairing-start').hidden = linked; text(byId('pairing-start'), view.pairingCode ? t("New pairing code") : t("Generate pairing code"));
-    byId('pairing-check').hidden = view.pairingReady || onboarding && linked;
-    byId('pairing-choose-profile').hidden = !linked || view.pairingReady;
+    byId('pairing-check').hidden = linked || !view.pairingCode;
+    byId('pairing-choose-profile').hidden = !linked || !onboarding || view.pairingReady;
     var pull = byId('pairing-pull');
     pull.hidden = !linked || view.pairingReady || onboarding && !selected;
     pull.className = 'button' + (selected ? ' button-primary' : '');
-    text(pull, t(onboarding ? protectedProfile ? "Enter PIN and download" : "Download profile" : "Download from panel"));
+    text(byId('pairing-pull-label'), t(onboarding ? protectedProfile ? "Enter PIN and download" : "Download profile" : "Download from panel"));
+    text(byId('pairing-pull-description'), onboarding ? '' : t('Choose a saved profile and download its playlists, favorites and settings to this device.'));
+    byId('pairing-transfers').hidden = pull.hidden;
+    byId('pairing-transfer-intro').hidden = byId('pairing-transfer-note').hidden = !connectedAccount;
     byId('pairing-continue').hidden = !onboarding || !view.pairingReady;
     byId('pairing-push').hidden = !linked || onboarding; byId('pairing-unpair').hidden = !linked || onboarding;
     var controls = byId('pairing-view').querySelectorAll('button');
     for (var i = 0; i < controls.length; i++) controls[i].disabled = view.pairingBusy && (controls[i].id !== 'pairing-back' || view.pairingDownloading);
     if (data.error) status(uiLabel(data.error), true);
-    if (!view.pairingBusy) focus(view.pairingReady ? byId('pairing-continue') : linked ? view.cloudProfile ? byId('pairing-pull') : byId('pairing-choose-profile') : view.pairingCode ? byId('pairing-check') : byId('pairing-start'));
+    if (!view.pairingBusy) focus(view.pairingReady ? byId('pairing-continue') : linked ? pull.hidden ? byId('pairing-choose-profile') : pull : view.pairingCode ? byId('pairing-check') : byId('pairing-start'));
     schedulePairingWatch();
   }
   function leavePairing() {
@@ -3033,7 +3619,8 @@
     stopPairingWatch();
     var target = view.pairingReady ? 'profiles' : view.pairingReturn;
     ++view.pairingRequest; view.pairingBusy = false; view.pairingOnboarding = false; view.pairingReady = false;
-    if (target === 'profiles') showProfiles(); else if (target === 'setup' && view.profile && !view.sources.length) showSetup(); else showSettings('cloud');
+    if (target === 'profile-location') showProfileLocation(byId('profile-location-cloud'));
+    else if (target === 'profiles') showProfiles(); else if (target === 'setup' && view.profile && !view.sources.length) showSetup(); else showSettings('cloud');
   }
   function continuePairing() {
     if (!view.pairingReady || view.pairingBusy) return;
@@ -3054,11 +3641,34 @@
       view.pairingBusy = false; renderPairing(view.pairingState || {}); report(error);
     });
   }
-  function move(key) {
+  function moveCategory(key, active, list, repeat) {
+    var pane = list.parentNode, live = view.screen === 'catalog';
+    var home = byId('show-home'), search = byId(live ? 'channel-search' : 'media-search');
+    if (live && key === 38 && active === search) { focus(home); return true; }
+    if (!active || !pane.contains(active)) return false;
+    var all = list.previousElementSibling.firstElementChild, towardContent = uiLanguage === 'ar' ? 37 : 39;
+    if (key === 38) {
+      if (active !== all) focus(active.previousElementSibling || all);
+      else if (live || !repeat) focus(live ? search : home);
+    } else if (key === 40) {
+      focus(active === all ? list.firstElementChild : active.nextElementSibling || (live ? all : null));
+    } else if (live || !repeat) {
+      if (key !== towardContent) focus(home);
+      else {
+        var target = pane.browseFocus;
+        if (!visible(target)) target = live ? firstLiveChannel() : byId('media-items').querySelector('button') || byId('media-retry');
+        focus(target);
+      }
+    }
+    return true;
+  }
+  function move(key, repeat) {
     var active = document.activeElement;
     if (moveSeries(key, active)) return;
     if (moveDetails(key, active)) return;
     if (moveGuideRow(key, active)) return;
+    var categoryList = !dialogs.length && !view.player && (view.screen === 'catalog' ? byId('category-list') : view.screen === 'media' && view.mediaKind !== 'favorites' && byId('media-categories'));
+    if (categoryList && moveCategory(key, active, categoryList, repeat)) return;
     var root = dialogs.length ? dialogs[dialogs.length - 1].node : view.player ? byId('player-chrome') : view.setupLoad ? byId('setup-progress') : view.screen === 'settings' ? byId('settings-view') : byId('app-shell');
     var nodes = root.querySelectorAll('[data-nav]');
     if (!dialogs.length && view.screen === 'settings') {
@@ -3091,7 +3701,13 @@
       var primary = key === 37 ? -dx : key === 39 ? dx : key === 38 ? -dy : dy;
       var secondary = key === 37 || key === 39 ? Math.abs(dy) : Math.abs(dx), next = primary + secondary * 3;
       if (primary > 2 && next < score) { best = node; score = next; }
-    } focus(best);
+    }
+    if (categoryList && best && best.hasAttribute('data-category-id') && key === (uiLanguage === 'ar' ? 39 : 37)) {
+      var pane = categoryList.parentNode;
+      if (active.classList.contains('media-card') || active.classList.contains('guide-channel') || active.classList.contains('channel-row')) pane.browseFocus = active;
+      best = pane.lastCategory || pane.querySelector('[aria-pressed="true"]');
+    }
+    focus(best);
   }
   function moveGuideRow(key, active) {
     if (dialogs.length || view.player || view.screen !== 'catalog' || !usesLiveGuide() || key !== 38 && key !== 40) return false;
@@ -3126,6 +3742,8 @@
   function clearMediaSearch() { window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null; byId('media-search').value = ''; view.mediaPage = 1; view.mediaSlice = 0; if (view.mediaKind === 'favorites') renderFavoriteItems(); else fetchMedia(); focus(byId('media-search')); }
   function back() {
     stopSeekHold();
+    if (dialogs.length && dialogs[dialogs.length - 1].followsPlayback && playerZapDigits) { cancelPlayerZap(); return; }
+    if (dialogs.length && dialogs[dialogs.length - 1].lockClose) return;
     if (dialogs.length) { closeDialog(true); return; }
     if (view.screen === 'language') { leaveLanguage(); return; }
     if (view.screen === 'pairing') { leavePairing(); return; }
@@ -3197,15 +3815,17 @@
       if (key === 37 || key === 39) { event.preventDefault(); adjustScrub(key === 37 ? -10 : 10); return; }
       if (key === 13 || key === 65376) { event.preventDefault(); if (!event.repeat) commitScrub(); return; }
     }
+    var channelPanel = dialogs[dialogs.length - 1];
+    if (channelPanel && !channelPanel.followsPlayback) channelPanel = null;
     if (!dialogs.length && view.player && key === 457) { event.preventDefault(); if (!event.repeat) { showChrome(true); focus(byId('play-pause')); } return; }
     if (view.player && playerChannels().length && (key === 458 || key === 10073) && (!dialogs.length || dialogs[dialogs.length - 1].playerChannels)) {
       event.preventDefault(); if (!event.repeat) { if (dialogs.length) closeDialog(true); else openPlayerChannels(); } return;
     }
-    if (!dialogs.length && view.player && playerChannels().length && key === 10190) { event.preventDefault(); if (!event.repeat) previousPlayerChannel(); return; }
-    if (!dialogs.length && view.player && playerChannels().length && (key >= 48 && key <= 57 || key >= 96 && key <= 105)) {
+    if ((!dialogs.length || channelPanel) && view.player && playerChannels().length && key === 10190) { event.preventDefault(); if (!event.repeat) previousPlayerChannel(); return; }
+    if ((!dialogs.length || channelPanel) && view.player && playerChannels().length && (key >= 48 && key <= 57 || key >= 96 && key <= 105)) {
       event.preventDefault(); if (!event.repeat) zapDigit(key >= 96 ? key - 96 : key - 48); return;
     }
-    if (!dialogs.length && view.player && view.channel && view.playingState.isLive && (key === 427 || key === 428 || key === 33 || key === 34)) {
+    if ((!dialogs.length || channelPanel) && view.player && view.channel && view.playingState.isLive && (key === 427 || key === 428 || key === 33 || key === 34)) {
       event.preventDefault(); zap(key === 427 || key === 33 ? 1 : -1); return;
     }
     if (!dialogs.length && view.player && (key === 10252 || key === 415 || key === 19)) {
@@ -3215,6 +3835,14 @@
     if (!dialogs.length && view.player && key === 413) { event.preventDefault(); stopPlayback(true); return; }
     if (!dialogs.length && view.player && (key === 412 || key === 417)) { event.preventDefault(); if (!event.repeat) startSeekHold(key, key === 412 ? -10 : 10); return; }
     if (key === 13 || key === 65376) {
+      if (channelPanel) {
+        event.preventDefault();
+        if (!event.repeat) {
+          if (playerZapPending || playerZapDigits) commitZap();
+          else channelPanel.activateSelected();
+        }
+        return;
+      }
       if (!dialogs.length && view.player && (playerZapPending || playerZapDigits)) { event.preventDefault(); if (!event.repeat) commitZap(); return; }
       event.preventDefault(); if (!dialogs.length && view.player && !view.chrome) { showChrome(true); focus(byId('play-pause')); return; }
       if (!dialogs.length && view.player && view.chrome && visible(active) && (active === byId('seek-back') || active === byId('seek-forward'))) {
@@ -3225,17 +3853,19 @@
     }
     if (key >= 37 && key <= 40) {
       event.preventDefault();
-      if (!dialogs.length && view.player && !view.chrome) {
+      var step = key === 38 ? -1 : key === 40 ? 1 : 0;
+      if (channelPanel) {
+        if (step) { cancelPlayerZap(); channelPanel.moveSelection(step); }
+      } else if (!dialogs.length && view.player && !view.chrome) {
         if (playerChannels().length) {
-          if (key === 38 || key === 40) zap(key === 38 ? 1 : -1);
-          else if (!event.repeat) { if (key === 37) openPlayerChannels(); else previousPlayerChannel(); }
+          if (!event.repeat || step) openPlayerChannels(true, step);
         } else if (key === 37 || key === 39) { if (!event.repeat) startSeekHold(key, key === 37 ? -10 : 10); }
         else { showChrome(true); focus(byId('play-pause')); }
       }
       else {
         if (view.screen === 'language' && !dialogs.length && key === 38 && active === byId('language-continue')) {
           var choices = byId('language-list'); focus(choices.querySelector('[aria-pressed="true"]') || choices.firstChild);
-        } else { if (view.player && !dialogs.length) showChrome(true); move(key); }
+        } else { if (view.player && !dialogs.length) showChrome(true); move(key, event.repeat); }
       }
     }
     if (key === 9 && dialogs.length) {
@@ -3265,8 +3895,10 @@
   window.addEventListener('online', refreshProfileListing);
   window.addEventListener('pagehide', function () { stopPairingWatch(); cancelPreviewIdleTimer(); cancelPlayerZap(); window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null; });
   document.addEventListener('blur', function (event) { if (event.target.hasAttribute && event.target.hasAttribute('data-editable')) { event.target.readOnly = true; event.target.classList.remove('is-editing'); } }, true);
-  bind('show-home', function () { showHome(); }); bind('show-sources', showSources); bind('show-settings', openSettings); bind('settings-back', leaveSettings);
+  bind('show-home', function () { showHome(view.screen === 'media' ? 'home-' + view.mediaKind : 'home-live'); }); bind('show-sources', showSources); bind('show-settings', openSettings); bind('settings-back', leaveSettings);
   bind('language-continue', function () { saveLanguage(uiLanguage); }); bind('language-back', leaveLanguage);
+  bind('profile-location-local', function () { profileForm(null); });
+  bind('profile-location-cloud', function () { showPairing(true, 'profile-location'); });
   bind('show-profiles', openProfiles);
   bind('add-profile', function () { profileForm(null); }); bind('manage-profiles', function () { view.manageProfiles = !view.manageProfiles; renderProfiles(); focus(byId('profile-list').querySelector('button')); });
   bind('download-cloud', function () { showPairing(true, 'profiles'); });
@@ -3304,7 +3936,7 @@
   bind('guide-now', function () { view.guideFrom = Date.now() - Date.now() % 1800000; fetchGuide(); });
   byId('guide-grid').addEventListener('scroll', onGuideScroll);
   byId('channel-list').addEventListener('scroll', onChannelListScroll);
-  bind('pairing-choose-profile', chooseCloudProfile);
+  bind('pairing-choose-profile', function () { chooseCloudProfile(); });
   bind('pairing-continue', continuePairing); bind('pairing-back', leavePairing); ['start', 'check', 'pull', 'push', 'unpair'].forEach(function (action) {
     bind('pairing-' + action, function () { if (action === 'unpair') confirmAction(t("Unpair this device?"), t("Downloaded sources and favorites will stay on this TV."), function () { return query('pairing.unpair').then(function (data) { view.pairingCode = null; view.cloudProfile = null; text(byId('pairing-profile'), ''); renderPairing(data || {}); return refreshBootstrap(); }); }); else pairingAction(action); });
   });

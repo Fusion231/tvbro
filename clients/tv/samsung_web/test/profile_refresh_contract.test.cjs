@@ -10,15 +10,16 @@ function fixture() {
   const remote = {id:'cloud',name:'Cloud',updated_at:'2026-11-01T00:00:00Z',pin:null};
   let sources = [{id:'source',kind:'m3u',label:'Original',fields:{playlistUrl:'https://provider.test/list.m3u'},settings:{}}];
   const calls = [];
-  const cloud = {configured:true,status:async()=>({paired:true,profileId:'cloud'}),query:async(action)=>{
+  const cloud = {configured:true,hasSession:()=>true,status:async()=>({paired:true,profileId:'cloud'}),query:async(action)=>{
     calls.push(action);
     if(action==='profiles.list') return [{...remote}];
     if(action==='profiles.select') return {};
+    if(action==='supporter.status') return {supported:true};
     if(action==='pull') return {profile:{...remote},sources:structuredClone(sources),favorites:[]};
     throw Error('Unexpected cloud action: '+action);
   }};
   const api = create({userState:storage,sourceStore:{read:()=>[]},cloud,
-    core:{showProfilePicker:mode=>mode!=='off',newSourceId:()=> 'local'},
+    core:{showProfilePicker:mode=>mode!=='off',newSourceId:()=> 'local',supporterActive:value=>JSON.parse(value).supported===true},
     validation:{validateSource:()=>null},player:{getCapabilities:()=>({})},
     transport:{capabilities:()=>({}),abort(){}},getState:()=>({}),stop:async()=>{}});
   return {api,storage,remote,cloud,calls,setSources:value=>{sources=value;}};
@@ -83,10 +84,11 @@ test('failed refresh preserves the saved profile and a later selection retries t
   assert.equal(selected.sources[0].label,'Recovered');
 });
 
-test('direct startup with the chooser disabled refreshes changed cloud sources before opening content', async t=>{
+test('direct startup refreshes changed cloud sources for a Supporter with auto sync enabled', async t=>{
   const kit=fixture();t.after(()=>kit.api.dispose());
   await kit.api.query('bootstrap');await kit.api.query('pairing.download',{profileId:'cloud'});
   await kit.storage.set('profile_picker_startup','off');
+  await kit.api.query('settings.set',{settings:{autoCloudSync:true}});
   kit.remote.updated_at='2026-11-13T00:00:00Z';
   kit.setSources([{id:'source',kind:'m3u',label:'Startup update',fields:{playlistUrl:'https://provider.test/new.m3u'},settings:{}}]);
   const boot=await kit.api.query('bootstrap');

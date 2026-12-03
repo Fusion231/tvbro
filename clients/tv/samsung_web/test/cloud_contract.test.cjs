@@ -152,6 +152,17 @@ test('supporter API coalesces bursts, caches sequential reads and expires grants
   assert.equal(kit.calls.length,afterUnpair+1);
 });
 
+test('refresh access reads a newly assigned Supporter grant immediately', async () => {
+  let supported = false;
+  const kit = fixture(() => ({body:{supported, valid_until:'2099-01-01T00:00:00Z'}}),
+    {state:authenticatedState()});
+  assert.equal((await kit.api.query('supporter.status')).supported, false);
+  supported = true;
+  assert.equal((await kit.api.query('supporter.status', {refresh:true})).supported, true);
+  assert.equal((await kit.api.query('supporter.status')).supported, true);
+  assert.equal(kit.calls.length, 2);
+});
+
 test('pairing status coalesces automatic and manual checks and respects canonical Retry-After', async () => {
   let now=Date.now();
   const kit=fixture(()=>({status:429,headers:{'retry-after':'120'},body:{message:'slow down'}}),{state:authenticatedState(),now:()=>now});

@@ -44,6 +44,7 @@ import com.gchofficial.iptvs.player.SeekBurst
 import com.gchofficial.iptvs.player.PlayerBackAction
 import com.gchofficial.iptvs.player.PlayerBackGuard
 import com.gchofficial.iptvs.player.PlayerStrings
+import com.gchofficial.iptvs.player.playerText
 import com.gchofficial.iptvs.player.playbackErrorMessage
 import com.gchofficial.iptvs.player.PlayerMenu
 import com.gchofficial.iptvs.player.PlayerScreen
@@ -51,6 +52,7 @@ import com.gchofficial.iptvs.player.PlayerUiState
 import com.gchofficial.iptvs.player.QuickListState
 import com.gchofficial.iptvs.player.ReconnectPolicy
 import com.gchofficial.iptvs.player.LiveReconnectBudget
+import com.gchofficial.iptvs.player.MultiViewHandoffGuard
 import com.gchofficial.iptvs.player.ResolveAgainReply
 import com.gchofficial.iptvs.player.ResolveGate
 import com.gchofficial.iptvs.player.SharedEngine
@@ -78,6 +80,9 @@ import org.json.JSONArray
 class HdrPlayerActivity : ComponentActivity() {
     private var providerStreamWarning: AlertDialog? = null
     private var providerStreamWarningResult: ((Boolean) -> Unit)? = null
+    private var favoriteRequestInFlight = false
+    private var favoriteSupporterOffer: AlertDialog? = null
+    private var favoriteAfterSupporter: Boolean? = null
 
     fun confirmProviderStreamWarning(args: Map<*, *>, result: (Boolean) -> Unit) {
         val title = (args["title"] as? String)?.takeIf { it.isNotBlank() }
@@ -242,6 +247,10 @@ class HdrPlayerActivity : ComponentActivity() {
     // finish path can restore the existing MainActivity task first.
     private var enteredPip = false
     private var inactivityReset = false
+    private val multiViewHandoff = MultiViewHandoffGuard()
+    private var multiViewSnapshotPositionMs: Long? = null
+    private var multiViewSnapshotDurationMs: Long? = null
+    private var multiViewCloseRequested = false
 
     /**
      * TV remotes and three-button navigation arrive as key events. Consume both
@@ -310,10 +319,11 @@ class HdrPlayerActivity : ComponentActivity() {
         ) {
             zapDigitsPendingOptimistic = false
         }
-        if (decision.action == ZapKeyAction.OpenList) {
-            zapQuickListOpenOptimistic = true
-        } else if (decision.action == ZapKeyAction.CloseList) {
-            zapQuickListOpenOptimistic = false
+        when (decision.action) {
+            ZapKeyAction.OpenList, ZapKeyAction.ArrowUp, ZapKeyAction.ArrowDown,
+            ZapKeyAction.ArrowLeft, ZapKeyAction.ArrowRight -> zapQuickListOpenOptimistic = true
+            ZapKeyAction.CloseList -> zapQuickListOpenOptimistic = false
+            else -> Unit
         }
         decision.command?.let { sendZap(it) }
         return true
@@ -329,6 +339,33 @@ class HdrPlayerActivity : ComponentActivity() {
     /** Outbound half of the zap wire contract (see `MainActivity.requestZap`). */
     private fun sendZap(command: String) {
         MainActivity.instance?.get()?.requestZap(command)
+    }
+
+    private fun toggleFavorite() {
+        if (favoriteRequestInFlight || favoriteSupporterOffer != null) return
+        val main = MainActivity.instance?.get() ?: return
+        val openId = intent.getLongExtra("nativeOpenId", 0L)
+        val session = settingsSession
+        val wanted = !uiState.isFavorite
+        favoriteRequestInFlight = true
+        main.requestFavorite(openId, wanted) { saved ->
+            favoriteRequestInFlight = false
+            if (isFinishing || isDestroyed || session != settingsSession ||
+                openId != intent.getLongExtra("nativeOpenId", 0L) || saved == null) return@requestFavorite
+            uiState.isFavorite = saved
+            if (wanted != saved) {
+                favoriteSupporterOffer = AlertDialog.Builder(this)
+                    .setTitle(playerText("Favorites require Supporter"))
+                    .setMessage(playerText("Supporter unlocks access to your favorites."))
+                    .setPositiveButton(playerText("Unlock Supporter")) { _, _ ->
+                        favoriteAfterSupporter = wanted
+                        finish()
+                    }
+                    .setNegativeButton(playerText("Back"), null)
+                    .setOnDismissListener { favoriteSupporterOffer = null }
+                    .show()
+            }
+        }
     }
 
     /** One press closes one layer: menu, info, controls, then Activity. */
@@ -554,6 +591,7 @@ class HdrPlayerActivity : ComponentActivity() {
         // unused/absent for our purposes on most TVs. That's a platform limitation, not a bug:
         // the button below simply won't show on devices that report the feature missing.
         uiState.supportsPip = supportsPip()
+        uiState.showMultiView = intent.getBooleanExtra(EXTRA_SHOW_MULTIVIEW, false) && !uiState.isLive
         // Favorite toggle (live only): seeded from the Dart store, read back on
         // exit (see finish) so the channel list reflects it on return.
         // Opens on the mode Dart is already in (the user's stored choice, or a
@@ -912,7 +950,7 @@ class HdrPlayerActivity : ComponentActivity() {
 
     /** Commit a resolved episode into this Activity and renderer, never a new route. */
     fun replaceMedia(args: Map<*, *>): Boolean {
-        if (!::uiState.isInitialized || isFinishing || isDestroyed || uiState.isLive) return false
+        if (!::uiState.isInitialized || isFinishing || isDestroyed || uiState.isLive || multiViewHandoff.isPending) return false
         val currentOpenId = intent.getLongExtra("nativeOpenId", 0L)
         val expected = (args["expectedNativeOpenId"] as? Number)?.toLong()
         if (expected != null && expected != currentOpenId) return false
@@ -955,6 +993,9 @@ class HdrPlayerActivity : ComponentActivity() {
         intent.putExtra(EXTRA_URL, url)
         intent.putExtra(EXTRA_TITLE, args["title"] as? String ?: nextId)
         intent.putExtra(EXTRA_CURRENT_EPISODE_ID, nextId)
+        val nextShowMultiView = args["showMultiView"] as? Boolean
+            ?: intent.getBooleanExtra(EXTRA_SHOW_MULTIVIEW, false)
+        intent.putExtra(EXTRA_SHOW_MULTIVIEW, nextShowMultiView)
         intent.putStringArrayListExtra(EXTRA_HEADER_KEYS, ArrayList(headers.keys))
         intent.putStringArrayListExtra(EXTRA_HEADER_VALUES, ArrayList(headers.values))
         intent.putStringArrayListExtra(EXTRA_SUBTITLE_URLS, ArrayList(subtitles.map { it.url }))
@@ -984,6 +1025,7 @@ class HdrPlayerActivity : ComponentActivity() {
         }
         uiState.currentEpisodeId = nextId
         uiState.episodes = nextEpisodes
+        uiState.showMultiView = nextShowMultiView && !uiState.isLive
         uiState.episodesOpen = false
         uiState.openMenu = PlayerMenu.None
         uiState.positionMs = resumeMs
@@ -1744,7 +1786,12 @@ class HdrPlayerActivity : ComponentActivity() {
         onSeekTo = {
             seekJob?.cancel()
             seekBurst.clear()
-            if (uiState.dvrActive) sendDvr("seek", it) else engine?.seekTo(it)
+            if (uiState.dvrActive) {
+                sendDvr("seek", it)
+            } else {
+                uiState.positionMs = it.coerceAtLeast(0L)
+                engine?.seekTo(it)
+            }
         },
         onSeekBy = {
             if (uiState.isLive && uiState.dvrAvailable) {
@@ -1790,19 +1837,7 @@ class HdrPlayerActivity : ComponentActivity() {
                 }
             }
         },
-        // Toggled locally **and** reported straight away.
-        //
-        // The close-time `RESULT_FAVORITE` stays — it is the only report
-        // guaranteed to survive a kill — but it can only describe one channel,
-        // and zapping means the star may be pressed on a channel this session
-        // has since left. Dart applies both to whichever channel is current
-        // when it hears them, and an absolute set is idempotent, so the two
-        // cannot disagree.
-        onToggleFavorite = {
-            val next = !uiState.isFavorite
-            uiState.isFavorite = next
-            sendZap(if (next) "favorite:1" else "favorite:0")
-        },
+        onToggleFavorite = { toggleFavorite() },
         onBack = { finish() },
         onEnterPip = { enterPip() },
         onZapCommand = { sendZap(it) },
@@ -1823,7 +1858,65 @@ class HdrPlayerActivity : ComponentActivity() {
                 ))
             }
         },
+        onContinueInMultiView = { continueInMultiView() },
     )
+
+    private fun continueInMultiView() {
+        if (!::uiState.isInitialized) return
+        val openId = intent.getLongExtra("nativeOpenId", 0L)
+        if (!multiViewHandoff.begin(
+                openId,
+                allowed = uiState.showMultiViewButton && !inactivityReset && !isFinishing && !isDestroyed &&
+                    !episodeSwitchPending && !episodeSelectionInFlight,
+            )
+        ) return
+
+        uiState.showMultiView = false
+        flushPendingSeek()
+        engine?.syncProgress()
+        reportVodProgress(flush = true)
+        multiViewSnapshotPositionMs = uiState.positionMs.coerceAtLeast(0L)
+        multiViewSnapshotDurationMs = uiState.durationMs.coerceAtLeast(0L)
+
+        val active = engine
+        if (active == null) {
+            completeMultiViewHandoff(openId)
+            return
+        }
+        active.stop()
+        whenTransportStopped(
+            onStopped = { completeMultiViewHandoff(openId) },
+            onTimeout = {
+                if (multiViewHandoff.mayComplete(
+                        openId,
+                        currentOpenId = intent.getLongExtra("nativeOpenId", 0L),
+                        inactivityReset = inactivityReset,
+                        finishing = isFinishing || isDestroyed,
+                    )
+                ) {
+                    logNative("MultiView stop timed out; releasing native engine")
+                    runCatching { active.release() }
+                    if (engine === active) {
+                        engine = null
+                        engineState.value = null
+                    }
+                    completeMultiViewHandoff(openId)
+                }
+            },
+        )
+    }
+
+    private fun completeMultiViewHandoff(openId: Long) {
+        if (!multiViewHandoff.mayComplete(
+                openId,
+                currentOpenId = intent.getLongExtra("nativeOpenId", 0L),
+                inactivityReset = inactivityReset,
+                finishing = isFinishing || isDestroyed,
+            )
+        ) return
+        multiViewCloseRequested = true
+        finish()
+    }
 
     private fun reportVodProgress(flush: Boolean = false) {
         if (!::uiState.isInitialized || engine == null) return
@@ -2034,6 +2127,8 @@ class HdrPlayerActivity : ComponentActivity() {
     fun finishForInactivity() {
         if (isFinishing) return
         inactivityReset = true
+        multiViewHandoff.cancel()
+        multiViewCloseRequested = false
         // An episode menu selection belongs to the old session too.
         selectedEpisodeId = null
         if (MainActivity.instance?.get() == null) {
@@ -2043,8 +2138,13 @@ class HdrPlayerActivity : ComponentActivity() {
     }
 
     override fun finish() {
-        completeProviderStreamWarning(false)
-        reportVodProgress(flush = true)
+        val handoffPosition = multiViewSnapshotPositionMs
+        if (handoffPosition == null) {
+            reportVodProgress(flush = true)
+        } else if (::uiState.isInitialized) {
+            uiState.positionMs = handoffPosition
+            uiState.durationMs = multiViewSnapshotDurationMs ?: 0L
+        }
         startupWaitingForFrame.value = false
         clearStartupDrawObserver()
         startupChromeDeadline?.cancel()
@@ -2061,16 +2161,14 @@ class HdrPlayerActivity : ComponentActivity() {
             var hasResult = false
             selectedEpisodeId?.let { result.putExtra(RESULT_SELECTED_EPISODE_ID, it) }
             if (!uiState.isLive) {
-                result.putExtra(RESULT_POSITION_MS, uiState.positionMs)
-                result.putExtra(RESULT_DURATION_MS, uiState.durationMs)
+                result.putExtra(RESULT_POSITION_MS, multiViewSnapshotPositionMs ?: uiState.positionMs)
+                result.putExtra(RESULT_DURATION_MS, multiViewSnapshotDurationMs ?: uiState.durationMs)
+                if (multiViewCloseRequested && !inactivityReset) {
+                    result.putExtra(RESULT_OPEN_MULTIVIEW, true)
+                }
                 hasResult = true
             }
-            // Report the final favorite state (live or VOD) so Dart can persist
-            // it — this is the only channel back to the store from this Activity.
-            if (uiState.canFavorite) {
-                result.putExtra(RESULT_FAVORITE, uiState.isFavorite)
-                hasResult = true
-            }
+            favoriteAfterSupporter?.let { result.putExtra(RESULT_FAVORITE_AFTER_SUPPORTER, it) }
             // The aspect the user left the player in, so the choice outlives
             // this Activity — Dart persists it per source. Reported for VOD
             // too, unlike the favorite: framing is a property of the source,
@@ -2138,6 +2236,7 @@ class HdrPlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         AppSession.activityDestroyed(this, this, isChangingConfigurations)
         completeProviderStreamWarning(false)
+        favoriteSupporterOffer?.dismiss()
         seekJob?.cancel()
         seekBurst.clear()
         startupWaitingForFrame.value = false
@@ -2259,6 +2358,7 @@ class HdrPlayerActivity : ComponentActivity() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_APP_LANGUAGE = "app_language"
         const val EXTRA_IS_LIVE = "is_live"
+        const val EXTRA_SHOW_MULTIVIEW = "show_multi_view"
         const val EXTRA_EPISODES = "episodes"
         const val EXTRA_OPEN_STARTED_AT_MS = "open_started_at_ms"
         const val EXTRA_EPISODES_TOKEN = "episodes_token"
@@ -2300,11 +2400,12 @@ class HdrPlayerActivity : ComponentActivity() {
         const val EXTRA_IS_FAVORITE = "is_favorite"
         const val EXTRA_ZAP_ENABLED = "zap_enabled"
 
-        /** Result extras: final position/duration + favorite, for the Dart stores. */
+        /** Result extras for the Flutter route. */
         const val RESULT_POSITION_MS = "position_ms"
         const val RESULT_INACTIVITY_RESET = "inactivity_reset"
         const val RESULT_DURATION_MS = "duration_ms"
-        const val RESULT_FAVORITE = "favorite"
+        const val RESULT_OPEN_MULTIVIEW = "openMultiView"
+        const val RESULT_FAVORITE_AFTER_SUPPORTER = "favoriteAfterSupporter"
         const val RESULT_ASPECT = "aspect"
         const val RESULT_SELECTED_EPISODE_ID = "selected_episode_id"
 

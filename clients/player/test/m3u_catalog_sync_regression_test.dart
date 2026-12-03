@@ -107,6 +107,28 @@ void main() {
         );
         expect((await db.readChannels(source.id)).single.name, 'Channel 2');
 
+        replacement = '#EXTM3U\n'
+            '#EXTINF:-1 group-title="Z Sports",First\n'
+            'http://example.invalid/live/first.ts\n'
+            '#EXTINF:-1 group-title="A News",Second\n'
+            'http://example.invalid/live/second.ts\n';
+        final freshOrder = await repo.load(forceRefresh: true);
+        final cachedOrder = await repo.load();
+        expect(freshOrder.categories.map((c) => c.title), ['Z Sports', 'A News']);
+        expect(cachedOrder.categories.map((c) => c.title), ['Z Sports', 'A News']);
+
+        replacement = '#EXTM3U\n'
+            '#EXTINF:-1,Before\nhttp://example.invalid/live/before.ts\n'
+            '#EXTINF:-1,Dangling middle\n'
+            '#EXTINF:-1,After\nhttp://example.invalid/live/after.ts\n'
+            '#EXTINF:-1,Serial 1x02\nhttp://example.invalid/fixture/episode\n'
+            '#EXTINF:-1,Dangling last\n';
+        await repo.synchronizeCatalog(forceRefresh: true);
+        expect((await db.readChannels(source.id)).map((row) => row.name), [
+          'Before', 'After',
+        ]);
+        expect((await repo.loadMedia(ContentKind.series)).items.single.title, 'Serial');
+
         replacement = '#EXTM3U\n';
         await repo.synchronizeCatalog(forceRefresh: true);
         expect(await db.readChannels(source.id), isEmpty);

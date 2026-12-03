@@ -32,6 +32,21 @@
           <button id="language-continue" class="button button-primary" data-nav type="button"><span>Continue</span><span class="language-arrow" aria-hidden="true">→</span></button>
         </div>
       </section>
+      <section id="profile-location-view" class="profile-location-view" data-screen="profile-location" aria-labelledby="profile-location-title" hidden>
+        <h1 id="profile-location-title">Where do you want to set up your profile?</h1>
+        <div class="profile-location-choices">
+          <button id="profile-location-local" class="profile-location-card" data-nav type="button">
+            <svg class="profile-location-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+            <span class="profile-location-label">On this TV</span>
+            <span class="profile-location-description">Add a profile and playlist using your remote.</span>
+          </button>
+          <button id="profile-location-cloud" class="profile-location-card" data-nav type="button">
+            <svg class="profile-location-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 18a4.5 4.5 0 1 1 .8-8.9 5.5 5.5 0 0 1 10.6 1.4 3.8 3.8 0 0 1-.2 7.5Z"/></svg>
+            <span class="profile-location-label">In the cloud</span>
+            <span class="profile-location-description">Set up your profile in the panel on your phone or computer.</span>
+          </button>
+        </div>
+      </section>
       <section id="profiles-view" class="profiles-view" data-screen="profiles" hidden>
         <h1>Who is watching?</h1>
         <p id="profiles-message" class="muted">Choose a profile to continue</p>
@@ -87,7 +102,7 @@
 
       <section id="catalog-view" class="catalog-view" data-screen="catalog" aria-label="Live TV" hidden>
         <div class="catalog-columns">
-          <aside class="category-panel"><h2>Categories</h2><div id="category-list" class="category-list"></div></aside>
+          <aside class="category-panel"><h2>Channel groups</h2><div class="category-pinned"></div><div id="category-list" class="category-list"></div></aside>
           <div class="live-content">
         <div class="catalog-toolbar">
           <div class="catalog-title"><p class="eyebrow">LIVE</p><h1 id="source-title">Channels</h1></div>
@@ -111,8 +126,8 @@
       </section>
 
       <section id="media-view" class="media-view" data-screen="media" hidden>
-        <div class="catalog-columns"><aside class="category-panel"><h2>Categories</h2><div id="media-categories" class="category-list"></div></aside><div class="media-content">
         <div class="catalog-toolbar"><div class="catalog-title"><p class="eyebrow" id="media-kind-label">Movies</p><h1 id="media-title">Movies</h1></div><div class="search-field"><label for="media-search">Search catalogue</label><div class="search-row"><input id="media-search" type="search" data-nav data-editable readonly autocomplete="off" placeholder="Title"><button id="clear-media-search" class="button" data-nav type="button" aria-label="Clear search" hidden>×</button></div></div><button id="media-lock-category" class="button toolbar-button" type="button" data-nav hidden>Lock / unlock category</button></div>
+        <div class="catalog-columns"><aside class="category-panel"><h2>Categories</h2><div class="category-pinned"></div><div id="media-categories" class="category-list"></div></aside><div class="media-content">
         <section class="media-panel"><section id="media-history" class="continue-section" hidden><h2>Continue watching</h2><div id="media-history-list" class="poster-rail"></div></section><div id="media-items" class="media-grid"></div><p id="media-empty" class="empty-state" hidden>No items match</p><p id="media-loading" class="muted media-loading" role="status" aria-live="polite" hidden>Loading…</p><button id="media-retry" class="button" type="button" data-nav hidden>Retry</button><div id="media-pagination" class="pagination"><button id="media-previous" class="button" type="button" data-nav>Previous</button><span id="media-page" class="muted"></span><button id="media-next" class="button" type="button" data-nav>Next</button></div></section></div></div>
       </section>
 
@@ -127,7 +142,48 @@
         </div>
         <div class="settings-keys" aria-hidden="true"><span>Arrows — choose</span><span>OK — open</span><span>Back — return</span></div>
       </section>
-      <section id="pairing-view" class="pairing-view" data-screen="pairing" hidden><h1 id="pairing-title">TVBro account</h1><p id="pairing-intro" class="muted">Open the panel on your phone or computer, sign in, and enter this code under Devices:</p><p id="pairing-status" class="muted"></p><div id="pairing-card" class="pairing-card" hidden><div><div id="pairing-code" class="pairing-code" dir="ltr"></div><p id="pairing-url"></p></div><img id="pairing-qr" class="pairing-qr" alt="QR code that opens the panel with this pairing code filled in" hidden></div><p id="pairing-profile" class="muted"></p><div class="dialog-actions"><button id="pairing-start" class="button button-primary" data-nav type="button">Generate pairing code</button><button id="pairing-check" class="button" data-nav type="button">Check connection</button><button id="pairing-choose-profile" class="button" data-nav type="button" hidden>Choose a profile</button><button id="pairing-pull" class="button" data-nav type="button" hidden>Download from panel</button><button id="pairing-continue" class="button button-primary" data-nav type="button" hidden>Continue</button><button id="pairing-push" class="button" data-nav type="button" hidden>Push to panel</button><button id="pairing-unpair" class="button" data-nav type="button" hidden>Unpair this device</button><button id="pairing-back" class="button" data-nav type="button">Back</button></div></section>
+      <section id="pairing-view" class="pairing-view" data-screen="pairing" aria-labelledby="pairing-title" hidden>
+        <h1 id="pairing-title">TVBro account</h1>
+        <div id="pairing-account-intro" hidden>
+          <h2>Connect this device to your account</h2>
+          <p class="muted">Take your profile to other devices.</p>
+        </div>
+        <p id="pairing-status" class="muted" role="status"></p>
+        <div class="pairing-columns">
+          <div id="pairing-connect">
+            <p id="pairing-intro" class="muted"></p>
+            <div id="pairing-card" class="pairing-card" hidden>
+              <div><div id="pairing-code" class="pairing-code" dir="ltr"></div><p id="pairing-url"></p></div>
+              <img id="pairing-qr" class="pairing-qr" alt="QR code that opens the panel with this pairing code filled in" hidden>
+            </div>
+            <div class="dialog-actions">
+              <button id="pairing-start" class="button button-primary" data-nav type="button">Generate pairing code</button>
+              <button id="pairing-check" class="button" data-nav type="button">Check connection</button>
+            </div>
+          </div>
+          <div id="pairing-account-contents" class="pairing-card" hidden>
+            <p class="pairing-disconnected">Device not connected</p>
+            <h3>What you can transfer</h3>
+            <ul class="muted"><li>Playlists</li><li>Favorites</li><li>Profile settings</li></ul>
+          </div>
+        </div>
+        <p id="pairing-transfer-intro" class="muted" hidden>Choose which way to transfer your profile data.</p>
+        <div id="pairing-transfers" class="pairing-columns" hidden>
+          <button id="pairing-pull" class="button" data-nav type="button" aria-labelledby="pairing-pull-label" aria-describedby="pairing-pull-description" hidden><span id="pairing-pull-label">Download from panel</span><span id="pairing-pull-description" class="pairing-transfer-description muted"></span></button>
+          <button id="pairing-push" class="button" data-nav type="button" aria-labelledby="pairing-push-label" aria-describedby="pairing-push-description" hidden>
+            <span id="pairing-push-label">Upload from this device</span>
+            <span id="pairing-push-description" class="pairing-transfer-description muted">Save playlists, favorites and settings from this device to a profile in your TVBro account.</span>
+          </button>
+        </div>
+        <p id="pairing-transfer-note" class="muted" hidden>Transfers require confirmation.</p>
+        <p id="pairing-profile" class="muted" role="status"></p>
+        <div class="dialog-actions">
+          <button id="pairing-choose-profile" class="button" data-nav type="button" hidden>Choose a profile</button>
+          <button id="pairing-continue" class="button button-primary" data-nav type="button" hidden>Continue</button>
+          <button id="pairing-unpair" class="button" data-nav type="button" hidden>Unpair this device</button>
+          <button id="pairing-back" class="button" data-nav type="button">Back</button>
+        </div>
+      </section>
     </main>
     <aside id="setup-progress" class="setup-progress" aria-labelledby="setup-progress-title" hidden>
       <h2 id="setup-progress-title">Preparing your library…</h2>

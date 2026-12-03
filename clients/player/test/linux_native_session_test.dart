@@ -346,7 +346,11 @@ class _NullZapCatalog implements ZapCatalog {
   @override
   bool isFavorite(ZapEntry entry) => false;
   @override
-  Future<void> setFavorite(ZapEntry entry, bool value) async {}
+  Future<bool> setFavorite(
+    ZapEntry entry,
+    bool value, {
+    required bool promptForSupporter,
+  }) async => value;
   @override
   String? aspectLabelFor(ZapEntry entry) => null;
   @override

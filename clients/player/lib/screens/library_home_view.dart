@@ -1,13 +1,57 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/device_class.dart';
 import '../l10n/app_localizations.dart';
 import '../sources/source.dart';
 import '../theme.dart';
 import '../widgets/app_appearance.dart';
 import '../widgets/focusable_card.dart';
+
+KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
+  if (!isTelevision ||
+      event is KeyUpEvent ||
+      event.logicalKey != LogicalKeyboardKey.arrowUp) {
+    return KeyEventResult.ignored;
+  }
+  final focused = FocusManager.instance.primaryFocus;
+  final scope = focused?.nearestScope;
+  if (focused == null || scope == null) return KeyEventResult.ignored;
+
+  // Flutter prefers targets in the same scroll view, even on the opposite side.
+  final origin = focused.rect;
+  FocusNode? destination;
+  var distance = double.infinity;
+  for (final node in scope.traversalDescendants) {
+    final context = node.context;
+    if (node == focused || context == null) continue;
+    final network =
+        context.findAncestorWidgetOfExactType<HomeNetworkStatus>() != null;
+    if (!network && context.findAncestorWidgetOfExactType<AppBar>() == null) {
+      continue;
+    }
+    final bounds = node.rect;
+    if (bounds.isEmpty || bounds.center.dy >= origin.center.dy) continue;
+    if (network) {
+      if (bounds.left < origin.right && bounds.right > origin.left) {
+        destination = node;
+        break;
+      }
+    } else {
+      final horizontalDistance = (bounds.center.dx - origin.center.dx).abs();
+      if (horizontalDistance < distance) {
+        destination = node;
+        distance = horizontalDistance;
+      }
+    }
+  }
+  if (destination == null) return KeyEventResult.ignored;
+  FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+    destination,
+    alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+  );
+  return KeyEventResult.handled;
+}
 
 class LibraryHomeView extends StatelessWidget {
   final ValueChanged<ContentKind> onSelected;
@@ -16,6 +60,9 @@ class LibraryHomeView extends StatelessWidget {
   final VoidCallback onFavoritesSelected;
   final FocusNode favoritesFocusNode;
   final bool autofocusFavorites;
+  final VoidCallback? onMultiViewSelected;
+  final FocusNode? multiViewFocusNode;
+  final HomeNetworkStatus? networkStatus;
   final Widget? status;
   final Widget? recentlyWatched;
 
@@ -27,6 +74,9 @@ class LibraryHomeView extends StatelessWidget {
     required this.favoritesFocusNode,
     this.autofocusKind = ContentKind.live,
     this.autofocusFavorites = false,
+    this.onMultiViewSelected,
+    this.multiViewFocusNode,
+    this.networkStatus,
     this.status,
     this.recentlyWatched,
   });
@@ -37,8 +87,18 @@ class LibraryHomeView extends StatelessWidget {
       builder: (context, constraints) {
         final size = MediaQuery.sizeOf(context);
         final wide = isWideLayout(size) || size.width >= 700;
-        final padding = wide && size.width >= 900 ? 36.0 : 16.0;
-        final tileHeight = constraints.maxHeight < 380 ? 106.0 : 166.0;
+        final shortTv = isTelevision && constraints.maxHeight < 500;
+        final padding = isTelevision
+            ? EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: (constraints.maxHeight * 0.035).clamp(10.0, 28.0),
+              )
+            : EdgeInsets.all(wide && size.width >= 900 ? 36 : 16);
+        final tileHeight = isTelevision
+            ? (constraints.maxHeight * 0.24).clamp(72.0, 166.0)
+            : constraints.maxHeight < 380
+            ? 106.0
+            : 166.0;
         final tiles = [
           _tile(
             id: 'live',
@@ -78,16 +138,28 @@ class LibraryHomeView extends StatelessWidget {
             wide: wide,
             height: tileHeight,
           ),
+          if (onMultiViewSelected case final openMultiView?)
+            _tile(
+              id: 'multiview',
+              onTap: openMultiView,
+              focusNode: multiViewFocusNode,
+              autofocus: false,
+              label: tr('MultiView'),
+              wide: wide,
+              height: tileHeight,
+            ),
         ];
 
         return SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
             child: Padding(
-              padding: EdgeInsets.all(padding),
+              padding: padding,
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1440),
+                  constraints: BoxConstraints(
+                    maxWidth: isTelevision ? double.infinity : 1440,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -99,45 +171,43 @@ class LibraryHomeView extends StatelessWidget {
                               tr('What would you like to watch?'),
                               style: TextStyle(
                                 color: AppColors.textHi,
-                                fontSize: wide && size.width >= 900 ? 32 : 23,
+                                fontSize: wide && size.width >= 900 && !shortTv
+                                    ? 32
+                                    : 23,
                                 fontWeight: FontWeight.w600,
                                 height: 1.2,
                               ),
                             ),
                           ),
-                          if (Platform.isAndroid) const HomeNetworkStatus(),
+                          ?networkStatus,
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      SizedBox(height: shortTv ? 10 : 16),
                       FocusTraversalGroup(
                         child: wide
                             ? Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Expanded(child: tiles[0]),
-                                  const SizedBox(width: 12),
-                                  Expanded(child: tiles[1]),
-                                  const SizedBox(width: 12),
-                                  Expanded(child: tiles[2]),
-                                  const SizedBox(width: 12),
-                                  Expanded(child: tiles[3]),
+                                  for (final (index, tile)
+                                      in tiles.indexed) ...[
+                                    if (index > 0) const SizedBox(width: 12),
+                                    Expanded(child: tile),
+                                  ],
                                 ],
                               )
                             : Column(
                                 children: [
-                                  tiles[0],
-                                  const SizedBox(height: 12),
-                                  tiles[1],
-                                  const SizedBox(height: 12),
-                                  tiles[2],
-                                  const SizedBox(height: 12),
-                                  tiles[3],
+                                  for (final (index, tile)
+                                      in tiles.indexed) ...[
+                                    if (index > 0) const SizedBox(height: 12),
+                                    tile,
+                                  ],
                                 ],
                               ),
                       ),
                       ?status,
                       if (recentlyWatched != null) ...[
-                        const SizedBox(height: 24),
+                        SizedBox(height: shortTv ? 12 : 24),
                         recentlyWatched!,
                       ],
                     ],
@@ -150,7 +220,9 @@ class LibraryHomeView extends StatelessWidget {
       },
     );
     return AppAppearance(
-      child: DecoratedBox(decoration: AppAppearance.backdrop, child: body),
+      child: isTelevision
+          ? body
+          : DecoratedBox(decoration: AppAppearance.backdrop, child: body),
     );
   }
 
@@ -169,6 +241,7 @@ class LibraryHomeView extends StatelessWidget {
       autofocus: autofocus,
       semanticsLabel: label,
       onTap: onTap,
+      onKeyEvent: _moveHomeFocusUp,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppAppearance.radius),
         child: SizedBox(
@@ -275,23 +348,28 @@ class HomeNetworkStatus extends StatelessWidget {
       if (label == null) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsetsDirectional.only(start: 12),
-        child: Tooltip(
-          message: tr('Network settings'),
-          child: TextButton.icon(
-            onPressed: () => _openSettings(context),
-            style: AppTheme.textButtonTheme.style!.copyWith(
-              padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 10),
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _moveHomeFocusUp,
+          child: Tooltip(
+            message: tr('Network settings'),
+            child: TextButton.icon(
+              onPressed: () => _openSettings(context),
+              style: AppTheme.textButtonTheme.style!.copyWith(
+                padding: const WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: 10),
+                ),
               ),
+              icon: Icon(
+                icon,
+                size: 16,
+                color: snapshot.data == 'offline'
+                    ? AppColors.warning
+                    : AppColors.success,
+              ),
+              label: Text(label, style: const TextStyle(fontSize: 12)),
             ),
-            icon: Icon(
-              icon,
-              size: 16,
-              color: snapshot.data == 'offline'
-                  ? AppColors.warning
-                  : AppColors.success,
-            ),
-            label: Text(label, style: const TextStyle(fontSize: 12)),
           ),
         ),
       );

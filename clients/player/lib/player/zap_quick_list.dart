@@ -68,6 +68,7 @@ class ZapQuickListRow {
     required this.label,
     required this.kind,
     this.secondary,
+    this.upcoming,
     this.badge,
     this.selected = false,
     this.playing = false,
@@ -92,6 +93,9 @@ class ZapQuickListRow {
   /// The dimmer line under [label]: the channel's now-playing programme, a
   /// programme's `HH:mm – HH:mm`, or null.
   final String? secondary;
+
+  /// Next programme and start time for the highlighted live channel.
+  final String? upcoming;
 
   /// A short trailing tag — `CATCH-UP`, `ON NOW`, `PLAYING` — or null.
   final String? badge;
@@ -118,6 +122,7 @@ class ZapQuickListRow {
     'label': label,
     'kind': kind.name,
     if (secondary != null) 'secondary': secondary,
+    if (upcoming != null) 'upcoming': upcoming,
     if (badge != null) 'badge': badge,
     'selected': selected,
     'playing': playing,
@@ -134,6 +139,7 @@ class ZapQuickListRow {
       other.label == label &&
       other.kind == kind &&
       other.secondary == secondary &&
+      other.upcoming == upcoming &&
       other.badge == badge &&
       other.selected == selected &&
       other.playing == playing &&
@@ -148,6 +154,7 @@ class ZapQuickListRow {
     label,
     kind,
     secondary,
+    upcoming,
     badge,
     selected,
     playing,
@@ -177,6 +184,7 @@ class ZapQuickListState {
     this.loading = false,
     this.emptyLabel,
     this.revision = 0,
+    this.followsPlayback = false,
   });
 
   /// The closed list — what every route that never opens one publishes, and
@@ -224,6 +232,10 @@ class ZapQuickListState {
   /// `LiveZapController.bannerRevision`.
   final int revision;
 
+  /// The channel strip is pinned to the channel currently playing, and follows
+  /// playback arrows instead of browsing the GUIDE mode stack.
+  final bool followsPlayback;
+
   /// The cursor's offset inside [rows], or -1 when the window doesn't hold it
   /// (only possible for an empty list).
   int get selectedInWindow {
@@ -244,6 +256,7 @@ class ZapQuickListState {
     'loading': loading,
     if (emptyLabel != null) 'emptyLabel': emptyLabel,
     'revision': revision,
+    'followsPlayback': followsPlayback,
   };
 
   @override
@@ -258,6 +271,7 @@ class ZapQuickListState {
       other.loading == loading &&
       other.emptyLabel == emptyLabel &&
       other.revision == revision &&
+      other.followsPlayback == followsPlayback &&
       listEquals(other.rows, rows);
 
   @override
@@ -271,6 +285,7 @@ class ZapQuickListState {
     loading,
     emptyLabel,
     revision,
+    followsPlayback,
     Object.hashAll(rows),
   );
 }

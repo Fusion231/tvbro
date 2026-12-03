@@ -157,6 +157,7 @@ class PlayerVideoSurface extends StatefulWidget {
   final VoidCallback? onToggleRecording;
   final ValueChanged<Duration>? onDvrSeek;
   final VoidCallback? onPlaybackSettings;
+  final VoidCallback? onOpenMultiView;
   final List<MediaItem> episodes;
   final String? currentEpisodeId;
   final ValueChanged<MediaItem>? onSelectEpisode;
@@ -240,6 +241,7 @@ class PlayerVideoSurface extends StatefulWidget {
     this.onToggleRecording,
     this.onDvrSeek,
     this.onPlaybackSettings,
+    this.onOpenMultiView,
     this.episodes = const [],
     this.currentEpisodeId,
     this.onSelectEpisode,
@@ -339,7 +341,10 @@ class PlayerVideoSurfaceState extends State<PlayerVideoSurface> {
     if (customVideo != null) {
       return Stack(
         fit: StackFit.expand,
-        children: [customVideo, _buildEmbeddedControls(fullscreenToggle: false)],
+        children: [
+          customVideo,
+          _buildEmbeddedControls(fullscreenToggle: false),
+        ],
       );
     }
     // Embedded surfaces that get the full-featured Flutter overlay, so they
@@ -402,6 +407,7 @@ class PlayerVideoSurfaceState extends State<PlayerVideoSurface> {
         onToggleRecording: widget.onToggleRecording,
         onDvrSeek: widget.onDvrSeek,
         onPlaybackSettings: widget.onPlaybackSettings,
+        onOpenMultiView: widget.onOpenMultiView,
         episodes: widget.episodes,
         currentEpisodeId: widget.currentEpisodeId,
         onSelectEpisode: widget.onSelectEpisode,
@@ -490,6 +496,12 @@ class PlayerVideoSurfaceState extends State<PlayerVideoSurface> {
     ),
     if (widget.isLive) ...[const SizedBox(width: 10), const _LiveBadge()],
     const Spacer(),
+    if (widget.onOpenMultiView case final open? when !widget.isLive)
+      IconButton(
+        icon: const Icon(Icons.view_week_outlined, color: Colors.white),
+        tooltip: tr('MultiView'),
+        onPressed: open,
+      ),
     if (widget.canFavorite) ...[
       const SizedBox(width: 8),
       desktop
@@ -545,6 +557,7 @@ class EmbeddedPlayerControls extends StatefulWidget {
     this.onToggleRecording,
     this.onDvrSeek,
     this.onPlaybackSettings,
+    this.onOpenMultiView,
     this.episodes = const [],
     this.currentEpisodeId,
     this.onSelectEpisode,
@@ -581,6 +594,7 @@ class EmbeddedPlayerControls extends StatefulWidget {
   final VoidCallback? onToggleRecording;
   final ValueChanged<Duration>? onDvrSeek;
   final VoidCallback? onPlaybackSettings;
+  final VoidCallback? onOpenMultiView;
 
   /// Ordered siblings of the current series episode. Films/live have none.
   final List<MediaItem> episodes;
@@ -1926,7 +1940,9 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                     widget.favorite
                         ? Icons.star_rounded
                         : Icons.star_outline_rounded,
-                    widget.favorite ? tr('Remove favorite') : tr('Add favorite'),
+                    widget.favorite
+                        ? tr('Remove favorite')
+                        : tr('Add favorite'),
                     widget.onToggleFavorite,
                     color: widget.favorite ? AppColors.accent : Colors.white,
                   ),
@@ -1959,6 +1975,8 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                     tr('Episodes'),
                     () => unawaited(_openEpisodes()),
                   ),
+                if (widget.onOpenMultiView case final open? when !widget.isLive)
+                  _button(Icons.view_week_outlined, tr('MultiView'), open),
                 _button(Icons.settings_outlined, tr('Playback settings'), () {
                   final openSettings = widget.onPlaybackSettings;
                   if (openSettings != null) {
@@ -2109,8 +2127,12 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                   activeTrackColor: AppColors.accent,
                   inactiveTrackColor: AppColors.line,
                   thumbColor: AppColors.accent,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 7,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
+                  ),
                 ),
                 // media_kit volume is 0–100; Slider's default max is 1.0 and it
                 // asserts value <= max, so the range must be explicit.
@@ -2190,11 +2212,15 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
               label: Text(dvr.recording ? tr('Stop recording') : tr('Record')),
             ),
             if (dvr.active) ...[
-              _button(Icons.replay_10, tr('Rewind local buffer 10 seconds'), () {
-                widget.onDvrSeek?.call(
-                  dvr.clamp(dvr.position - const Duration(seconds: 10)),
-                );
-              }),
+              _button(
+                Icons.replay_10,
+                tr('Rewind local buffer 10 seconds'),
+                () {
+                  widget.onDvrSeek?.call(
+                    dvr.clamp(dvr.position - const Duration(seconds: 10)),
+                  );
+                },
+              ),
               _button(
                 Icons.forward_10,
                 tr('Forward local buffer 10 seconds'),
@@ -2222,9 +2248,10 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                       setState(() => _dvrDragFraction = null);
                       widget.onDvrSeek?.call(dvr.positionAt(value));
                     },
-              semanticFormatterCallback: (value) => tr('{time} in local buffer', {
-                'time': _duration(dvr.positionAt(value)),
-              }),
+              semanticFormatterCallback: (value) => tr(
+                '{time} in local buffer',
+                {'time': _duration(dvr.positionAt(value))},
+              ),
             ),
           ),
         if (dvr.message.isNotEmpty)
@@ -2591,6 +2618,7 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
     if (state == null || !state.open || !widget.isLive) {
       return const Positioned(left: 0, top: 0, child: SizedBox.shrink());
     }
+    if (state.followsPlayback) return _followPlaybackQuickList(state);
     final width = math.min(
       420.0,
       MediaQuery.sizeOf(context).width - _barInsets.horizontal - 40,
@@ -2688,6 +2716,257 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
       ),
     );
   }
+
+  Widget _followPlaybackQuickList(ZapQuickListState state) {
+    final width = math.min(420.0, MediaQuery.sizeOf(context).width * 0.34);
+    const focus = Color(0xFFA893FF);
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: MediaQuery.sizeOf(context).width * 0.48,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const ValueKey('player.quickList.follow.gradient'),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    stops: [0, 0.6, 1],
+                    colors: [
+                      Color(0x99000000),
+                      Color(0x44000000),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 24 + _barInsets.left,
+            top: 0,
+            bottom: 0,
+            width: width,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              child: Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: _followPlaybackQuickListBody(state, focus: focus),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _followPlaybackQuickListBody(
+    ZapQuickListState state, {
+    required Color focus,
+  }) {
+    if (state.rows.isEmpty) {
+      return Center(
+        child: state.loading
+            ? const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(
+                state.emptyLabel ?? tr('Nothing here'),
+                style: const TextStyle(color: AppColors.textLo),
+              ),
+      );
+    }
+
+    ZapQuickListRow? rowAt(int index) {
+      for (final row in state.rows) {
+        if (row.index == index) return row;
+      }
+      return null;
+    }
+
+    final selected = rowAt(state.selectedIndex);
+    if (selected == null) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final slotExtent = math.min(60.0, constraints.maxHeight / 8);
+        final gap = math.min(12.0, constraints.maxHeight / 50);
+        final textScale = (constraints.maxHeight / 480)
+            .clamp(0.75, 1.0)
+            .toDouble();
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            width: constraints.maxWidth,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _followPlaybackNeighbor(
+                    rowAt(state.selectedIndex - 2),
+                    extent: slotExtent,
+                    textScale: textScale,
+                  ),
+                  SizedBox(height: gap),
+                  _followPlaybackNeighbor(
+                    rowAt(state.selectedIndex - 1),
+                    extent: slotExtent,
+                    textScale: textScale,
+                  ),
+                  SizedBox(height: gap),
+                  _followPlaybackFocusCard(
+                    selected,
+                    focus: focus,
+                    textScale: textScale,
+                  ),
+                  SizedBox(height: gap),
+                  _followPlaybackNeighbor(
+                    rowAt(state.selectedIndex + 1),
+                    extent: slotExtent,
+                    textScale: textScale,
+                  ),
+                  SizedBox(height: gap),
+                  _followPlaybackNeighbor(
+                    rowAt(state.selectedIndex + 2),
+                    extent: slotExtent,
+                    textScale: textScale,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _followPlaybackNeighbor(
+    ZapQuickListRow? row, {
+    required double extent,
+    required double textScale,
+  }) => SizedBox(
+    height: extent,
+    child: row == null
+        ? const SizedBox.shrink()
+        : Semantics(
+            button: widget.onQuickListCommand != null,
+            child: MouseRegion(
+              cursor: widget.onQuickListCommand != null
+                  ? SystemMouseCursors.click
+                  : MouseCursor.defer,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onQuickListCommand == null
+                    ? null
+                    : () => _activateQuickListRow(row, ZapCommandKind.activate),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 38, right: 20),
+                    child: Text(
+                      row.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textHi,
+                        fontSize: 26 * textScale,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+  );
+
+  Widget _followPlaybackFocusCard(
+    ZapQuickListRow row, {
+    required Color focus,
+    required double textScale,
+  }) => Semantics(
+    selected: true,
+    button: widget.onQuickListCommand != null,
+    child: MouseRegion(
+      cursor: widget.onQuickListCommand != null
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onQuickListCommand == null
+            ? null
+            : () => _activateQuickListRow(row, ZapCommandKind.activate),
+        child: DecoratedBox(
+          key: const ValueKey('player.quickList.follow.focusCard'),
+          decoration: BoxDecoration(
+            color: const Color(0xE6262054),
+            border: Border.all(color: focus, width: 2),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+            child: DecoratedBox(
+              key: const ValueKey('player.quickList.follow.accent'),
+              decoration: BoxDecoration(
+                border: Border(left: BorderSide(color: focus, width: 4)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (row.secondary != null) ...[
+                      Text(
+                        row.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: focus,
+                          fontSize: 14 * textScale,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                    ],
+                    Text(
+                      row.secondary ?? row.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textHi,
+                        fontSize: 26 * textScale,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (row.upcoming != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        row.upcoming!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: const Color(0xFFD8CCFF),
+                          fontSize: 14 * textScale,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   // Pointer controls deliberately have no FocusNode: the route still owns
   // every remote key and the selected row may be outside the rendered window.
@@ -2839,16 +3118,17 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                                     : FontWeight.w600,
                               ),
                             ),
-                            if (row.secondary case final secondary?)
-                              Text(
-                                secondary,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: AppColors.textLo,
-                                  fontSize: 12,
+                            for (final line in [row.secondary, row.upcoming])
+                              if (line != null)
+                                Text(
+                                  line,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: AppColors.textLo,
+                                    fontSize: 12,
+                                  ),
                                 ),
-                              ),
                           ],
                         ),
                       ),
@@ -3291,7 +3571,8 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
     if (track.id == 'no') return tr('Off');
     return track.title?.trim().isNotEmpty == true
         ? track.title!
-        : (track.language?.toUpperCase() ?? tr('Subtitle {number}', {'number': track.id}));
+        : (track.language?.toUpperCase() ??
+              tr('Subtitle {number}', {'number': track.id}));
   }
 
   static String _codec(String? codec) =>

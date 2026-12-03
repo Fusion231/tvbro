@@ -82,9 +82,7 @@ void main() {
     expect(find.text('Choose your language'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(find.text('Wybierz język'), findsOneWidget);
     expect(controller.hasSelection, isFalse);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -98,7 +96,7 @@ void main() {
 
   for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
     for (final language in AppLanguage.values) {
-      testWidgets('${kind.name} previews and confirms ${language.name}', (
+      testWidgets('${kind.name} confirms ${language.name} in one tap', (
         tester,
       ) async {
         await tester.pumpWidget(languageApp());
@@ -113,13 +111,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(controller.hasSelection, isFalse);
-        expect(
-          find.text(translate('Choose your language', language)),
-          findsOneWidget,
-        );
-        await tester.tap(find.byType(FilledButton), kind: kind);
-        await tester.pumpAndSettle();
         expect(controller.hasSelection, isTrue);
         final restored = AppLanguageController();
         addTearDown(restored.dispose);
@@ -146,11 +137,10 @@ void main() {
     expect(find.byType(LanguageSelectionScreen), findsOneWidget);
     await tester.tap(find.text('Polski'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Dalej'));
-    await tester.pumpAndSettle();
+    expect(find.text('Dalej'), findsNothing);
 
     expect(find.byType(LanguageSelectionScreen), findsNothing);
-    expect(find.text('Kto ogląda?'), findsOneWidget);
+    expect(find.text('Gdzie chcesz skonfigurować profil?'), findsOneWidget);
     await tester.tap(find.text('Pomiń'));
     await tester.pumpAndSettle();
     expect(find.text('Witaj w tvbro'), findsOneWidget);
@@ -160,7 +150,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(LanguageSelectionScreen), findsNothing);
-    expect(find.text('Kto ogląda?'), findsOneWidget);
+    expect(find.text('Gdzie chcesz skonfigurować profil?'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

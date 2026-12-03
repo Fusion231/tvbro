@@ -38,6 +38,7 @@ class _TrailerRepository implements LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async => MediaLibrarySnapshot(
     kind: kind,
     categories: const [],
@@ -118,7 +119,7 @@ void main() {
                   repo: _TrailerRepository(),
                   item: item,
                   favorite: false,
-                  onToggleFavorite: () {},
+                  onToggleFavorite: () async => false,
                   onPlay: item.kind == ContentKind.movie
                       ? () => playbackActions.add('play')
                       : null,

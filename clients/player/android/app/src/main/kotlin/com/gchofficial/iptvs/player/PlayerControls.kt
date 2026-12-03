@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -131,6 +132,7 @@ class PlayerCallbacks(
     val onPlaybackSettings: () -> Unit = {},
     val onSelectPlaybackSetting: (String) -> Unit = {},
     val onSelectEpisode: (String) -> Unit = {},
+    val onContinueInMultiView: () -> Unit = {},
 )
 
 private const val HIDE_DELAY_VOD = 3500L
@@ -627,6 +629,7 @@ private fun BottomBar(
                 if (state.isLive && !state.liveSynced) add(playerText("Go to live"))
                 add(playerText(state.aspect.label))
                 if (state.hasEpisodes) add(playerText("Episodes"))
+                if (state.showMultiViewButton) add(playerText("MultiView"))
             }
             val iconCount = 1 + listOf(
                 state.showQuickListButton, state.canFavorite, state.showAudioButton,
@@ -644,7 +647,8 @@ private fun BottomBar(
             }.toFloat()
             val clusterWidth = with(density) { textWidth.toDp() } +
                 28.dp * labels.size + PlayerDimens.ButtonSize * iconCount +
-                8.dp * (labels.size + iconCount - 1)
+                8.dp * (labels.size + iconCount - 1) +
+                if (state.showMultiViewButton) 28.dp else 0.dp
             val transportCount = 1 + (if (!state.isLive || state.dvrActive) 2 else 0) +
                 (if (state.hasEpisodes) 2 else 0)
             val transportWidth = PlayerDimens.ButtonSize * transportCount + 8.dp * (transportCount - 1)
@@ -1094,6 +1098,17 @@ private fun RightCluster(
             state.episodesOpen = true
         }
     }
+    if (state.showMultiViewButton) {
+        if (!spread) Spacer(Modifier.width(8.dp))
+        TextControlButton(
+            label = playerText("MultiView"),
+            contentDescription = playerText("MultiView"),
+            icon = Icons.AutoMirrored.Filled.ViewQuilt,
+        ) {
+            onInteract()
+            callbacks.onContinueInMultiView()
+        }
+    }
     if (!spread) Spacer(Modifier.width(8.dp))
     IconControlButton(Icons.Filled.Settings, playerText("Playback settings")) {
         onInteract()
@@ -1179,6 +1194,7 @@ fun IconControlButton(
 fun TextControlButton(
     label: String,
     contentDescription: String,
+    icon: ImageVector? = null,
     modifier: Modifier = Modifier,
     onFocusChanged: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
@@ -1197,14 +1213,19 @@ fun TextControlButton(
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
     ) {
-        Text(
-            text = label,
-            color = PlayerColors.TextHi,
-            fontFamily = InterFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            maxLines = 1,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            icon?.let {
+                Icon(it, contentDescription = null, tint = PlayerColors.TextHi, modifier = Modifier.size(18.dp))
+            }
+            Text(
+                text = label,
+                color = PlayerColors.TextHi,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 

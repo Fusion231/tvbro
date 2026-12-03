@@ -35,6 +35,9 @@ void main() {
     _GateAccess access,
     ValueChanged<SupporterGateResult> result, {
     String? freeActionLabel = 'Watch from beginning',
+    String? resumeTitle,
+    Duration? resumePosition,
+    Duration? resumeDuration,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -50,6 +53,9 @@ void main() {
                       : SupporterFeature.vodResume,
                   access: access,
                   freeActionLabel: freeActionLabel,
+                  resumeTitle: resumeTitle,
+                  resumePosition: resumePosition,
+                  resumeDuration: resumeDuration,
                 ),
               ),
               child: const Text('Resume'),
@@ -69,6 +75,27 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
+  testWidgets('resume gate shows the saved title and playback progress', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      _GateAccess(false, configured: true),
+      (_) {},
+      resumeTitle: 'The northern lights',
+      resumePosition: const Duration(minutes: 42, seconds: 18),
+      resumeDuration: const Duration(hours: 1, minutes: 36),
+    );
+
+    expect(find.text('Resume from 42:18'), findsOneWidget);
+    expect(
+      find.text('Continue watching “The northern lights”.'),
+      findsOneWidget,
+    );
+    expect(find.text('1:36:00'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+  });
+
   if (consumptionOnly) {
     testWidgets(
       'store builds keep existing access and free playback without web sales',
@@ -82,10 +109,7 @@ void main() {
         expect(find.text('5 devices · PLN 24.99/year'), findsNothing);
         expect(find.text('Plus applicable tax'), findsNothing);
         expect(find.text('Open panel'), findsNothing);
-        expect(
-          find.text(storePrompt),
-          findsOneWidget,
-        );
+        expect(find.text(storePrompt), findsOneWidget);
         expect(find.text('Buy with Google Play'), findsNothing);
         expect(find.text('Refresh access'), findsOneWidget);
         expect(find.text('Manage existing access'), findsOneWidget);
@@ -169,8 +193,47 @@ void main() {
     );
     if (consumptionOnly) {
       expect(opened, Uri.parse(CloudConfig.accountPanelUrl('en')));
-      expect(opened?.queryParameters['channel'], DistributionConfig.channel.name);
+      expect(
+        opened?.queryParameters['channel'],
+        DistributionConfig.channel.name,
+      );
     }
+  });
+
+  testWidgets('existing Supporter action opens the account panel', (
+    tester,
+  ) async {
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    Uri? opened;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'launch') {
+        opened = Uri.parse((call.arguments as Map)['url'] as String);
+      }
+      return true;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+
+    await open(
+      tester,
+      _GateAccess(false, configured: true),
+      (_) {},
+      resumeTitle: 'The northern lights',
+      resumePosition: const Duration(minutes: 42, seconds: 18),
+    );
+    await tester.tap(find.text('I already have Supporter'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage existing access'));
+    await tester.pumpAndSettle();
+
+    expect(opened, Uri.parse(CloudConfig.accountPanelUrl('en')));
+    expect(opened?.queryParameters['billing'], isNull);
   });
 
   testWidgets(
@@ -228,7 +291,14 @@ void main() {
   ) async {
     final access = _GateAccess(false, configured: true);
     SupporterGateResult? result;
-    await open(tester, access, (value) => result = value);
+    await open(
+      tester,
+      access,
+      (value) => result = value,
+      resumeTitle: 'The northern lights',
+      resumePosition: const Duration(minutes: 42, seconds: 18),
+      resumeDuration: const Duration(hours: 1, minutes: 36),
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(result, SupporterGateResult.free);

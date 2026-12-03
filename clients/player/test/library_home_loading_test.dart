@@ -247,6 +247,7 @@ class _HomeRepository extends LibraryRepository {
     MediaItem? parent,
     bool forceRefresh = false,
     bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
     mediaLoads.add(kind);
     return MediaLibrarySnapshot(

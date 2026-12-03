@@ -60,10 +60,10 @@ function provider(url, origin) {
     case 'get_series': return [{series_id:900,name:'Serial QA',category_id:'series',year:'2023',rating:'8.1'}];
     case 'get_vod_info': return {info:{plot:'Opis filmu od dostawcy. '+
       'A long provider synopsis verifies that details scroll independently of the category and movie browsers. '.repeat(8),
-      releasedate:'2024-06-12',original_title:'Original movie QA',duration_secs:5400,
+      releasedate:'2024-06-12',original_title:'Original movie QA',duration_secs:159,duration:'02:39:00',runtime:159,
       genre:'Drama, Adventure',director:'Alicja Reżyser',country:'Poland',rating:'8.4',
       movie_image:origin+'/fixture/art/movie-poster.svg',backdrop_path:[origin+'/fixture/art/movie-backdrop.svg'],
-      cast:[{name:'Anna Kowalska',character:'Anna role QA',photo_url:origin+'/fixture/art/anna.svg'},
+      cast:[{name:'Anna Kowalska',character:'Anna role QA',photo_url:origin+'/fixture/missing-portrait.svg',image:origin+'/fixture/art/anna.svg'},
         {name:'Jan Nowak',character:'Jan role QA',photo_url:origin+'/fixture/art/jan.svg'}]},movie_data:{}};
     case 'get_series_info': return {info:{plot:'Opis serialu od dostawcy. '+
       'A series overview remains below the inline season browser and must not scroll the underlying catalogue. '.repeat(6),

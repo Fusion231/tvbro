@@ -97,6 +97,10 @@ const double kToolbarStackMaxWidth = 620;
 const double kMediaGridMinWidth = 320;
 const double kMediaGridMinHeight = 500;
 
+bool usesMediaGrid(Size size) =>
+    size.width >= kMediaGridMinWidth &&
+    size.height >= (isTelevision ? 400 : kMediaGridMinHeight);
+
 /// Target width of one poster tile. The media grid picks its column count by
 /// dividing the available width by this, so tiles stay in a narrow size band
 /// from a 600 px window to a 4K TV instead of stepping between two extremes.

@@ -103,15 +103,15 @@ class ZapKeyPolicyTest {
     @Test
     fun `the arrows are only ours while the chrome is hidden`() {
         assertEquals(
-            ZapKeyAction.ChannelUp,
+            ZapKeyAction.ArrowUp,
             decide(ZapKeyPolicy.KEYCODE_DPAD_UP).action,
         )
         assertEquals(
-            ZapKeyAction.ChannelDown,
+            ZapKeyAction.ArrowDown,
             decide(ZapKeyPolicy.KEYCODE_DPAD_DOWN).action,
         )
         assertEquals(
-            ZapKeyAction.PreviousChannel,
+            ZapKeyAction.ArrowRight,
             decide(ZapKeyPolicy.KEYCODE_DPAD_RIGHT).action,
         )
         // With the bars on screen the D-pad belongs to the control row.
@@ -133,7 +133,7 @@ class ZapKeyPolicyTest {
         // A held Up is how a user scans; the 600 ms settle in Dart is what
         // keeps that to one create_link.
         assertEquals(
-            ZapKeyAction.ChannelUp,
+            ZapKeyAction.ArrowUp,
             decide(ZapKeyPolicy.KEYCODE_DPAD_UP, isRepeat = true).action,
         )
         assertEquals(
@@ -223,9 +223,10 @@ class ZapKeyPolicyTest {
     }
 
     @Test
-    fun `the quick list is on, and Left opens it only with the chrome hidden`() {
+    fun `horizontal arrows reach the live panel when the chrome is hidden`() {
         assertTrue(ZapKeyPolicy.QUICK_LIST_ENABLED)
-        assertEquals(ZapKeyAction.OpenList, decide(ZapKeyPolicy.KEYCODE_DPAD_LEFT).action)
+        assertEquals(ZapKeyAction.ArrowLeft, decide(ZapKeyPolicy.KEYCODE_DPAD_LEFT).action)
+        assertEquals(ZapKeyAction.ArrowRight, decide(ZapKeyPolicy.KEYCODE_DPAD_RIGHT).action)
         // GUIDE is a dedicated key, so it is unambiguous with the chrome up.
         assertEquals(ZapKeyAction.OpenList, decide(ZapKeyPolicy.KEYCODE_GUIDE).action)
         assertEquals(
@@ -306,7 +307,7 @@ class ZapKeyPolicyTest {
     }
 
     @Test
-    fun `with the list open the arrows move the cursor, chrome or no chrome`() {
+    fun `with the list open Dart receives every arrow, chrome or no chrome`() {
         for (visible in listOf(false, true)) {
             fun open(code: Int, repeat: Boolean = false) = decide(
                 code,
@@ -314,12 +315,10 @@ class ZapKeyPolicyTest {
                 quickListOpen = true,
                 isRepeat = repeat,
             )
-            // Up moves the *highlight* up — the opposite sign to the channel
-            // keys, which keep meaning "the next channel".
-            assertEquals("zap:move:-1", open(ZapKeyPolicy.KEYCODE_DPAD_UP).command)
-            assertEquals("zap:move:1", open(ZapKeyPolicy.KEYCODE_DPAD_DOWN).command)
-            assertEquals(ZapKeyAction.Back, open(ZapKeyPolicy.KEYCODE_DPAD_LEFT).action)
-            assertEquals(ZapKeyAction.Descend, open(ZapKeyPolicy.KEYCODE_DPAD_RIGHT).action)
+            assertEquals(ZapKeyAction.ArrowUp, open(ZapKeyPolicy.KEYCODE_DPAD_UP).action)
+            assertEquals(ZapKeyAction.ArrowDown, open(ZapKeyPolicy.KEYCODE_DPAD_DOWN).action)
+            assertEquals(ZapKeyAction.ArrowLeft, open(ZapKeyPolicy.KEYCODE_DPAD_LEFT).action)
+            assertEquals(ZapKeyAction.ArrowRight, open(ZapKeyPolicy.KEYCODE_DPAD_RIGHT).action)
             for (ok in listOf(
                 ZapKeyPolicy.KEYCODE_DPAD_CENTER,
                 ZapKeyPolicy.KEYCODE_ENTER,
@@ -334,7 +333,7 @@ class ZapKeyPolicyTest {
             // A held arrow scans the list (the cursor clamps, so it settles);
             // the one-shot keys are swallowed.
             assertEquals(
-                ZapKeyAction.MoveDown,
+                ZapKeyAction.ArrowDown,
                 open(ZapKeyPolicy.KEYCODE_DPAD_DOWN, repeat = true).action,
             )
             for (code in listOf(
@@ -397,9 +396,10 @@ class ZapKeyPolicyTest {
         assertEquals("zap:prev", ZapKeyDecision(ZapKeyAction.PreviousChannel).command)
         assertEquals("zap:list", ZapKeyDecision(ZapKeyAction.OpenList).command)
         assertEquals("zap:close", ZapKeyDecision(ZapKeyAction.CloseList).command)
-        assertEquals("zap:move:-1", ZapKeyDecision(ZapKeyAction.MoveUp).command)
-        assertEquals("zap:move:1", ZapKeyDecision(ZapKeyAction.MoveDown).command)
-        assertEquals("zap:descend", ZapKeyDecision(ZapKeyAction.Descend).command)
+        assertEquals("zap:arrow-up", ZapKeyDecision(ZapKeyAction.ArrowUp).command)
+        assertEquals("zap:arrow-down", ZapKeyDecision(ZapKeyAction.ArrowDown).command)
+        assertEquals("zap:left", ZapKeyDecision(ZapKeyAction.ArrowLeft).command)
+        assertEquals("zap:right", ZapKeyDecision(ZapKeyAction.ArrowRight).command)
         assertEquals("zap:activate", ZapKeyDecision(ZapKeyAction.Activate).command)
         assertEquals("zap:back", ZapKeyDecision(ZapKeyAction.Back).command)
         assertEquals("zap:digit:4", ZapKeyDecision(ZapKeyAction.Digit, 4).command)

@@ -4,6 +4,7 @@ import 'dart:io';
 import '../sources/source.dart';
 import 'metadata_provider.dart';
 import 'net.dart';
+import 'provider_request_gate.dart';
 
 /// Public, keyless series metadata. Payloads retain their source URL and
 /// CC BY-SA attribution; TVmaze IDs never share the TMDB/TVDB ID namespace.
@@ -11,7 +12,7 @@ class TvmazeClient extends MetadataProvider {
   TvmazeClient({
     HttpClient? http,
     this.requestInterval = const Duration(milliseconds: 550),
-    this.retryDelay = const Duration(seconds: 2),
+    this.requestGate,
   }) : _http =
            http ??
            (HttpClient()
@@ -22,7 +23,7 @@ class TvmazeClient extends MetadataProvider {
 
   final HttpClient _http;
   final Duration requestInterval;
-  final Duration retryDelay;
+  final ProviderRequestGate? requestGate;
   Future<void> _queue = Future.value();
   DateTime _nextRequest = DateTime.fromMillisecondsSinceEpoch(0);
   bool _closed = false;
@@ -86,32 +87,86 @@ class TvmazeClient extends MetadataProvider {
     return _map(best, item);
   }
 
+  Future<ExternalMetadata?> episodeDetails(
+    String showId,
+    int season,
+    int number,
+  ) async {
+    if (_id(showId) == null || season < 1 || number < 1) return null;
+    final episode = await _get('/shows/$showId/episodebynumber', {
+      'season': '$season',
+      'number': '$number',
+    });
+    if (episode is! Map ||
+        episode['season'] != season ||
+        episode['number'] != number) {
+      return null;
+    }
+    final episodeId = _id(episode['id']);
+    if (episodeId == null) return null;
+
+    Future<List?> credits(String path) async {
+      try {
+        final result = await _get('/episodes/$episodeId/$path');
+        return result is List ? result : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final guestCast = await credits('guestcast');
+    final guestCrew = await credits('guestcrew');
+    return ExternalMetadata(
+      provider: provider,
+      providerKey: episodeId,
+      payload: {
+        'id': episodeId,
+        'series_tvmaze_id': showId,
+        'season': season,
+        'number': number,
+        'airdate': episode['airdate'],
+        if (guestCast != null)
+          'guest_cast': [
+            for (final row in guestCast.whereType<Map>())
+              if (row['person'] is Map)
+                {
+                  'name': row['person']['name'],
+                  'character': row['character'] is Map
+                      ? row['character']['name']
+                      : null,
+                },
+          ],
+        if (guestCrew != null)
+          'episode_crew': [
+            for (final row in guestCrew.whereType<Map>())
+              if (row['person'] is Map)
+                {'name': row['person']['name'], 'job': row['type']},
+          ],
+      },
+      refreshedAt: DateTime.now(),
+    );
+  }
+
   Future<dynamic> _get(String path, [Map<String, String> query = const {}]) {
     final operation = _queue.then((_) async {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        if (_closed) throw StateError('TVmaze client closed');
-        final wait = _nextRequest.difference(DateTime.now());
-        if (wait > Duration.zero) await Future<void>.delayed(wait);
+      if (_closed) throw StateError('TVmaze client closed');
+      final wait = _nextRequest.difference(DateTime.now());
+      if (wait > Duration.zero) await Future<void>.delayed(wait);
+      if (_closed) throw StateError('TVmaze client closed');
+      final uri = Uri.https('api.tvmaze.com', path, query);
+      final operation = HttpOperation(kMetadataJsonWorkload);
+      final result = await readMetadataResponse(uri, operation, () async {
         if (_closed) throw StateError('TVmaze client closed');
         _nextRequest = DateTime.now().add(requestInterval);
-        final operation = HttpOperation(kMetadataJsonWorkload);
-        final request = await operation.wait(
-          _http.getUrl(Uri.https('api.tvmaze.com', path, query)),
-        );
+        final request = await operation.wait(_http.getUrl(uri));
         request.headers.set(HttpHeaders.userAgentHeader, 'TVBro');
-        final response = await operation.wait(request.close());
-        final bytes = await operation.readBytes(response);
-        if (response.statusCode == HttpStatus.notFound) return null;
-        if (response.statusCode == HttpStatus.tooManyRequests && attempt == 0) {
-          await Future<void>.delayed(retryDelay);
-          continue;
-        }
-        if (response.statusCode != HttpStatus.ok) {
-          throw StateError('TVmaze HTTP ${response.statusCode}');
-        }
-        return jsonDecode(utf8.decode(bytes, allowMalformed: true));
+        return operation.wait(request.close());
+      }, requestGate: requestGate);
+      if (result.status == HttpStatus.notFound) return null;
+      if (result.status != HttpStatus.ok) {
+        throw StateError('TVmaze HTTP ${result.status}');
       }
-      return null;
+      return jsonDecode(utf8.decode(result.bytes, allowMalformed: true));
     });
     _queue = operation.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return operation;

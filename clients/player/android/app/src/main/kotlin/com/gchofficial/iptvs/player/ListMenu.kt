@@ -1,10 +1,12 @@
 package com.gchofficial.iptvs.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,9 +40,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -246,8 +252,13 @@ fun QuickListPanel(
     onActivateRow: (QuickListRow) -> Unit,
 ) {
     val list = state.quickList
-    val listState = rememberLazyListState()
     val cursor = list.selectedInWindow
+    if (list.followsPlayback && cursor >= 0) {
+        LiveChannelSwitcher(list, onActivateRow)
+        return
+    }
+
+    val listState = rememberLazyListState()
 
     // Keep the cursor on screen. Only when it has actually left the visible
     // range: scrolling on every push would fight a user who is paging with a
@@ -323,6 +334,96 @@ fun QuickListPanel(
 }
 
 @Composable
+private fun LiveChannelSwitcher(
+    list: QuickListState,
+    onActivateRow: (QuickListRow) -> Unit,
+) {
+    val focusColor = Color(0xFFA893FF)
+    val cardShape = RoundedCornerShape(14.dp)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val inset = (maxWidth * 0.025f).coerceIn(12.dp, 40.dp)
+        val cardWidth = (maxWidth * if (maxWidth >= 600.dp) 0.30f else 0.58f)
+            .coerceAtMost(510.dp)
+        val rowHeight = (maxHeight / 7f).coerceIn(24.dp, 72.dp)
+
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .width((inset + cardWidth * 1.24f).coerceAtMost(maxWidth))
+                .background(
+                    Brush.horizontalGradient(listOf(Color(0xD9081024), Color.Transparent)),
+                ),
+        )
+        Column(
+            Modifier
+                .align(Alignment.CenterStart)
+                .safeDrawingPadding()
+                .padding(start = inset)
+                .width(cardWidth),
+        ) {
+            for (offset in -2..2) {
+                val row = list.rows.getOrNull(list.selectedInWindow + offset)
+                when {
+                    row == null -> Spacer(Modifier.height(rowHeight))
+                    offset == 0 -> {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = rowHeight + 24.dp)
+                                .clip(cardShape)
+                                .background(Color(0xE6262054))
+                                .border(1.dp, focusColor, cardShape)
+                                .semantics { selected = true }
+                                .clickable { onActivateRow(row) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(width = 3.dp, height = 40.dp).background(focusColor))
+                            Column(Modifier.padding(start = 12.dp)) {
+                                row.secondary?.let {
+                                    LiveChannelText(row.label, focusColor, 14)
+                                }
+                                LiveChannelText(row.secondary ?: row.label, Color.White, 24, FontWeight.Bold)
+                                row.upcoming?.let { LiveChannelText(it, Color(0xFFD8CCFF), 15) }
+                            }
+                        }
+                    }
+                    else -> Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(rowHeight)
+                            .focusProperties { canFocus = false }
+                            .clickable { onActivateRow(row) }
+                            .padding(horizontal = 29.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        LiveChannelText(row.label, Color(0xFFE9E6F3), 20)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveChannelText(
+    label: String,
+    color: Color,
+    size: Int,
+    weight: FontWeight = FontWeight.Normal,
+) {
+    Text(
+        text = label,
+        color = color,
+        fontFamily = InterFontFamily,
+        fontWeight = weight,
+        fontSize = size.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 private fun QuickListHeader(list: QuickListState) {
     Row(
         Modifier
@@ -377,7 +478,7 @@ private fun QuickListRowView(
             .fillMaxWidth()
             .height(PlayerDimens.QuickListRowHeight)
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            // Clips the two text lines as well as the highlight, so a large
+            // Clips the text as well as the highlight, so a large
             // system font scale trims rather than spilling out of the fixed
             // extent the cursor arithmetic depends on.
             .clip(RoundedCornerShape(PlayerDimens.ButtonCorner))
@@ -405,7 +506,7 @@ private fun QuickListRowView(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            row.secondary?.let {
+            listOfNotNull(row.secondary, row.upcoming).forEach {
                 Text(
                     text = it,
                     color = PlayerColors.TextLo,

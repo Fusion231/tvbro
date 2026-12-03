@@ -6,6 +6,7 @@ import 'package:iptvs/data/media_info.dart';
 import 'package:iptvs/data/metadata_clients.dart';
 import 'package:iptvs/data/metadata_config.dart';
 import 'package:iptvs/data/tvmaze_client.dart';
+import 'package:iptvs/data/provider_request_gate.dart';
 import 'package:iptvs/sources/source.dart';
 
 import 'support/metadata_http.dart';
@@ -39,6 +40,26 @@ const show = {
 };
 
 void main() {
+  test('episode details retain the air date and crew if guest cast fails', () async {
+    final http = MetadataHttp((uri) => switch (uri.path) {
+      '/shows/42/episodebynumber' => const MetadataReply({
+        'id': 44, 'season': 1, 'number': 2, 'airdate': '2025-02-14',
+      }),
+      '/episodes/44/guestcast' => const MetadataReply({}, status: 503),
+      '/episodes/44/guestcrew' => const MetadataReply([
+        {'type': 'Writer', 'person': {'name': 'Writer Name'}},
+      ]),
+      _ => throw StateError('Unexpected URL: $uri'),
+    });
+    final client = TvmazeClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final metadata = await client.episodeDetails('42', 1, 2);
+    expect(http.urls.first.queryParameters, {'season': '1', 'number': '2'});
+    expect(metadata?.payload['airdate'], '2025-02-14');
+    expect(metadata?.payload.containsKey('guest_cast'), isFalse);
+    expect(metadata?.payload['episode_crew'], [{'name': 'Writer Name', 'job': 'Writer'}]);
+  });
+
   test(
     'every user gets public series and movie metadata without credentials',
     () {
@@ -54,7 +75,7 @@ void main() {
   );
 
   test(
-    'configured sources precede the free fallback and ratings remain last',
+    'a legacy TMDB key cannot activate TMDB alongside the other providers',
     () {
       final providers = buildMetadataProviders(
         const MetadataConfig(
@@ -71,7 +92,6 @@ void main() {
       });
       expect(providers.map((p) => p.provider), [
         'tvdb',
-        'tmdb',
         'tvmaze',
         'wikimedia',
         'mdblist',
@@ -170,31 +190,45 @@ void main() {
   });
 
   test(
-    'rate limiting retries once and stays retryable after failure',
+    'Retry-After pauses matching across clients without sending another request',
     () async {
       var calls = 0;
+      var now = DateTime.utc(2026, 12, 2);
+      final gate = ProviderRequestGate(
+        minimumStartGap: Duration.zero,
+        now: () => now,
+      );
       final http = MetadataHttp(
-        (_) => ++calls <= 2
-            ? const MetadataReply({}, status: 429)
+        (_) => ++calls == 1
+            ? const MetadataReply({}, status: 429, headers: {'retry-after': '600'})
             : const MetadataReply([]),
       );
       final client = TvmazeClient(
         http: http,
         requestInterval: Duration.zero,
-        retryDelay: Duration.zero,
+        requestGate: gate,
       );
+      final other = TvmazeClient(http: http, requestGate: gate);
       addTearDown(client.close);
-      await expectLater(client.search(series), throwsStateError);
+      addTearDown(other.close);
+      final blocked = throwsA(isA<ProviderRequestBlocked>());
+      await expectLater(client.search(series), blocked);
+      now = now.add(const Duration(seconds: 599));
+      await expectLater(other.search(series), blocked);
+      expect(calls, 1);
+      now = now.add(const Duration(seconds: 1));
+      expect(await other.search(series), isNull);
       expect(calls, 2);
-      expect(await client.search(series), isNull);
-      expect(calls, 3);
     },
   );
 
   test('concurrent lookups are paced and closing cancels queued work', () {
     fakeAsync((time) {
       final http = MetadataHttp((_) => const MetadataReply([]));
-      final client = TvmazeClient(http: http);
+      final client = TvmazeClient(
+        http: http,
+        requestGate: ProviderRequestGate(minimumStartGap: Duration.zero),
+      );
       client.search(series);
       client.search(series);
       Object? failure;

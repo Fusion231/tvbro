@@ -118,6 +118,9 @@ class MediaTabController extends ChangeNotifier {
   String? get _loadCategory =>
       categoryId == kFavoritesCategoryId ? null : categoryId;
 
+  bool get hasSnapshotForSelectedCategory =>
+      snapshot != null && snapshot!.categoryId == _loadCategory;
+
   /// "Continue watching" entries for this tab, newest first: in-progress
   /// movies on the movie tab, in-progress episodes on the series tab.
   List<ContinueWatchingEntry> continueWatching = const [];
@@ -244,6 +247,12 @@ class MediaTabController extends ChangeNotifier {
         kind,
         categoryId: categoryToLoad,
         forceRefresh: forceRefresh,
+        onCachedPreview: snapshot == null && categoryId != kFavoritesCategoryId
+            ? (preview) {
+                if (_disposed || gen != _loadGeneration) return;
+                _set(() => snapshot = preview);
+              }
+            : null,
       );
       if (_disposed || gen != _loadGeneration) return;
       DiagnosticsLog.instance.add(

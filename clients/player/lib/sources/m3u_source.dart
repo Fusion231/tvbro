@@ -18,6 +18,7 @@ import 'expiry.dart';
 import 'm3u_catalog.dart';
 import 'source.dart';
 import 'source_identity.dart';
+import 'xtream_source.dart';
 
 /// Only provider-supplied HTTP playback options are accepted from a playlist.
 Map<String, String> m3uPlaybackHeaders(Channel channel, String? userAgent) {
@@ -44,6 +45,7 @@ class M3uSource
         Source,
         BatchedEpgSource,
         MappedEpgSource,
+        SelectedChannelEpgSource,
         CatchupSource,
         SourceCapabilityReporter,
         ProviderStreamSource,
@@ -55,9 +57,10 @@ class M3uSource
   final String? epgUrl;
 
   /// Extra XMLTV guides layered *under* [epgUrl]/`url-tvg`, in priority order.
-  /// See [mergeEpgGuides] for what "under" means: a channel is served by the
-  /// first guide that carries it, never by two at once.
+  /// [mergeEpgGuides] lets them fill missing channels and current gaps in the
+  /// higher-priority guide.
   final List<String> extraEpgUrls;
+  final Duration epgOffset;
 
   final String? userAgent;
   @override
@@ -82,6 +85,7 @@ class M3uSource
   bool _disposed = false;
   String? _headerEpgUrl;
   Uri? _effectivePlaylistUri;
+  XtreamSource? _xtreamApi;
   bool _headerKnown = false;
   CatchupCapability _catchupCapability = CatchupCapability.unsupported;
 
@@ -90,6 +94,7 @@ class M3uSource
     required this.playlistUrl,
     this.epgUrl,
     this.extraEpgUrls = const [],
+    this.epgOffset = Duration.zero,
     this.userAgent,
     this.catchupTimezone,
     this.catchupOffsetMinutes,
@@ -239,8 +244,10 @@ class M3uSource
     if (template == null || template.isEmpty) {
       throw UnsupportedError('M3U channel does not advertise catch-up');
     }
-    final start = programme.start.toUtc().millisecondsSinceEpoch ~/ 1000;
-    final end = programme.stop.toUtc().millisecondsSinceEpoch ~/ 1000;
+    // Archive templates use the provider's timestamps before the guide shift.
+    final shift = (channel.extra['tvgShiftSeconds'] as int? ?? 0) + epgOffset.inSeconds;
+    final start = programme.start.millisecondsSinceEpoch ~/ 1000 - shift;
+    final end = programme.stop.millisecondsSinceEpoch ~/ 1000 - shift;
     final url = template
         .replaceAll('{start}', '$start')
         .replaceAll('{end}', '$end')
@@ -277,7 +284,7 @@ class M3uSource
       return _discoverEpg(channels, token);
     }
     final feeds = _guideFeeds(channels, token);
-    return feeds.isEmpty ? null : mergeEpgGuides(feeds, token: token);
+    return feeds.isEmpty ? null : mergeEpgGuides(feeds, token: token, timeOffset: epgOffset);
   }
 
   Stream<List<Programme>> _discoverEpg(
@@ -311,7 +318,7 @@ class M3uSource
     if (_disposed || (token?.isCancelled ?? false)) {
       throw const LoadCancelledException();
     }
-    yield* mergeEpgGuides(_guideFeeds(channels, token), token: token);
+    yield* mergeEpgGuides(_guideFeeds(channels, token), token: token, timeOffset: epgOffset);
   }
 
   /// The guides this source should ingest, in priority order: the playlist's
@@ -353,24 +360,61 @@ class M3uSource
     );
     if (urls.isEmpty) return const [];
     final tvgIds = buildTvgIdIndex(channels);
-    final names = epgNameIndexFor(
-      channels,
-      extraCount: urls.where((url) => !primaryUrls.contains(url)).length,
-    );
+    final aliases = buildTvgNameIndex(channels);
+    final primaryNames = primaryUrls.isEmpty
+        ? const <String, List<String>>{}
+        : buildPrimaryEpgNameIndex(channels, explicitNames: aliases);
+    final names = urls.any((url) => !primaryUrls.contains(url))
+        ? buildChannelNameIndex(channels, explicitNames: aliases)
+        : const <String, List<String>>{};
+    final shifts = <String, Duration>{};
+    for (final channel in channels) {
+      final seconds = channel.extra['tvgShiftSeconds'];
+      if (seconds is int && seconds != 0) {
+        shifts[channel.id] = Duration(seconds: seconds);
+      }
+    }
+
+    Programme shiftProgramme(Programme programme) {
+      final shift = shifts[programme.channelId];
+      if (shift == null) return programme;
+      return Programme(
+        channelId: programme.channelId,
+        start: programme.start.add(shift),
+        stop: programme.stop.add(shift),
+        title: programme.title,
+        description: programme.description,
+      );
+    }
+
+    EpgGuideFeed shiftGuide(EpgGuideFeed guide) => shifts.isEmpty
+        ? guide
+        : EpgGuideFeed(
+            url: guide.url,
+            requiredForMapping: guide.requiredForMapping,
+            open: () => guide.open().map(
+              (batch) => batch.map(shiftProgramme).toList(),
+            ),
+          );
+
     return [
       for (var i = 0; i < urls.length && i < kMaxEpgGuides; i++)
-        xmltvGuideFeed(
-          url: urls[i],
-          cachedDownload: (uri, file) =>
-              _downloadToFile(uri, file, token: token),
-          tvgIdToChannelIds: tvgIds,
-          nameToChannelIds: primaryUrls.contains(urls[i]) ? const {} : names,
-          token: token,
-          guideId: epgGuideId(id, urls[i]),
-          guideLabel: primaryUrls.contains(urls[i])
-              ? 'Playlist guide'
-              : 'XMLTV guide ${i + 1}',
-          mapping: epgMapping,
+        shiftGuide(
+          xmltvGuideFeed(
+            url: urls[i],
+            cachedDownload: (uri, file) =>
+                _downloadToFile(uri, file, token: token),
+            tvgIdToChannelIds: tvgIds,
+            nameToChannelIds: primaryUrls.contains(urls[i])
+                ? primaryNames
+                : names,
+            token: token,
+            guideId: epgGuideId(id, urls[i]),
+            guideLabel: primaryUrls.contains(urls[i])
+                ? 'Playlist guide'
+                : 'XMLTV guide ${i + 1}',
+            mapping: epgMapping,
+          ),
         ),
     ];
   }
@@ -443,7 +487,78 @@ class M3uSource
   }
 
   @override
-  Future<MediaItem> mediaDetails(MediaItem item) async => item;
+  Future<MediaItem> mediaDetails(MediaItem item) async {
+    if (item.kind != ContentKind.movie || _disposed) return item;
+    final link = _panelStream(item.extra['url'], 'movie');
+    if (link == null) return item;
+    final (source, id) = link;
+    final request = item.copyWith(id: id);
+    final details = await source.mediaDetails(request);
+    return identical(request, details) ? item : details.copyWith(id: item.id);
+  }
+
+  @override
+  Future<List<Programme>> epgForSelectedChannel(Channel channel) async {
+    if (_disposed || !epgMapping.allowsPortalChannel(channel.id)) return const [];
+    final link = _panelStream(channel.extra['url'], 'live');
+    if (link == null) return const [];
+    final (source, id) = link;
+    final rows = await source.epgForSelectedChannel(Channel(id: id, name: channel.name));
+    final shift = Duration(seconds: channel.extra['tvgShiftSeconds'] as int? ?? 0);
+    return [
+      for (final row in rows)
+        Programme(channelId: channel.id, start: row.start.add(shift), stop: row.stop.add(shift),
+          title: row.title, description: row.description),
+    ];
+  }
+
+  (XtreamSource, String)? _panelStream(Object? url, String kind) {
+    final playlist = Uri.tryParse(playlistUrl);
+    final stream = Uri.tryParse(url?.toString() ?? '');
+    if (playlist == null ||
+        stream == null ||
+        (playlist.scheme != 'http' && playlist.scheme != 'https') ||
+        !playlist.path.endsWith('/get.php') ||
+        stream.userInfo.isNotEmpty ||
+        stream.scheme != playlist.scheme ||
+        stream.host != playlist.host ||
+        stream.port != playlist.port) {
+      return null;
+    }
+    final credentials = xtreamCredentialsFromUrl(playlist);
+    if (credentials == null) return null;
+    final prefix = playlist.pathSegments.length - 1;
+    final parts = stream.pathSegments;
+    final int usernameIndex;
+    if (parts.length == prefix + 4 && parts[prefix] == kind) {
+      usernameIndex = prefix + 1;
+    } else if (kind == 'live' && parts.length == prefix + 3) {
+      usernameIndex = prefix;
+    } else {
+      return null;
+    }
+    if (parts[usernameIndex] != credentials.username ||
+        parts[usernameIndex + 1] != credentials.password) {
+      return null;
+    }
+    for (var index = 0; index < prefix; index++) {
+      if (parts[index] != playlist.pathSegments[index]) return null;
+    }
+    final providerId = RegExp(
+      r'^([1-9]\d*)(?:\.[a-z0-9]+)?$',
+      caseSensitive: false,
+    ).firstMatch(parts.last)?[1];
+    if (providerId == null) return null;
+    final source = _xtreamApi ??= XtreamSource(
+      sourceId: sourceId,
+      host: playlist.resolve('.').replace(userInfo: '').toString(),
+      username: credentials.username,
+      password: credentials.password,
+      retryMediaDetails: false,
+      epgOffset: epgOffset,
+    );
+    return (source, providerId);
+  }
 
   @override
   Future<StreamInfo> resolveMedia(MediaItem item) async {
@@ -488,6 +603,7 @@ class M3uSource
     _catalogPreparation = null;
     _media = null;
     _http.close(force: true);
+    await _xtreamApi?.dispose();
   }
 
   // ── parsing ────────────────────────────────────────────────────────────
@@ -618,9 +734,6 @@ class M3uSource
         }
       }
       parser.finish();
-      if (parser.rejectedRows != 0) {
-        throw const FormatException('Incomplete M3U playlist entry');
-      }
       if (parser.batchLength != 0) yield parser.takeBatch();
     }
 
@@ -864,17 +977,20 @@ class _M3uPlaylistParser {
   String? headerEpgUrl;
   CatchupCapability capability = CatchupCapability.unsupported;
 
-  String? _name, _group, _logo, _tvgId;
+  String? _name, _group, _logo, _tvgId, _tvgName;
   String? mediaType;
   var isMedia = false, isRadio = false;
   String? entryUserAgent, entryReferer;
   String? headerCatchupSource;
   var headerCatchupDays = 0;
+  var headerTvgShiftSeconds = 0;
   String? catchupSource;
   var catchupDays = 0;
+  var tvgShiftSeconds = 0;
   var rejectedRows = 0;
   var hasPlaylistMarker = false;
   var batchLength = 0;
+  var _acceptedRows = 0;
   var _liveCount = 0;
 
   void addLine(String raw) {
@@ -885,6 +1001,7 @@ class _M3uPlaylistParser {
     if (line.startsWith('#EXTM3U')) {
       hasPlaylistMarker = true;
       headerEpgUrl = _headerEpgAttribute(line);
+      headerTvgShiftSeconds = _shiftInSeconds(_attr(line, 'tvg-shift')) ?? 0;
       final catchup = _attr(line, 'catchup')?.toLowerCase();
       final days = int.tryParse(_attr(line, 'catchup-days') ?? '');
       headerCatchupSource = _attr(line, 'catchup-source');
@@ -905,6 +1022,9 @@ class _M3uPlaylistParser {
         entryUserAgent = entryReferer = null;
       }
       _tvgId = _attr(line, 'tvg-id');
+      _tvgName = _attr(line, 'tvg-name')?.trim();
+      tvgShiftSeconds =
+          _shiftInSeconds(_attr(line, 'tvg-shift')) ?? headerTvgShiftSeconds;
       _logo = _attr(line, 'tvg-logo');
       _group = _attr(line, 'group-title');
       _name = _entryTitle(line);
@@ -976,7 +1096,7 @@ class _M3uPlaylistParser {
         // be the id: playlists commonly reuse one tvg-id across quality
         // variants (HD/FHD/4K of the same channel), and the SQLite cache's
         // (source_id, id) primary key would silently drop all but one.
-        // tvg-id stays in extra for the XMLTV EPG mapping.
+        // The XMLTV mapping attributes stay in extra.
         id: stableM3uChannelId(line),
         name: _name!,
         number: _liveCount + 1,
@@ -990,6 +1110,8 @@ class _M3uPlaylistParser {
           'streamUserAgent': ?entryUserAgent,
           'streamReferer': ?entryReferer,
           if (_tvgId != null && _tvgId!.isNotEmpty) 'tvgId': _tvgId,
+          if (_tvgName?.isNotEmpty == true) 'tvgName': _tvgName,
+          if (tvgShiftSeconds != 0) 'tvgShiftSeconds': tvgShiftSeconds,
           ...?catchupSource == null
               ? null
               : <String, dynamic>{'catchupSource': catchupSource},
@@ -1006,10 +1128,19 @@ class _M3uPlaylistParser {
         _liveCount++;
       }
       batchLength++;
-      _name = _group = _logo = _tvgId = catchupSource = null;
+      _acceptedRows++;
+      _name = _group = _logo = _tvgId = _tvgName = catchupSource = null;
       entryUserAgent = entryReferer = null;
       catchupDays = 0;
     }
+  }
+
+  static int? _shiftInSeconds(String? raw) {
+    final value = double.tryParse(raw ?? '');
+    if (value == null || !value.isFinite || value.abs() > 86400) return null;
+    if (value.abs() <= 12) return (value * 3600).round();
+    // OTT playlists can also express longer numeric values in seconds.
+    return value == value.roundToDouble() ? value.toInt() : null;
   }
 
   void finish() {
@@ -1017,12 +1148,15 @@ class _M3uPlaylistParser {
       throw const FormatException('Invalid M3U playlist response');
     }
     if (_name != null) rejectedRows++;
+    if (rejectedRows != 0 && _acceptedRows == 0) {
+      throw const FormatException('Incomplete M3U playlist entry');
+    }
   }
 
   M3uParsed takeBatch() {
     final batch = M3uParsed(
       channels,
-      (categoryTitles.toList()..sort())
+      categoryTitles
           .map((title) => Category(id: title, title: title))
           .toList(),
       headerEpgUrl,

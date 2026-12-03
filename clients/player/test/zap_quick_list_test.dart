@@ -94,6 +94,7 @@ void main() {
       expect(payload['open'], isFalse);
       expect(payload['rows'], isEmpty);
       expect(payload['total'], 0);
+      expect(payload['followsPlayback'], isFalse);
     });
 
     test('carries every field a renderer needs, and survives JSON', () {
@@ -172,5 +173,31 @@ void main() {
       expect(a, b);
       expect(a.hashCode, b.hashCode);
     });
+
+    test(
+      'followsPlayback is serialized and participates in equality and hash',
+      () {
+        ZapQuickListState state({bool followsPlayback = false}) =>
+            ZapQuickListState(
+              open: true,
+              mode: ZapQuickListMode.channels,
+              heading: 'All channels',
+              rows: const <ZapQuickListRow>[],
+              selectedIndex: 1,
+              windowStart: 0,
+              total: 3,
+              followsPlayback: followsPlayback,
+            );
+
+        final guide = state();
+        final liveStrip = state(followsPlayback: true);
+        expect(guide.followsPlayback, isFalse);
+        expect(liveStrip.followsPlayback, isTrue);
+        expect(guide.toPayload()['followsPlayback'], isFalse);
+        expect(liveStrip.toPayload()['followsPlayback'], isTrue);
+        expect(guide, isNot(liveStrip));
+        expect(guide.hashCode, isNot(liveStrip.hashCode));
+      },
+    );
   });
 }

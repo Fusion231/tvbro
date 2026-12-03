@@ -625,13 +625,13 @@
     }
   }
 
-  function supporterStatus() {
+  function supporterStatus(refresh) {
     var free = {status:'free', supported:false, device_limit:0, valid_until:null,
       activated_devices:[], selected_devices:[], billing_ready:false};
     var current = loadSession();
     if (!current) return Promise.resolve(free);
     var owner = current.user.id, entry = supporterRead;
-    if (entry && entry.owner === owner && (entry.at == null || (clock() >= entry.at && clock() - entry.at < entry.ttl))) {
+    if (entry && entry.owner === owner && (entry.at == null || (!refresh && clock() >= entry.at && clock() - entry.at < entry.ttl))) {
       return entry.pending.then(function (value) { return JSON.parse(JSON.stringify(value)); });
     }
     entry = { owner: owner, at: null, ttl: 60000, pending: null };
@@ -1328,7 +1328,7 @@
       if (action === 'status' || action === 'pairing.get') return Promise.resolve(status());
       if (action === 'pairing.start') return Promise.resolve(requestPairing(args));
       if (action === 'pairing.status') return Promise.resolve(pairingStatus(args && args.code));
-      if (action === 'supporter.status') return Promise.resolve(supporterStatus());
+      if (action === 'supporter.status') return Promise.resolve(supporterStatus(args && args.refresh === true));
       if (action === 'profiles.list') return Promise.resolve(profilesList());
       if (action === 'profiles.select') return Promise.resolve(selectProfile(args && args.profileId));
       if (action === 'profiles.setPin') return Promise.resolve(setProfilePin(args && args.profileId, args && args.pin));
@@ -1348,6 +1348,7 @@
 
   return {
     configured:!configError,
+    supporterUrl:configError ? null : panelUrl + '?billing=1',
     relayConfigured:!configError && relayConfigured,
     configError:configError ? configError.message : null,
     hasSession:function () { try { return !!loadSession(); } catch (_) { return false; } },

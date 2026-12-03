@@ -65,7 +65,7 @@ with failed requests deferred rather than retried on every navigation.
 Movie and series metadata reuse the original Android provider clients, merge
 rules, configuration and language, with a separate encrypted cache. The bundled
 service supplies bounded HTTPS metadata requests to the exact supported API
-routes for TMDB, TVDB, MDBList and TVmaze, avoiding browser CORS restrictions.
+routes for TheTVDB, MDBList, TVmaze and Wikimedia, avoiding browser CORS restrictions.
 Visited Source details and child pages stay with the primary generation under
 the existing optional text-size and 128-read limits. Large optional reads are split
 into bounded segments before encryption; complete roots remain separate.

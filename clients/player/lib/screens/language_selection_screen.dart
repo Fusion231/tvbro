@@ -129,28 +129,30 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
                           ),
                           style: const TextStyle(color: AppColors.danger),
                         ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: SizedBox(
-                          width: isTelevision ? 184 : double.infinity,
-                          child: FilledButton(
-                            focusNode: _continueFocus,
-                            onPressed: _saving ? null : _continue,
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Flexible(child: Text(_text('Continue'))),
-                                const SizedBox(width: 12),
-                                const Icon(Icons.arrow_forward),
-                              ],
+                      if (widget.onConfirmed != null) ...[
+                        const SizedBox(height: 12),
+                        Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: SizedBox(
+                            width: isTelevision ? 184 : double.infinity,
+                            child: FilledButton(
+                              focusNode: _continueFocus,
+                              onPressed: _saving ? null : _continue,
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Flexible(child: Text(_text('Continue'))),
+                                  const SizedBox(width: 12),
+                                  const Icon(Icons.arrow_forward),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   );
                 },
@@ -173,7 +175,11 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
             ? null
             : () {
                 setState(() => _selected = language);
-                if (isTelevision) _continueFocus.requestFocus();
+                if (widget.onConfirmed == null) {
+                  _continue();
+                } else if (isTelevision) {
+                  _continueFocus.requestFocus();
+                }
               },
         style:
             OutlinedButton.styleFrom(

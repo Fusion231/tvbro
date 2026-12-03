@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -18,6 +19,22 @@ void main() {
 
   setUp(() async => server = await _GuideServer.start());
   tearDown(() => server.close());
+
+  test('selected M3U channel uses only a matching Xtream stream locator', () async {
+    final source = M3uSource(sourceId:'m3u',playlistUrl:server.credentialPlaylistUrl);
+    addTearDown(source.dispose);
+    final origin = Uri.parse(server.credentialPlaylistUrl).origin;
+    Channel channel(String url) => Channel(id:'opaque',name:'Channel',extra:{'url':url});
+
+    expect(await source.epgForSelectedChannel(channel('$origin/live/foreign/pass/42.ts')),isEmpty);
+    expect(await source.epgForSelectedChannel(channel('https://foreign.invalid/live/user/pass/42.ts')),isEmpty);
+    expect(server.requestPaths,isEmpty);
+    final rows = await source.epgForSelectedChannel(channel('$origin/user/pass/42.ts'));
+    expect(rows.single.channelId,'opaque');
+    expect(rows.single.title,'Short guide');
+    expect(server.requestPaths,['/player_api.php']);
+    expect(server.shortGuideId,'42');
+  });
 
   for (final batched in [false, true]) {
     test('one additional guide without a primary matches channel names '
@@ -50,6 +67,135 @@ void main() {
     addTearDown(source.dispose);
 
     expect(await source.epg(await source.channels()), isEmpty);
+    expect(server.guideRequests, 1);
+  });
+
+  for (final primary in [true, false]) {
+    test('a ${primary ? 'primary' : 'supplemental'} guide prefers a unique '
+        'tvg-name after the exact ID', () async {
+      server.headerGuide = primary;
+      server.guideId = 'display.pl';
+      server.guideName = 'PL| Display';
+      server.playlistTvgId = server.guideId;
+      server.guideVariants = {
+        'alias': 'Provider Alias',
+        'ambiguous-a': 'Shared Alias',
+        'ambiguous-b': 'Shared Alias',
+      };
+      server.playlistVariants =
+          '#EXTINF:-1 tvg-id="obsolete" tvg-name="provider_alias",PL| Display\n'
+          'http://stream.example.invalid/two.ts\n'
+          '#EXTINF:-1 tvg-id="display.pl" tvg-name="Provider Alias",Exact\n'
+          'http://stream.example.invalid/three.ts\n'
+          '#EXTINF:-1 tvg-name="Shared Alias",PL| Display\n'
+          'http://stream.example.invalid/four.ts\n';
+      final source = M3uSource(
+        sourceId: 'aliases',
+        playlistUrl: server.playlistUrl,
+        extraEpgUrls: primary ? const [] : [server.guideUrl],
+      );
+      addTearDown(source.dispose);
+      final channels = await source.channels();
+
+      final programmes = await source.epg(channels);
+
+      expect(
+        programmes.map((p) => (p.channelId, p.title)),
+        unorderedEquals([
+          (channels[0].id, 'First guide'),
+          (channels[1].id, 'Provider Alias'),
+          (channels[2].id, 'First guide'),
+        ]),
+      );
+    });
+  }
+
+  test('tvg-shift defaults to the header and can be overridden per channel', () async {
+    server.playlistHeader = 'url-tvg="${server.guideUrl}" tvg-shift="+2"';
+    server.playlistVariants =
+        '#EXTINF:-1 tvg-id="guide-one" tvg-shift="-1.5",Decimal hours\n'
+        'http://stream.example.invalid/two.ts\n'
+        '#EXTINF:-1 tvg-id="guide-one" tvg-shift="0",Zero override\n'
+        'http://stream.example.invalid/three.ts\n'
+        '#EXTINF:-1 tvg-id="guide-one" tvg-shift="NaN",Invalid override\n'
+        'http://stream.example.invalid/four.ts\n'
+        '#EXTINF:-1 tvg-id="guide-one" tvg-shift="5400",Seconds\n'
+        'http://stream.example.invalid/five.ts\n';
+    final source = M3uSource(sourceId: 'shifts', playlistUrl: server.playlistUrl);
+    addTearDown(source.dispose);
+    final channels = await source.channels();
+    final xmltvStart = server.now.subtract(const Duration(hours: 1));
+    final xmltvStop = server.now.add(const Duration(hours: 1));
+    final offsets = [120, -90, 0, 120, 90];
+
+    final programmes = await source.epg(channels);
+
+    expect(
+      programmes.map((p) => (
+        p.channelId,
+        p.start.millisecondsSinceEpoch ~/ 1000,
+        p.stop.millisecondsSinceEpoch ~/ 1000,
+      )),
+      unorderedEquals([
+        for (var i = 0; i < channels.length; i++)
+          (
+            channels[i].id,
+            xmltvStart.millisecondsSinceEpoch ~/ 1000 + offsets[i] * 60,
+            xmltvStop.millisecondsSinceEpoch ~/ 1000 + offsets[i] * 60,
+          ),
+      ]),
+    );
+  });
+
+  test('M3U archive placeholders use times before the playlist guide shift', () async {
+    server.playlistHeader = 'url-tvg="${server.guideUrl}" tvg-shift="-2" '
+        'catchup-source="https://archive.example.invalid/?from={start}&to={end}"';
+    final source = M3uSource(sourceId: 'shift-archive', playlistUrl: server.playlistUrl);
+    addTearDown(source.dispose);
+    final channels = await source.channels();
+    final displayedStart = DateTime.utc(2026, 1, 1, 10);
+    final displayedStop = DateTime.utc(2026, 1, 1, 11);
+
+    final archive = await source.resolveArchive(
+      channels.single,
+      Programme(
+        channelId: channels.single.id,
+        start: displayedStart,
+        stop: displayedStop,
+        title: 'Shifted programme',
+      ),
+    );
+
+    expect(Uri.parse(archive.url).queryParameters, {
+      'from': '${DateTime.utc(2026, 1, 1, 12).millisecondsSinceEpoch ~/ 1000}',
+      'to': '${DateTime.utc(2026, 1, 1, 13).millisecondsSinceEpoch ~/ 1000}',
+    });
+  });
+
+  test('a primary guide fills region-matched HD and FHD rows without IDs', () async {
+    server.guideId = 'PolsatGames.pl';
+    server.guideName = 'PL-VIP| POLSAT GAMES RAW';
+    server.playlistVariants =
+        '#EXTINF:-1,PL| POLSAT GAMES HD\nhttp://stream.example.invalid/two.ts\n'
+        '#EXTINF:-1,PL| POLSAT GAMES FHD\nhttp://stream.example.invalid/three.ts\n'
+        '#EXTINF:-1,US| POLSAT GAMES HD\nhttp://stream.example.invalid/four.ts\n'
+        '#EXTINF:-1 tvg-id="other-country",US| POLSAT GAMES FHD\n'
+        'http://stream.example.invalid/five.ts\n'
+        '#EXTINF:-1 tvg-id="outdated-id",PL| POLSAT GAMES FHD\n'
+        'http://stream.example.invalid/six.ts\n'
+        '#EXTINF:-1,PL-VIP| POLSAT GAMES RAW\n'
+        'http://stream.example.invalid/seven.ts\n';
+    final source = M3uSource(
+      sourceId: 'variants',
+      playlistUrl: server.playlistUrl,
+    );
+    addTearDown(source.dispose);
+    final channels = await source.channels();
+    final programmes = await source.epg(channels);
+    expect(
+      programmes.map((p) => p.channelId),
+      unorderedEquals([channels[1].id, channels[2].id, channels[5].id, channels[6].id]),
+    );
     expect(server.guideRequests, 1);
   });
 
@@ -402,8 +548,12 @@ class _GuideServer {
   String playlistTvgId = 'guide-one';
   String playlistVariants = '';
   String programmeTitle = 'First guide';
+  String guideId = 'guide-one';
+  String guideName = 'Guide One';
+  Map<String, String> guideVariants = {};
   int playlistRequests = 0;
   int guideRequests = 0;
+  String? shortGuideId;
   final requestPaths = <String>[];
   final guidePaths = <String>[];
   final guideParameters = <Map<String, String>>[];
@@ -426,6 +576,14 @@ class _GuideServer {
     try {
       requestPaths.add(request.uri.path);
       switch (request.uri.path) {
+        case '/player_api.php':
+          expect(request.uri.queryParameters['action'],'get_short_epg');
+          shortGuideId = request.uri.queryParameters['stream_id'];
+          request.response.write(jsonEncode({'epg_listings': [{
+            'start_timestamp':now.subtract(const Duration(minutes:10)).millisecondsSinceEpoch ~/ 1000,
+            'stop_timestamp':now.add(const Duration(minutes:10)).millisecondsSinceEpoch ~/ 1000,
+            'title':base64Encode(utf8.encode('Short guide')),
+          }]}));
         case '/playlist.m3u':
         case '/get.php':
         case '/panel/playlist.m3u':
@@ -457,13 +615,18 @@ class _GuideServer {
           guideRequests++;
           guidePaths.add(request.uri.path);
           guideParameters.add(request.uri.queryParameters);
+          final start = _stamp(now.subtract(const Duration(hours: 1)));
+          final stop = _stamp(now.add(const Duration(hours: 1)));
           request.response.write(
             '<?xml version="1.0"?><tv>'
-            '<channel id="guide-one"><display-name>Guide One</display-name>'
-            '</channel><programme channel="guide-one" '
-            'start="${_stamp(now.subtract(const Duration(hours: 1)))} +0000" '
-            'stop="${_stamp(now.add(const Duration(hours: 1)))} +0000">'
-            '<title>$programmeTitle</title></programme></tv>',
+            '<channel id="$guideId"><display-name>$guideName</display-name></channel>'
+            '${guideVariants.entries.map((entry) => '<channel id="${entry.key}">'
+                '<display-name>${entry.value}</display-name></channel>').join()}'
+            '<programme channel="$guideId" start="$start +0000" stop="$stop +0000">'
+            '<title>$programmeTitle</title></programme>'
+            '${guideVariants.entries.map((entry) => '<programme channel="${entry.key}" '
+                'start="$start +0000" stop="$stop +0000"><title>${entry.value}</title>'
+                '</programme>').join()}</tv>',
           );
         default:
           request.response.statusCode = HttpStatus.notFound;

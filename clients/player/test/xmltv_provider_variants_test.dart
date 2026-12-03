@@ -4,9 +4,40 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/sources/m3u_source.dart';
 import 'package:iptvs/sources/source.dart';
+import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/sources/xtream_source.dart';
 
 void main() {
+  test('a provider-wide EPG shift keeps the original archive timestamp', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final origin = 'http://127.0.0.1:${server.port}';
+    server.listen((request) async {
+      request.response.write(request.uri.path == '/playlist.m3u'
+          ? '#EXTM3U url-tvg="$origin/guide.xml"\n'
+            '#EXTINF:-1 tvg-id="one" catchup="default" catchup-days="3" '
+            'catchup-source="https://archive.example.invalid/{start}",Channel\n'
+            'http://stream.example.invalid/1.ts\n'
+          : '<tv>${_programme('one', 'Programme')}</tv>');
+      await request.response.close();
+    });
+    final source = SourceConfig(
+      id: 'offset',
+      kind: SourceKind.m3u,
+      label: 'Offset fixture',
+      fields: {'playlistUrl': '$origin/playlist.m3u'},
+      settings: const {'epgOffsetMinutes': -60},
+    ).build();
+    addTearDown(source.dispose);
+    final channels = await source.channels();
+    final programme = (await source.epg(channels)).single;
+    expect(programme.start, DateTime.utc(2026, 10, 22, 11));
+    expect(programme.stop, DateTime.utc(2026, 10, 22, 12));
+    final archive = await source.resolveArchive(channels.single, programme);
+    final originalStart = DateTime.utc(2026, 10, 22, 12).millisecondsSinceEpoch ~/ 1000;
+    expect(archive.url, 'https://archive.example.invalid/$originalStart');
+  });
+
   for (final m3u in [false, true]) {
     for (final batched in [false, true]) {
       test('${m3u ? 'M3U' : 'Xtream'} exact variants retain primary ownership '

@@ -17,9 +17,10 @@ enum class ZapKeyAction {
     PreviousChannel,
     OpenList,
     CloseList,
-    MoveUp,
-    MoveDown,
-    Descend,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
     Digit,
     Activate,
     Back,
@@ -40,12 +41,10 @@ data class ZapKeyDecision(val action: ZapKeyAction, val digit: Int = -1) {
             ZapKeyAction.PreviousChannel -> "zap:prev"
             ZapKeyAction.OpenList -> "zap:list"
             ZapKeyAction.CloseList -> "zap:close"
-            // The arrows move the *highlight*, so Up is one row back up the
-            // list — the opposite sign to the channel keys beside them, which
-            // keep meaning "the next channel", i.e. the next row down.
-            ZapKeyAction.MoveUp -> "zap:move:-1"
-            ZapKeyAction.MoveDown -> "zap:move:1"
-            ZapKeyAction.Descend -> "zap:descend"
+            ZapKeyAction.ArrowUp -> "zap:arrow-up"
+            ZapKeyAction.ArrowDown -> "zap:arrow-down"
+            ZapKeyAction.ArrowLeft -> "zap:left"
+            ZapKeyAction.ArrowRight -> "zap:right"
             ZapKeyAction.Digit -> "zap:digit:$digit"
             ZapKeyAction.Activate -> "zap:activate"
             ZapKeyAction.Back -> "zap:back"
@@ -197,29 +196,30 @@ object ZapKeyPolicy {
             }
         }
 
-        // With the list on screen it owns the D-pad outright, **chrome or no
-        // chrome**: it is drawn over the control row, the arrows move a cursor
-        // that has nothing to do with focus traversal, and Back peels one rung
-        // off its mode stack before the player's own ladder can see the press
-        // (`nextPlayerBackAction`, which the Activity only reaches once this
-        // returns "not consumed"). Every rung is Dart's to walk — this sends
-        // the key, never the destination.
+        // Dart decides whether the arrows tune live TV or browse the guide.
+        if (quickListEnabled && (quickListOpen || !controlsVisible)) {
+            when (keyCode) {
+                KEYCODE_DPAD_UP -> return ZapKeyDecision(ZapKeyAction.ArrowUp)
+                KEYCODE_DPAD_DOWN -> return ZapKeyDecision(ZapKeyAction.ArrowDown)
+                KEYCODE_DPAD_LEFT -> return if (isRepeat) {
+                    ZapKeyDecision.swallow
+                } else {
+                    ZapKeyDecision(ZapKeyAction.ArrowLeft)
+                }
+                KEYCODE_DPAD_RIGHT -> return if (isRepeat) {
+                    ZapKeyDecision.swallow
+                } else {
+                    ZapKeyDecision(ZapKeyAction.ArrowRight)
+                }
+            }
+        }
+
         if (quickListEnabled && quickListOpen) {
             return when (keyCode) {
-                // Repeats pass through: holding an arrow is how a long list is
-                // scanned, and the cursor clamps at both ends rather than
-                // wrapping, so a held key settles instead of flapping.
-                KEYCODE_DPAD_UP -> ZapKeyDecision(ZapKeyAction.MoveUp)
-                KEYCODE_DPAD_DOWN -> ZapKeyDecision(ZapKeyAction.MoveDown)
-                KEYCODE_DPAD_LEFT, KEYCODE_BACK -> if (isRepeat) {
+                KEYCODE_BACK -> if (isRepeat) {
                     ZapKeyDecision.swallow
                 } else {
                     ZapKeyDecision(ZapKeyAction.Back)
-                }
-                KEYCODE_DPAD_RIGHT -> if (isRepeat) {
-                    ZapKeyDecision.swallow
-                } else {
-                    ZapKeyDecision(ZapKeyAction.Descend)
                 }
                 KEYCODE_DPAD_CENTER, KEYCODE_ENTER, KEYCODE_NUMPAD_ENTER -> if (isRepeat) {
                     ZapKeyDecision.swallow
@@ -246,13 +246,6 @@ object ZapKeyPolicy {
                 ZapKeyDecision.swallow
             } else {
                 ZapKeyDecision(ZapKeyAction.PreviousChannel)
-            }
-            KEYCODE_DPAD_LEFT -> if (!quickListEnabled) {
-                ZapKeyDecision.none
-            } else if (isRepeat) {
-                ZapKeyDecision.swallow
-            } else {
-                ZapKeyDecision(ZapKeyAction.OpenList)
             }
             else -> ZapKeyDecision.none
         }

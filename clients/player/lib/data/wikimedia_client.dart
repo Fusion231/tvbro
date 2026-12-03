@@ -24,7 +24,15 @@ class WikimediaClient extends MetadataProvider {
   static const _wikidata = 'www.wikidata.org';
   static const _commons = 'commons.wikimedia.org';
   static final _entityId = RegExp(r'^Q[1-9]\d*$');
-  static final _titleYear = RegExp(r'[\[(]((?:18|19|20)\d{2})[\])]\s*$');
+  static final _titleYear = RegExp(r'[\[(]((?:18|19|20)\d{2})[\])]');
+  static final _releaseTag = RegExp(
+    r'\s*[\[(](?:4k|uhd|fhd|hd|sd|hdr|lq|cam|(?:multi|dual|(?:[a-z]{2,12} )?eng)[ -]+subs?)[\])]\s*',
+    caseSensitive: false,
+  );
+  static final _articleQualifier = RegExp(
+    r'\s*\((?:\d{4} )?(?:film|serial telewizyjny|tv series)(?:(?: z roku| z)? \d{4})?\)$',
+    caseSensitive: false,
+  );
 
   final String language;
   final HttpClient _http;
@@ -41,6 +49,7 @@ class WikimediaClient extends MetadataProvider {
   String get authMode => 'public';
 
   static bool needsMetadata(MediaItem item) {
+    if (item.kind == ContentKind.series) return needsSynopsis(item);
     if (item.kind != ContentKind.movie) return false;
     final info = MediaInfo.fromItem(item);
     return isMissing(item.description) ||
@@ -50,7 +59,19 @@ class WikimediaClient extends MetadataProvider {
         info.cast.isEmpty ||
         info.cast.take(8).any((member) => member.photoUrl == null) ||
         info.directors.isEmpty ||
-        info.genres.isEmpty;
+        info.genres.isEmpty ||
+        info.writers.isEmpty ||
+        info.producers.isEmpty ||
+        info.awards.isEmpty;
+  }
+
+  static bool needsSynopsis(MediaItem item) {
+    if (isMissing(item.description)) return true;
+    final metadata = item.extra['metadata'];
+    final tvmaze = metadata is Map ? metadata['tvmaze'] : null;
+    return item.kind == ContentKind.series &&
+        tvmaze is Map &&
+        tvmaze['overview'] == item.description;
   }
 
   static bool isMissing(String? value) =>
@@ -65,8 +86,9 @@ class WikimediaClient extends MetadataProvider {
       }.contains(value.trim().toLowerCase());
 
   String _movieIdentity(MediaItem item) => jsonEncode([
-    2,
+    item.kind == ContentKind.movie ? 4 : 3,
     language,
+    item.kind.name,
     item.title,
     item.year,
     MediaInfo.fromItem(item).originalTitle,
@@ -79,9 +101,26 @@ class WikimediaClient extends MetadataProvider {
   @override
   Future<ExternalMetadata?> search(MediaItem item) async {
     if (!needsMetadata(item)) return null;
-    final match = await _findFilm(item);
+    final series = item.kind == ContentKind.series;
+    if (series && language != 'pl') return null;
+    final match = await _findWork(item);
     if (match == null) return null;
     final (id, film) = match;
+    if (series) {
+      final overview = await _extract(film, localizedOnly: true);
+      if (overview == null) return null;
+      return ExternalMetadata(
+        provider: providerName,
+        providerKey: id,
+        overview: overview.text,
+        payload: {
+          'id': id,
+          'match_identity': _movieIdentity(item),
+          'wikipedia_url': overview.url,
+        },
+        refreshedAt: DateTime.now(),
+      );
+    }
     final info = MediaInfo.fromItem(item);
     final titleYear = _year(item.year) ?? _titleYear.firstMatch(item.title)?[1];
     final dates = _dates(film).toList()..sort();
@@ -98,7 +137,10 @@ class WikimediaClient extends MetadataProvider {
         year == null &&
         minutes == null &&
         (info.releaseDate != null || releaseDate == null) &&
-        credits.isEmpty) {
+        credits.isEmpty &&
+        info.writers.isNotEmpty &&
+        info.producers.isNotEmpty &&
+        info.awards.isNotEmpty) {
       return null;
     }
     return ExternalMetadata(
@@ -110,6 +152,7 @@ class WikimediaClient extends MetadataProvider {
       payload: {
         'id': id,
         'match_identity': _movieIdentity(item),
+        'film_credits_checked': true,
         if (overview != null) 'wikipedia_url': overview.url,
         ...?poster?.credit,
         if (info.releaseDate == null && releaseDate != null)
@@ -131,7 +174,11 @@ class WikimediaClient extends MetadataProvider {
     ];
     for (final (property, keys, pattern) in [
       ('P345', ['imdb_id', 'imdbId', 'imdb'], RegExp(r'^tt\d{7,12}$')),
-      ('P4947', ['tmdb_id', 'tmdbId'], RegExp(r'^[1-9]\d{0,9}$')),
+      (
+        item.kind == ContentKind.movie ? 'P4947' : 'P4983',
+        ['tmdb_id', 'tmdbId', 'tmdb'],
+        RegExp(r'^[1-9]\d{0,9}$'),
+      ),
     ]) {
       final externalId = [
         for (final map in fields)
@@ -142,7 +189,7 @@ class WikimediaClient extends MetadataProvider {
     }
   }
 
-  Future<(String, Map)?> _findFilm(MediaItem item) async {
+  Future<(String, Map)?> _findWork(MediaItem item) async {
     for (final (property, externalId) in _externalIds(item)) {
       final result = await _get(_wikidata, {
         'action': 'query',
@@ -156,7 +203,7 @@ class WikimediaClient extends MetadataProvider {
       final matched = entities.entries
           .where(
             (entry) =>
-                _isFilm(entry.value) &&
+                _isWork(entry.value, item.kind) &&
                 _claims(
                   entry.value,
                   property,
@@ -169,10 +216,10 @@ class WikimediaClient extends MetadataProvider {
     }
 
     final year = _year(item.year) ?? _titleYear.firstMatch(item.title)?[1];
-    if (year == null) return null;
+    if (year == null && item.kind == ContentKind.movie) return null;
     final titles = {item.title, ?MediaInfo.fromItem(item).originalTitle};
     for (final raw in titles) {
-      final matches = await _findByTitle(raw, year);
+      final matches = await _findByTitle(raw, year, item.kind);
       if (matches.isNotEmpty) {
         return matches.length == 1
             ? (matches.single.key, matches.single.value)
@@ -184,21 +231,16 @@ class WikimediaClient extends MetadataProvider {
 
   Future<List<MapEntry<String, Map>>> _findByTitle(
     String raw,
-    String year,
+    String? year,
+    ContentKind kind,
   ) async {
     final title = raw
         .replaceFirst(
           RegExp(r'^\s*[A-Z]{2,4}(?:\s+(?:4[Kk]|UHD|FHD|HD|SD))?\s*[-|:]\s*'),
           '',
         )
-        .replaceFirst(_titleYear, '')
-        .replaceAll(
-          RegExp(
-            r'\s*[\[(](?:4k|uhd|fhd|hd|sd|hdr)[\])]\s*',
-            caseSensitive: false,
-          ),
-          ' ',
-        )
+        .replaceFirst(_titleYear, ' ')
+        .replaceAll(_releaseTag, ' ')
         .trim();
     if (title.isEmpty || title.length > 180 || title.contains('://')) {
       return [];
@@ -218,10 +260,14 @@ class WikimediaClient extends MetadataProvider {
       final matches = entities.entries
           .where(
             (entry) =>
-                _isFilm(entry.value) &&
+                _isWork(entry.value, kind) &&
                 _titles(entry.value)
                     .any((value) => _normalize(value) == _normalize(title)) &&
-                _dates(entry.value).any((date) => _year(date) == year),
+                (year == null ||
+                    _dates(
+                      entry.value,
+                      property: kind == ContentKind.series ? 'P580' : 'P577',
+                    ).any((date) => _year(date) == year)),
           )
           .toList();
       if (matches.isNotEmpty) return matches;
@@ -240,7 +286,7 @@ class WikimediaClient extends MetadataProvider {
       'ids': ids.join('|'),
       'languages': {language, 'en'}.join('|'),
       'props': creditsOnly
-          ? 'labels|claims'
+          ? 'labels|aliases|claims'
           : 'labels|aliases|claims|sitelinks',
       if (!creditsOnly)
         'sitefilter': {
@@ -254,8 +300,11 @@ class WikimediaClient extends MetadataProvider {
     };
   }
 
-  Future<({String text, String url})?> _extract(Map film) async {
-    for (final locale in {language, 'en'}) {
+  Future<({String text, String url})?> _extract(
+    Map film, {
+    bool localizedOnly = false,
+  }) async {
+    for (final locale in {language, if (!localizedOnly) 'en'}) {
       final title = _text(
         _map(_map(film['sitelinks'])['${locale}wiki'])['title'],
       );
@@ -274,6 +323,11 @@ class WikimediaClient extends MetadataProvider {
       final text = _text(page?['extract']);
       if (text != null) {
         final article = _text(page?['title']) ?? title;
+        if (localizedOnly &&
+            _normalize(article.replaceFirst(_articleQualifier, '')) !=
+                _normalize(title.replaceFirst(_articleQualifier, ''))) {
+          continue;
+        }
         return (
           text: text,
           url: Uri.https(
@@ -369,10 +423,10 @@ class WikimediaClient extends MetadataProvider {
   }
 
   Future<Map<String, Object>> _credits(Map film, MediaInfo info) async {
-    final missingPhotos = {
+    final missingPhotos = [
       for (final member in info.cast.take(8))
         if (member.photoUrl == null) member.name.toLowerCase(),
-    };
+    ];
     final castIds = info.cast.isEmpty || missingPhotos.isNotEmpty
         ? _claimIds(film, 'P161').take(8).toSet()
         : <String>{};
@@ -382,6 +436,12 @@ class WikimediaClient extends MetadataProvider {
         'director': _claimIds(film, 'P57').take(4).toList(),
       if (info.genres.isEmpty)
         'genres': _claimIds(film, 'P136').take(4).toList(),
+      if (info.writers.isEmpty)
+        'writers': _claimIds(film, 'P58').take(8).toList(),
+      if (info.producers.isEmpty)
+        'producers': _claimIds(film, 'P162').take(8).toList(),
+      if (info.awards.isEmpty)
+        'awards_won': _claimIds(film, 'P166').take(16).toList(),
     };
     final Map<String, Map> entities;
     try {
@@ -395,11 +455,23 @@ class WikimediaClient extends MetadataProvider {
     final actorsByName = <String, List<Map>>{};
     for (final id in castIds) {
       final entity = entities[id];
-      final name = _label(entity)?.toLowerCase();
-      if (entity != null &&
-          name != null &&
-          (info.cast.isEmpty || missingPhotos.contains(name))) {
-        actorsByName.putIfAbsent(name, () => []).add(entity);
+      if (entity == null) continue;
+      if (info.cast.isEmpty) {
+        final name = _label(entity)?.toLowerCase();
+        if (name != null) actorsByName.putIfAbsent(name, () => []).add(entity);
+      } else {
+        final aliases = {
+          for (final row in _map(entity['labels']).values.whereType<Map>())
+            if (_text(row['value']) case final label?) _normalize(label),
+          for (final rows in _map(entity['aliases']).values)
+            for (final row in _rows(rows))
+              if (_text(row['value']) case final alias?) _normalize(alias),
+        };
+        for (final name in missingPhotos) {
+          if (aliases.contains(_normalize(name))) {
+            actorsByName.putIfAbsent(name, () => []).add(entity);
+          }
+        }
       }
     }
     final photoFiles = {
@@ -444,8 +516,12 @@ class WikimediaClient extends MetadataProvider {
     }
   }
 
-  static bool _isFilm(Map entity) =>
-      _claimIds(entity, 'P31').contains('Q11424');
+  static bool _isWork(Map entity, ContentKind kind) =>
+      _claimIds(entity, 'P31').any(
+        (type) => kind == ContentKind.series
+            ? type == 'Q5398426'
+            : type == 'Q11424' || type == 'Q202866',
+      );
 
   static Iterable<String> _claimIds(Map entity, String property) => _claims(
     entity,
@@ -460,19 +536,22 @@ class WikimediaClient extends MetadataProvider {
     }
   }
 
-  static Iterable<String> _dates(Map film) => _claims(film, 'P577')
-      .whereType<Map>()
-      .where(
-        (value) =>
-            value['precision'] is int && (value['precision'] as int) >= 9,
-      )
-      .map(
-        (value) =>
-            RegExp(r'^\+(\d{4}(?:-\d{2}-\d{2})?)T')
-                .firstMatch('${value['time']}')?[1],
-      )
-      .whereType<String>()
-      .map((value) => value.endsWith('-00-00') ? value.substring(0, 4) : value);
+  static Iterable<String> _dates(Map film, {String property = 'P577'}) =>
+      _claims(film, property)
+          .whereType<Map>()
+          .where(
+            (value) =>
+                value['precision'] is int && (value['precision'] as int) >= 9,
+          )
+          .map(
+            (value) =>
+                RegExp(r'^\+(\d{4}(?:-\d{2}-\d{2})?)T')
+                    .firstMatch('${value['time']}')?[1],
+          )
+          .whereType<String>()
+          .map(
+            (value) => value.endsWith('-00-00') ? value.substring(0, 4) : value,
+          );
 
   static int? _minutes(Map film) {
     for (final value in _claims(film, 'P2047').whereType<Map>()) {

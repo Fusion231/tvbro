@@ -1,11 +1,18 @@
 import '../sources/source.dart';
+import 'source_hint_parser.dart';
 
 class MediaCastMember {
   final String name;
   final String? role;
   final String? photoUrl;
+  final List<String> photoFallbackUrls;
 
-  const MediaCastMember({required this.name, this.role, this.photoUrl});
+  const MediaCastMember({
+    required this.name,
+    this.role,
+    this.photoUrl,
+    this.photoFallbackUrls = const [],
+  });
 }
 
 /// Displayable details from provider data and already cached external metadata.
@@ -13,6 +20,12 @@ class MediaInfo {
   final List<MediaCastMember> cast;
   final List<String> directors;
   final List<String> creators;
+  final List<String> writers;
+  final List<String> producers;
+  final List<String> awards;
+  final String? airDate;
+  final List<String> guestCast;
+  final List<String> crew;
   final List<String> genres;
   final List<String> countries;
   final String? originalTitle;
@@ -23,6 +36,12 @@ class MediaInfo {
     required this.cast,
     required this.directors,
     required this.creators,
+    required this.writers,
+    required this.producers,
+    required this.awards,
+    this.airDate,
+    required this.guestCast,
+    required this.crew,
     required this.genres,
     required this.countries,
     this.originalTitle,
@@ -34,10 +53,11 @@ class MediaInfo {
     final fields = _fields(item.extra).toList();
     final metadata = item.extra['metadata'];
     final wikimedia = metadata is Map ? metadata['wikimedia'] : null;
+    final tvdb = metadata is Map ? metadata['tvdb'] : null;
     final wikiPhotos = wikimedia is Map ? wikimedia['cast_photos'] : null;
     final cast = <String, String>{};
     final roles = <String, List<String>>{};
-    final photos = <String, String>{};
+    final photos = <String, Set<String>>{};
     for (final map in fields) {
       if (identical(map, wikimedia) && cast.isNotEmpty) continue;
       final credits = map['credits'];
@@ -45,12 +65,14 @@ class MediaInfo {
         map['cast'],
         map['actors'],
         if (credits is Map) credits['cast'],
+        if (identical(map, tvdb) && map['characters'] is List)
+          _tvdbCast(map['characters'] as List),
       ]) {
         for (final member in _cast(value)) {
           final key = member.name.toLowerCase();
           cast.putIfAbsent(key, () => member.name);
           final photoUrl = member.photoUrl;
-          if (photoUrl != null) photos.putIfAbsent(key, () => photoUrl);
+          (photos[key] ??= {}).addAll([?photoUrl, ...member.photoFallbackUrls]);
           final knownRoles = roles.putIfAbsent(key, () => []);
           final role = member.role;
           if (role != null &&
@@ -62,6 +84,15 @@ class MediaInfo {
         }
       }
     }
+    if (wikiPhotos is Map) {
+      for (final entry in photos.entries) {
+        final portrait = _commonsPortrait(wikiPhotos[entry.key]);
+        if (portrait != null) entry.value.add(portrait);
+      }
+    }
+    final movie = item.kind == ContentKind.movie;
+    final minimum = movie ? 5 * 60 : 1;
+    final itemDuration = item.durationSeconds;
     return MediaInfo._(
       cast: [
         for (final entry in cast.entries)
@@ -70,11 +101,8 @@ class MediaInfo {
             role: roles[entry.key]!.isEmpty
                 ? null
                 : roles[entry.key]!.join(', '),
-            photoUrl:
-                photos[entry.key] ??
-                _commonsPortrait(
-                  wikiPhotos is Map ? wikiPhotos[entry.key] : null,
-                ),
+            photoUrl: photos[entry.key]!.firstOrNull,
+            photoFallbackUrls: photos[entry.key]!.skip(1).toList(),
           ),
       ],
       directors: _firstList(fields, (map) sync* {
@@ -95,16 +123,40 @@ class MediaInfo {
         yield* _names(map['creator']);
         yield* _names(map['creators']);
       }),
+      writers: _firstList(fields, (map) => _names(map['writers'])),
+      producers: _firstList(fields, (map) => _names(map['producers'])),
+      awards: _firstList(fields, (map) sync* {
+        final awards = map['awards_won'];
+        if (awards is List) {
+          for (final award in awards) {
+            if (_text(award) case final name?) yield name;
+          }
+        }
+      }),
+      airDate: item.kind == ContentKind.episode
+          ? _firstText(fields, const ['airdate', 'air_date', 'aired',
+              'releasedate', 'release_date', 'releaseDate'])
+          : null,
+      guestCast: _firstList(fields, (map) sync* {
+        for (final member in _cast(map['guest_cast'])) {
+          yield member.role == null ? member.name : '${member.name} (${member.role})';
+        }
+      }),
+      crew: _firstList(fields, (map) sync* {
+        final crew = map['episode_crew'];
+        if (crew is List) {
+          for (final member in crew.whereType<Map>()) {
+            final name = _text(member['name']);
+            final job = _text(member['job']);
+            if (name != null) yield job == null ? name : '$name ($job)';
+          }
+        }
+      }),
       genres: _firstList(fields, (map) sync* {
         yield* _names(map['genre']);
         yield* _names(map['genres']);
       }),
-      countries: _firstList(fields, (map) sync* {
-        yield* _names(map['country']);
-        yield* _names(map['countries']);
-        yield* _names(map['production_countries']);
-        yield* _names(map['origin_country']);
-      }),
+      countries: _firstList(fields, _countries),
       originalTitle: _firstText(fields, const [
         'original_title',
         'original_name',
@@ -118,13 +170,52 @@ class MediaInfo {
         'released',
       ]),
       durationSeconds:
-          _firstDuration(fields) ??
-          (item.durationSeconds != null && item.durationSeconds! > 0
-              ? item.durationSeconds
+          (item.kind == ContentKind.episode
+              ? episodeClockDuration(item.extra)
+              : null) ??
+          _firstDuration(fields, minimum: minimum) ??
+          (itemDuration != null && itemDuration >= minimum
+              ? itemDuration
+              : null) ??
+          (movie && metadata is Map
+              ? _firstDuration([
+                  for (final provider in const ['tmdb', 'tvdb', 'wikimedia'])
+                    if (metadata[provider] case final Map payload) payload,
+                ])
               : null),
     );
   }
 }
+
+Iterable<String> _countries(Map map) sync* {
+  final structured = [
+    ..._names(map['production_countries']),
+    ..._names(map['origin_country']),
+  ].where((name) => !isMediaLanguageName(name)).toList();
+  if (structured.isNotEmpty) {
+    yield* structured;
+    return;
+  }
+  final names = [..._names(map['country']), ..._names(map['countries'])];
+  // Eesti names the country as well as Estonian in some provider language lists.
+  final languagesOnly =
+      names.any(isMediaLanguageName) &&
+      names.every(
+        (name) => isMediaLanguageName(name) || name.toLowerCase() == 'eesti',
+      );
+  if (!languagesOnly) yield* names.where((name) => !isMediaLanguageName(name));
+}
+
+List<Map<String, dynamic>> _tvdbCast(List characters) => [
+  for (final person in characters.whereType<Map>())
+    if (person['peopleType'] == 'Actor')
+      {
+        'name': person['personName'],
+        'character': person['name'],
+        'photo_url': person['personImgURL'],
+        'image': person['image'],
+      },
+];
 
 // Deliberately inspect only known containers, never episode lists or other maps.
 Iterable<Map> _fields(Map<String, dynamic> extra) sync* {
@@ -189,10 +280,12 @@ Iterable<MediaCastMember> _cast(Object? value) sync* {
   } else if (value is Map) {
     final name = _text(value['name']);
     if (name != null && !RegExp(r'^\d+$').hasMatch(name)) {
+      final photos = _castPhotos(value).toList();
       yield MediaCastMember(
         name: name,
         role: _text(value['character']),
-        photoUrl: _castPhoto(value),
+        photoUrl: photos.firstOrNull,
+        photoFallbackUrls: photos.skip(1).toList(),
       );
     }
   } else {
@@ -202,23 +295,23 @@ Iterable<MediaCastMember> _cast(Object? value) sync* {
   }
 }
 
-String? _castPhoto(Map member) {
+Iterable<String> _castPhotos(Map member) sync* {
   for (final key in const ['profile_path', 'photo_url', 'image']) {
     final value = _text(member[key]);
     if (value == null) continue;
     if (key == 'profile_path' &&
         value.startsWith('/') &&
         !value.startsWith('//')) {
-      return 'https://image.tmdb.org/t/p/w185$value';
+      yield 'https://image.tmdb.org/t/p/w185$value';
+      continue;
     }
     final uri = Uri.tryParse(value);
     if (uri != null &&
         (uri.scheme == 'https' || uri.scheme == 'http') &&
         uri.host.isNotEmpty) {
-      return value;
+      yield value;
     }
   }
-  return null;
 }
 
 String? _commonsPortrait(Object? credit) {
@@ -256,19 +349,22 @@ String? _firstText(List<Map> fields, List<String> keys) {
   return null;
 }
 
-int? _firstDuration(List<Map> fields) {
+int? _firstDuration(List<Map> fields, {int minimum = 1}) {
   for (final map in fields) {
+    // Some IPTV panels put a minute count in duration_secs beside a full clock.
+    final clock = parseMediaClockDuration(map['duration']);
+    if (clock != null && clock >= minimum) return clock;
     for (final key in const ['duration_secs', 'duration_seconds', 'duration']) {
       final seconds = _duration(map[key]);
-      if (seconds != null) return seconds;
+      if (seconds != null && seconds >= minimum) return seconds;
     }
     final runtime = _duration(map['runtime'], minutes: true);
-    if (runtime != null) return runtime;
+    if (runtime != null && runtime >= minimum) return runtime;
     final episodes = map['episode_run_time'];
     if (episodes is List) {
       for (final value in episodes) {
         final seconds = _duration(value, minutes: true);
-        if (seconds != null) return seconds;
+        if (seconds != null && seconds >= minimum) return seconds;
       }
     }
   }
@@ -283,14 +379,5 @@ int? _duration(Object? value, {bool minutes = false}) {
     final seconds = (numeric * (minutes ? 60 : 1)).round();
     return seconds > 0 ? seconds : null;
   }
-  if (minutes) return null;
-  final parts = text.split(':');
-  if (parts.length != 2 && parts.length != 3) return null;
-  final numbers = parts.map(int.tryParse).toList();
-  if (numbers.any((part) => part == null || part < 0) ||
-      numbers.skip(1).any((part) => part! >= 60)) {
-    return null;
-  }
-  final seconds = numbers.fold<int>(0, (total, part) => total * 60 + part!);
-  return seconds > 0 ? seconds : null;
+  return minutes ? null : parseMediaClockDuration(text);
 }

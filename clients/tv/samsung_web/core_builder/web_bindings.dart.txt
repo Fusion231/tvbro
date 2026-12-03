@@ -901,6 +901,11 @@ class _WebCatalogCache {
   String cacheKey(String scope) {
     if(scope.isEmpty)throw ArgumentError('Catalog owner scope is required');
     final identity=Map<String,dynamic>.from(config.toJson())..remove('label');
+    if(config.settings.containsKey('epgOffsetMinutes')) {
+      final settings=Map<String,dynamic>.from(config.settings)..remove('epgOffsetMinutes');
+      if(settings.isEmpty)identity.remove('settings');
+      else identity['settings']=settings;
+    }
     return _catalogDigest(jsonEncode(_catalogOrdered([1,scope,identity])));
   }
   String _readKey(String method,Map<String,dynamic> args)=>
@@ -1406,9 +1411,10 @@ class _WebCatalogCache {
       }
     }
     final base=current??requested;
+    final retryMovie=base.kind==ContentKind.movie&&(source is M3uSource||source is XtreamSource);
     MediaItem? stale;
     if(!refresh) {
-      if(base.extra['details'] is Map)return base;
+      if(base.extra['details'] is Map&&(!retryMovie||base.hasSynopsis))return base;
       for(final saved in _reads.values.toList().reversed) {
         if(saved.method!='mediaDetails')continue;
         final input=saved.args['item'];
@@ -1416,7 +1422,8 @@ class _WebCatalogCache {
         if(saved.at==0) {
           stale??=mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
         } else if(jsonEncode(_catalogOrdered(input))==jsonEncode(_catalogOrdered(sourceJson(base)))) {
-          return mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
+          final item=mediaFromJson(Map<String,dynamic>.from(jsonDecode(saved.raw) as Map));
+          if(!retryMovie||item.hasSynopsis)return item;
         }
       }
     }
@@ -1973,7 +1980,7 @@ Future<List<Programme>> _sourceGuide(Source source,Map<String,dynamic> args) asy
           if(saved!=null)append(saved.programmes);
         }
       }
-    } else { append(await source.epgForWindow(channels)); }
+    } else { append(await (args['selectedChannelOnly']==true ? source.epg(channels) : source.epgForWindow(channels))); }
     return out;
   }
   final batches=source is BatchedEpgSource?(source as BatchedEpgSource).epgBatched(channels):null;
@@ -2163,7 +2170,8 @@ class _TvM3uDiskCatalog {
   Future<MediaItem> mediaDetails(MediaItem item) async {
     final row=await rpc('get',{'kind':item.kind.name,'id':item.id,
       if(item.parentId!=null)'parentId':item.parentId});
-    return row is Map?mediaFromJson(Map<String,dynamic>.from(row)):item;
+    final value=row is Map?mediaFromJson(Map<String,dynamic>.from(row)):item;
+    return source.mediaDetails(value);
   }
 
   Future<Object?> read(String method,Map<String,dynamic> args) async {
@@ -2178,7 +2186,6 @@ class _TvM3uDiskCatalog {
       case 'categories':
       case 'mediaCategories':
         final rows=await _list('category',{'parentId':kind});
-        if(method=='categories')rows.sort((a,b)=>(a['title'] as String).compareTo(b['title'] as String));
         return [for(final row in rows) {'id':row['id'],'title':row['title'],
           if(method=='mediaCategories')'kind':kind}];
       case 'channels':
@@ -2335,15 +2342,25 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
     if(method=='mediaDetails'||method=='metadata.details'||method=='metadata.refresh') {
       final item=mediaFromJson(Map<String,dynamic>.from(args['item'] as Map));
       final expectedCatalogGeneration=catalog.generation;
-      final providerItem=disk?.committed==true
-        ?await disk!.mediaDetails(item)
-        :await catalog.providerDetails(item,refresh:method=='metadata.refresh');
+      final base=disk?.committed==true?await disk!.mediaDetails(item):item;
+      final providerItem=await runZoned(
+        ()=>catalog.providerDetails(base,refresh:method=='metadata.refresh'),
+        zoneValues:{#tvTransport:transport});
       if(disposed||expectedCatalogGeneration!=catalog.generation)throw const LoadCancelledException();
+      final detailed=source is M3uSource||source is XtreamSource?fillXtreamMediaRating(providerItem):providerItem;
       final merged=await metadata.withCurrentCacheIdentity(()=>method=='metadata.refresh'
-        ?metadata.refresh(providerItem,sourceDetailsLoaded:true)
-        :metadata.details(providerItem,sourceDetailsLoaded:true));
+        ?metadata.refresh(detailed,sourceDetailsLoaded:true)
+        :metadata.details(detailed,sourceDetailsLoaded:true));
       if(disposed||expectedCatalogGeneration!=catalog.generation)throw const LoadCancelledException();
       return jsonEncode(sourceJson(merged)).toJS;
+    }
+    if(method=='metadata.episodeDetails') {
+      final series=mediaFromJson(Map<String,dynamic>.from(args['series'] as Map));
+      final season=mediaFromJson(Map<String,dynamic>.from(args['season'] as Map));
+      final item=mediaFromJson(Map<String,dynamic>.from(args['item'] as Map));
+      final enriched=await metadata.withCurrentCacheIdentity(() =>
+        metadata.loadEpisodeDetails(series,season,item));
+      return jsonEncode(sourceJson(enriched)).toJS;
     }
     if(method=='metadata.children') {
       final parent=mediaFromJson(Map<String,dynamic>.from(args['parent'] as Map));
@@ -2387,7 +2404,8 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
       return utf8.decode(_encodeCatalog(snapshot,maximum:2*_maximumCatalogBytes+2)).toJS;
     }
     if(method=='importCatalog')return jsonEncode(catalog.importCatalog(args['scope'] as String,args['snapshot'] as String)).toJS;
-    String guideKey()=>_catalogDigest((source is XtreamSource?'guide-v3:':'guide-v1:')+catalog.cacheKey(args['scope'] as String));
+    String guideKey()=>_catalogDigest((source is XtreamSource?'guide-v3:':'guide-v1:')+catalog.cacheKey(args['scope'] as String)+
+      (config.epgOffsetMinutes==0?'':':offset:${config.epgOffsetMinutes}'));
     String legacyGuideKey()=>_catalogDigest((source is XtreamSource?'guide-v3:':'guide-v1:')+catalog.legacyCacheKey(args['scope'] as String));
     if(method=='guideCacheKey')return jsonEncode(guideKey()).toJS;
     if(method=='legacyGuideCacheKey')return jsonEncode(legacyGuideKey()).toJS;
@@ -2396,11 +2414,15 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
     if(method=='importGuide')return jsonEncode(catalog.importGuide(guideKey(),args['snapshot'] as String,
       legacyOwner:legacyGuideKey())).toJS;
     if(method=='guideRevision')return jsonEncode(catalog.guide.revision).toJS;
-    if(method=='epgCached') {
-      args['_mapping']=mappingSignature;
-      final saved=catalog.read('epg',args,stale:true);
-      if(saved!=null)return saved.toJS;
-      if(catalog.guide.entries.isEmpty&&!epgDisk)return 'null'.toJS;
+    if(method=='epgCached'||method=='epgCoverageCached') {
+      final coverageAt=method=='epgCoverageCached'?DateTime.parse(args['at'] as String):null;
+      if(coverageAt==null) {
+        args['_mapping']=mappingSignature;
+        final saved=catalog.read('epg',args,stale:true);
+        if(saved!=null)return saved.toJS;
+      }
+      if(catalog.guide.entries.isEmpty&&!epgDisk&&
+        (coverageAt==null||source is! XtreamSource||source._shortEpgCache.isEmpty))return 'null'.toJS;
       // Replay through a separate canonical Source so scrolling can read the
       // saved feed while the active Source is downloading its replacement.
       final replay=runZoned(()=>config.build(),zoneValues:{#tvTransport:transport});
@@ -2409,12 +2431,46 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
           replay._headerEpgUrl=source._headerEpgUrl;replay._headerKnown=source._headerKnown;
         }
         if(replay is XtreamSource&&source is XtreamSource)replay._shortEpgCache.addAll(source._shortEpgCache);
-        final programmes=await runZoned(() async {
+        final result=await runZoned(() async {
           if(replay is MappedEpgSource)(replay as MappedEpgSource).epgMapping.begin(mappingOverrides);
-          return _sourceGuide(replay,args);
+          if(coverageAt==null)return _sourceGuide(replay,args);
+          if(replay is! BatchedEpgSource)return null;
+          final channels=[for(final channel in args['channels'] as List)
+            channelFromJson(Map<String,dynamic>.from(channel))];
+          final offsets={for(final row in mappingOverrides) row.channelId:Duration(minutes:row.offsetMinutes)};
+          final covered=<String,String>{};
+          DateTime? latestStop;
+          void record(Programme row) {
+            final offset=offsets[row.channelId]??Duration.zero;
+            final stop=row.stop.add(offset), previous=latestStop;
+            if(previous==null||stop.isAfter(previous))latestStop=stop;
+            if(!row.start.add(offset).isAfter(coverageAt)&&stop.isAfter(coverageAt)) {
+              covered[row.channelId]='current';
+            } else {
+              covered.putIfAbsent(row.channelId,()=> 'outside');
+            }
+          }
+          final batches=(replay as BatchedEpgSource).epgBatched(channels);
+          if(batches==null)return null;
+          try {
+            await for(final batch in batches) { for(final row in batch) { record(row); } }
+          } on LoadCancelledException {
+            if(replay is! XtreamSource||replay._shortEpgCache.isEmpty)rethrow;
+            covered.clear();
+            latestStop=null;
+            for(final channel in channels) {
+              for(final row in replay._shortEpgCache[channel.id]?.programmes??const <Programme>[]) { record(row); }
+            }
+            return {'inspected':false,'channels':covered,'latestStop':latestStop?.toUtc().toIso8601String()};
+          }
+          return {'inspected':replay is MappedEpgSource&&
+            (replay as MappedEpgSource).epgMapping.catalogue.isNotEmpty,'channels':covered,
+            'latestStop':latestStop?.toUtc().toIso8601String()};
         },zoneValues:{#tvTransport:transport,#tvGuideCache:catalog.guide,
           #tvEpgMaximumBytes:epgMaximumBytes,#tvEpgDisk:epgDisk,#tvEpgScope:epgScope,#tvGuideCacheOnly:true});
         if(disposed||requestedMappingRevision!=mappingRevision)throw const LoadCancelledException();
+        if(coverageAt!=null)return jsonEncode(result).toJS;
+        final programmes=result as List<Programme>;
         return programmes.isEmpty?'null'.toJS:jsonEncode(sourceJson(programmes)).toJS;
       } on LoadCancelledException { return 'null'.toJS; }
       finally { await replay.dispose(); }
@@ -2474,6 +2530,8 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
         case 'resolve':return source.resolve(channel!);
         case 'resolveMedia':return source.resolveMedia(item!);
         case 'resolveArchive':return source.resolveArchive(channel!,programmeFromJson(Map<String,dynamic>.from(args['programme'] as Map)));
+        case 'epgSelected':return source is SelectedChannelEpgSource && channel!=null
+          ?(source as SelectedChannelEpgSource).epgForSelectedChannel(channel):const <Programme>[];
         case 'epg':
           if(source is MappedEpgSource)(source as MappedEpgSource).epgMapping.begin(mappingOverrides);
           return _sourceGuide(source,args);

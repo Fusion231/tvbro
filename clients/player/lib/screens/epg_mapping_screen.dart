@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 
@@ -33,6 +35,12 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
   final _filter = TextEditingController();
   List<EpgGuideChannel> _catalogue = const [];
   Map<String, EpgChannelOverride> _mappings = const {};
+  Map<String, bool>? _coverage;
+  DateTime? _latestStop;
+  StreamSubscription<String>? _epgChanges;
+  int _currentChannels = 0;
+  bool _missingOnly = false;
+  bool _coverageFailed = false;
   Channel? _channel;
   bool _loading = true;
   bool _changed = false;
@@ -45,6 +53,11 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
       if (channel.id == widget.initialChannelId) _channel = channel;
     }
     _load();
+    _loadCoverage();
+    _epgChanges = widget.repo.db.epgChanged.listen((sourceId) {
+      if (sourceId == widget.repo.source.id) _loadCoverage();
+    });
+    _observeRefresh();
   }
 
   Future<void> _load() async {
@@ -68,8 +81,41 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
     }
   }
 
+  Future<void> _loadCoverage() async {
+    try {
+      final coverage = await widget.repo.readEpgCoverage();
+      if (!mounted) return;
+      setState(() {
+        _coverage = coverage.channels;
+        _latestStop = coverage.latestStop;
+        _currentChannels = widget.channels
+            .where((channel) => coverage.channels[channel.id] == true)
+            .length;
+        _coverageFailed = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _coverageFailed = true);
+    }
+  }
+
+  void _observeRefresh() {
+    unawaited(
+      widget.repo.pendingEpgRefresh?.then((_) {
+        if (mounted) setState(() {});
+      }),
+    );
+  }
+
+  String _coverageLabel(String channelId) => switch (_coverage?[channelId]) {
+    true => tr('Current programme in cache'),
+    false => tr('Programmes saved for other times'),
+    null => tr('No cached programmes'),
+  };
+
   @override
   void dispose() {
+    _epgChanges?.cancel();
     _filter.dispose();
     super.dispose();
   }
@@ -88,11 +134,18 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
 
   Widget _buildScreen(BuildContext context) {
     final query = _filter.text.trim().toLowerCase();
-    final channels = query.isEmpty
+    final channels = query.isEmpty && !_missingOnly
         ? widget.channels
         : widget.channels
-              .where((channel) => channel.name.toLowerCase().contains(query))
+              .where(
+                (channel) =>
+                    (!_missingOnly || _coverage?[channel.id] != true) &&
+                    (query.isEmpty ||
+                        channel.name.toLowerCase().contains(query)),
+              )
               .toList();
+    final latestStop = _latestStop;
+    final dates = MaterialLocalizations.of(context);
     return PopScope<bool>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -119,10 +172,15 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
                 channels: widget.channels,
                 catalogue: _catalogue,
                 initial: _mappings[_channel!.id],
-                onSaved: (mapping) {
+                onSaved: (mappings) {
+                  _observeRefresh();
                   setState(() {
                     _changed = true;
-                    _mappings = {..._mappings, mapping.channelId: mapping};
+                    _mappings = {
+                      ..._mappings,
+                      for (final mapping in mappings)
+                        mapping.channelId: mapping,
+                    };
                   });
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -143,6 +201,40 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
                       onChanged: (_) => setState(() {}),
                     ),
                   ),
+                  if (_coverage != null) ...[
+                    Text(
+                      tr(
+                        '{covered} of {total} channels have a current programme',
+                        {
+                          'covered': '$_currentChannels',
+                          'total': '${widget.channels.length}',
+                        },
+                      ),
+                    ),
+                    if (latestStop != null)
+                      Text(
+                        tr('Latest cached programme ends {date}', {
+                          'date':
+                              '${dates.formatShortDate(latestStop)} '
+                              '${dates.formatTimeOfDay(TimeOfDay.fromDateTime(latestStop))}',
+                        }),
+                      ),
+                    FilterChip(
+                      key: const ValueKey('epg.missingOnly'),
+                      label: Text(
+                        tr('Only channels without a current programme'),
+                      ),
+                      selected: _missingOnly,
+                      onSelected: (value) =>
+                          setState(() => _missingOnly = value),
+                    ),
+                  ],
+                  if (_coverageFailed)
+                    Text(tr('Could not read cached EPG coverage.')),
+                  if (widget.repo.lastEpgRefreshFailed)
+                    Text(tr('Last EPG refresh failed.')),
+                  if (_missingOnly && channels.isEmpty)
+                    Text(tr('No matching channels')),
                   Expanded(
                     child: ListView.builder(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -157,7 +249,8 @@ class _EpgMappingScreenState extends State<EpgMappingScreen> {
                             title: Text(channel.name),
                             subtitle: Text(
                               '${mapping?.hasBinding == true ? tr('Manual guide') : tr('Automatic matching')}'
-                              '${mapping?.offsetMinutes == 0 || mapping == null ? '' : ' · ${mapping.offsetMinutes > 0 ? '+' : ''}${mapping.offsetMinutes} min'}',
+                              '${mapping?.offsetMinutes == 0 || mapping == null ? '' : ' · ${mapping.offsetMinutes > 0 ? '+' : ''}${mapping.offsetMinutes} min'}'
+                              '${_coverage == null ? '' : ' · ${_coverageLabel(channel.id)}'}',
                             ),
                             trailing: const Icon(Icons.chevron_right),
                           ),
@@ -181,7 +274,7 @@ class _MappingEditor extends StatefulWidget {
   final List<Channel> channels;
   final List<EpgGuideChannel> catalogue;
   final EpgChannelOverride? initial;
-  final ValueChanged<EpgChannelOverride> onSaved;
+  final ValueChanged<List<EpgChannelOverride>> onSaved;
 
   const _MappingEditor({
     super.key,
@@ -218,7 +311,7 @@ class _MappingEditorState extends State<_MappingEditor> {
     super.dispose();
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool bulk = false}) async {
     final offset = int.tryParse(_offset.text.trim());
     if (offset == null || offset.abs() > 1440) {
       setState(
@@ -226,21 +319,33 @@ class _MappingEditorState extends State<_MappingEditor> {
       );
       return;
     }
+    final additional = bulk ? await _selectChannels() : const <String>{};
+    if (!mounted || additional == null) return;
     setState(() {
       _saving = true;
       _error = null;
     });
-    final mapping = EpgChannelOverride(
-      channelId: widget.channel.id,
-      guideId: _guideId,
-      guideChannelId: _guideChannelId,
-      offsetMinutes: offset,
-    );
+    final mappings = [
+      for (final id in [widget.channel.id, ...additional])
+        EpgChannelOverride(
+          channelId: id,
+          guideId: _guideId,
+          guideChannelId: _guideChannelId,
+          offsetMinutes: offset,
+        ),
+    ];
     try {
-      await widget.repo.setEpgMapping(mapping, channels: widget.channels);
+      if (bulk) {
+        await widget.repo.setEpgMappings(mappings, channels: widget.channels);
+      } else {
+        await widget.repo.setEpgMapping(
+          mappings.single,
+          channels: widget.channels,
+        );
+      }
       if (!mounted) return;
       setState(() => _saving = false);
-      widget.onSaved(mapping);
+      widget.onSaved(mappings);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -249,6 +354,14 @@ class _MappingEditorState extends State<_MappingEditor> {
       });
     }
   }
+
+  Future<Set<String>?> _selectChannels() => showDialog<Set<String>>(
+    context: context,
+    builder: (_) => _BulkMappingDialog(
+      channels: widget.channels,
+      channelId: widget.channel.id,
+    ),
+  );
 
   Widget _candidate(EpgGuideChannel candidate, {bool suggested = false}) {
     final selected =
@@ -353,6 +466,15 @@ class _MappingEditorState extends State<_MappingEditor> {
           icon: const Icon(Icons.save_outlined),
           label: Text(_saving ? tr('Saving…') : tr('Save correction')),
         ),
+        if (widget.channels.length > 1)
+          FilledButton.tonalIcon(
+            key: const ValueKey('epg.saveBatch'),
+            onPressed: _saving || _guideId == null
+                ? null
+                : () => _save(bulk: true),
+            icon: const Icon(Icons.playlist_add_check),
+            label: Text(tr('Apply correction to other channels')),
+          ),
         const SizedBox(height: 20),
         TvTextField(
           key: const ValueKey('epg.guideSearch'),
@@ -388,6 +510,99 @@ class _MappingEditorState extends State<_MappingEditor> {
               );
             },
           ),
+      ],
+    );
+  }
+}
+
+class _BulkMappingDialog extends StatefulWidget {
+  final List<Channel> channels;
+  final String channelId;
+
+  const _BulkMappingDialog({required this.channels, required this.channelId});
+
+  @override
+  State<_BulkMappingDialog> createState() => _BulkMappingDialogState();
+}
+
+class _BulkMappingDialogState extends State<_BulkMappingDialog> {
+  final _search = TextEditingController();
+  final _selected = <String>{};
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _search.text.trim().toLowerCase();
+    final matches = widget.channels
+        .where(
+          (channel) =>
+              channel.id != widget.channelId &&
+              (query.isEmpty || channel.name.toLowerCase().contains(query)),
+        )
+        .toList();
+    return AlertDialog(
+      title: Text(tr('Apply correction to other channels')),
+      content: SizedBox(
+        width: 460,
+        height: 320,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              tr(
+                'This channel and the channels you select will use this guide channel and time correction.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TvTextField(
+              controller: _search,
+              hintText: tr('Find a channel'),
+              onChanged: (_) => setState(() {}),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: matches.length,
+                itemBuilder: (_, index) {
+                  final channel = matches[index];
+                  return CheckboxListTile(
+                    title: Text(channel.name),
+                    value: _selected.contains(channel.id),
+                    onChanged: (checked) => setState(() {
+                      if (checked == true) {
+                        _selected.add(channel.id);
+                      } else {
+                        _selected.remove(channel.id);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel')),
+        ),
+        FilledButton(
+          onPressed: _selected.isEmpty
+              ? null
+              : () => Navigator.pop(context, _selected),
+          child: Text(
+            _selected.isEmpty
+                ? tr('Save correction')
+                : tr('Save for {count} channels', {
+                    'count': '${_selected.length + 1}',
+                  }),
+          ),
+        ),
       ],
     );
   }
