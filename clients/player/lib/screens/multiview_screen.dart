@@ -12,6 +12,7 @@ import '../l10n/app_localizations.dart';
 import '../player/aspect_mode.dart';
 import '../player/multiview_controller.dart';
 import '../player/multiview_pane_controls.dart';
+import '../player/multiview_session.dart';
 import '../sources/source.dart';
 import '../theme.dart';
 import 'multiview_channel_picker.dart';
@@ -23,6 +24,8 @@ typedef MultiViewLiveCatalog = ({
   Map<String, Programme> now,
   Map<String, Programme> next,
 });
+
+typedef MultiViewRestoredItem = ({MultiViewItem item, List<MediaItem> episodes});
 
 class MultiViewScreen extends StatefulWidget {
   final MultiViewController controller;
@@ -40,6 +43,10 @@ class MultiViewScreen extends StatefulWidget {
   final ({MultiViewItem item, Duration? resumeFrom, StreamInfo? stream})?
   initialPlayback;
   final List<MediaItem> initialEpisodes;
+  final MultiViewSavedSession? savedSession;
+  final Map<int, MultiViewRestoredItem> restoredItems;
+  final Future<void> Function(MultiViewSavedSession session)? onSaveSession;
+  final Future<bool> Function()? onAskBeforeRestore;
   final Future<MultiViewLiveCatalog> Function()? loadLiveCatalog;
   final Future<MediaItem?> Function(
     BuildContext context,
@@ -66,6 +73,10 @@ class MultiViewScreen extends StatefulWidget {
     this.openFirstPicker = false,
     this.initialPlayback,
     this.initialEpisodes = const [],
+    this.savedSession,
+    this.restoredItems = const {},
+    this.onSaveSession,
+    this.onAskBeforeRestore,
     this.loadLiveCatalog,
     this.pickMedia,
   });
@@ -87,6 +98,7 @@ class _MultiViewScreenState extends State<MultiViewScreen>
   final _paneChangeFocus = List.generate(2, (_) => FocusNode());
   final _backFocus = FocusNode();
   final _layoutFocus = FocusNode();
+  final _restorePreferenceFocus = FocusNode();
   final _windowFullscreenFocus = FocusNode();
   final _fullscreenFocus = List.generate(2, (_) => FocusNode());
   final _aspectFocus = List.generate(2, (_) => FocusNode());
@@ -119,6 +131,7 @@ class _MultiViewScreenState extends State<MultiViewScreen>
   bool _routeDisposed = false;
   bool _equalLayout = true;
   bool _controlsVisible = true;
+  late bool _offerAskBeforeRestore = widget.onAskBeforeRestore != null;
 
   bool get _hasWindowFullscreen => !isTelevision;
 
@@ -127,6 +140,19 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     super.initState();
     if (widget.initialEpisodes.isNotEmpty) {
       _paneEpisodes[0] = widget.initialEpisodes;
+    }
+    final saved = widget.restoredItems.isEmpty ? null : widget.savedSession;
+    if (saved != null) {
+      _equalLayout = saved.equalLayout;
+      _selectedSlot = widget.restoredItems.containsKey(saved.audioSlot)
+          ? saved.audioSlot!
+          : widget.restoredItems.keys.first;
+      for (final entry in widget.restoredItems.entries) {
+        _paneAspect[entry.key] = saved.panes[entry.key]!.aspect;
+        if (entry.value.episodes.isNotEmpty) {
+          _paneEpisodes[entry.key] = entry.value.episodes;
+        }
+      }
     }
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_scheduleFailedPanes);
@@ -138,7 +164,9 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _showControls();
-      if (widget.initialPlayback case final initial?) {
+      if (saved != null) {
+        unawaited(_restoreSession(saved));
+      } else if (widget.initialPlayback case final initial?) {
         unawaited(
           _startItem(
             0,
@@ -186,11 +214,35 @@ class _MultiViewScreenState extends State<MultiViewScreen>
       ..._transportScope,
       _backFocus,
       _layoutFocus,
+      _restorePreferenceFocus,
       _windowFullscreenFocus,
     ]) {
       node.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _restoreSession(MultiViewSavedSession saved) async {
+    // The first player to start owns audio. Open the saved audio pane first.
+    for (final slot in [_selectedSlot, 1 - _selectedSlot]) {
+      if (!mounted || _leaving) return;
+      if (widget.restoredItems[slot] case final restored?) {
+        await _startItem(
+          slot,
+          restored.item,
+          resumeFrom: saved.panes[slot]!.resumeFrom,
+          automatic: true,
+        );
+      }
+    }
+    if (mounted && !_leaving && isTelevision) _focusPane(_selectedSlot);
+  }
+
+  Future<void> _askBeforeRestore() async {
+    final changed = await widget.onAskBeforeRestore!();
+    if (!mounted || !changed) return;
+    if (_restorePreferenceFocus.hasFocus) _layoutFocus.requestFocus();
+    setState(() => _offerAskBeforeRestore = false);
   }
 
   double get _viewInsetBottom =>
@@ -466,6 +518,7 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     final buttons = [
       _backFocus,
       _layoutFocus,
+      _restorePreferenceFocus,
       for (final slot in [0, 1])
         if (_fullscreenSlot == null || _fullscreenSlot == slot) ...[
           _paneChangeFocus[slot],
@@ -527,25 +580,22 @@ class _MultiViewScreenState extends State<MultiViewScreen>
       }
     } else if (focus == _backFocus ||
         focus == _layoutFocus ||
+        focus == _restorePreferenceFocus ||
         focus == _windowFullscreenFocus) {
       if (key == down) {
         _focusPane(
           focus == _layoutFocus && split && !_equalLayout ? 1 : _selectedSlot,
         );
       }
-      if (key == left) {
-        if (focus == _layoutFocus) {
-          _backFocus.requestFocus();
-        } else if (focus == _windowFullscreenFocus) {
-          (split ? _layoutFocus : _backFocus).requestFocus();
-        }
-      }
-      if (key == right) {
-        if (focus == _backFocus && split) {
-          _layoutFocus.requestFocus();
-        } else if (_hasWindowFullscreen && focus != _windowFullscreenFocus) {
-          _windowFullscreenFocus.requestFocus();
-        }
+      if (key == left || key == right) {
+        final buttons = [
+          _backFocus,
+          if (split) _layoutFocus,
+          if (split && _offerAskBeforeRestore) _restorePreferenceFocus,
+          if (_hasWindowFullscreen) _windowFullscreenFocus,
+        ];
+        final next = buttons.indexOf(focus!) + (key == left ? -1 : 1);
+        if (next >= 0 && next < buttons.length) buttons[next].requestFocus();
       }
     } else {
       final sound = _soundFocus[_selectedSlot];
@@ -609,7 +659,9 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     if (_leaving) return;
     setState(() => _leaving = true);
     try {
+      final session = widget.onSaveSession == null ? null : _captureSession();
       await widget.controller.closeSlot(1 - keepSlot);
+      if (session != null) await widget.onSaveSession!(session);
       if (!mounted) return;
       Navigator.of(context).pop<int>(keepSlot);
     } catch (_) {
@@ -621,6 +673,30 @@ class _MultiViewScreenState extends State<MultiViewScreen>
         );
       });
     }
+  }
+
+  MultiViewSavedSession? _captureSession() {
+    final controller = widget.controller;
+    final panes = List<MultiViewSavedPane?>.generate(2, (slot) {
+      final item = controller.itemAt(slot);
+      if (slot == _openingSlot || item == null || item.id.contains('://')) {
+        return null;
+      }
+      return (
+        kind: item.kind,
+        id: item.id,
+        aspect: _aspectIndex(slot),
+        resumeFrom: item.media != null
+            ? controller.playerAt(slot)?.state.position
+            : null,
+      );
+    });
+    if (panes.every((pane) => pane == null)) return null;
+    return MultiViewSavedSession(
+      panes: panes,
+      equalLayout: _equalLayout,
+      audioSlot: controller.audioSlot,
+    );
   }
 
   Future<void> _openPicker(int slot) async {
@@ -1264,6 +1340,15 @@ class _MultiViewScreenState extends State<MultiViewScreen>
                           setState(() => _equalLayout = !_equalLayout),
                       compact: compact,
                     ),
+                  if (_fullscreenSlot == null && _offerAskBeforeRestore)
+                    _navigationButton(
+                      id: 'multiview-ask-before-restore',
+                      focus: _restorePreferenceFocus,
+                      icon: Icons.restore,
+                      label: tr('Ask before restoring MultiView'),
+                      onPressed: () => unawaited(_askBeforeRestore()),
+                      compact: true,
+                    ),
                   if (_hasWindowFullscreen)
                     IconButton(
                       key: const ValueKey('multiview-window-fullscreen'),
@@ -1368,13 +1453,13 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     final aspectButtonWidth = hasPlaybackActions ? 48.0 : 0.0;
     final safeInsets = MediaQuery.viewPaddingOf(context);
     final toolbarRight = math.max(2.0, safeInsets.right + 2).toDouble();
-    final navWidth = compactNavigation
+    final navWidth = (compactNavigation
         ? 12 +
               48 *
                   (1 +
                       (_fullscreenSlot == null ? 1 : 0) +
                       (_hasWindowFullscreen ? 1 : 0))
-        : 260;
+        : 260) + (_fullscreenSlot == null && _offerAskBeforeRestore ? 48 : 0);
     final sharesNavigationRow = slot == 0 || _fullscreenSlot == slot;
     final belowNavigation =
         sharesNavigationRow &&

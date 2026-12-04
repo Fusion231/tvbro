@@ -126,9 +126,9 @@ void main() {
     await tester.ensureVisible(find.text('Mon'));
     await tester.tap(find.text('Mon'));
     await tester.pumpAndSettle();
-    expect(find.text('TVBro Supporter'), findsWidgets);
+    expect(find.text('TVBro Premium'), findsWidgets);
     expect(find.text('Open panel'), findsNothing);
-    await tester.tap(find.text('Not now'));
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(
       tester
@@ -172,10 +172,10 @@ void main() {
     access.active = false;
     await tester.tap(find.text('Schedule'));
     await tester.pumpAndSettle();
-    expect(find.text('TVBro Supporter'), findsWidgets);
+    expect(find.text('TVBro Premium'), findsWidgets);
     expect(scheduler.items, isEmpty);
     expect(access.checks, 2);
-    await tester.tap(find.text('Not now'));
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
   });

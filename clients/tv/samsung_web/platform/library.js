@@ -22,7 +22,7 @@
   var active = null, revision = 0, playRevision = 0, unlockedProfile = null;
   var loadingStage = null, loadingRevision = 0, guideTicket = 0, guideFlight = null, guideFlightKey = null, guideCache = null, guideFailure = null, guideRevision = 0;
   var catalogKinds = ['live', 'movie', 'series'];
-  var playing = null, savedAt = 0;
+  var playing = null;
   var historyWrite = Promise.resolve();
   var cloudUnlocked = {};
   var cloudListingAvailable = false, cloudProfiles = [], cloudActiveId = null, cloudBootstrapStatus = null;
@@ -411,7 +411,7 @@
   function scheduleAutoPull(delay) {
     if (disposed || !autoEnabled()) return;
     clearTimeout(autoPullTimer);autoPullTimer=setTimeout(function () {
-      autoPullTimer=null;enqueueAuto(autoPull).catch(function () {autoPullRetry=Math.min(300000,autoPullRetry?autoPullRetry*2:30000);scheduleAutoPull(autoPullRetry);});
+      autoPullTimer=null;enqueueAuto(function () {return autoPull().then(autoPushPlayback);}).catch(function () {autoPullRetry=Math.min(300000,autoPullRetry?autoPullRetry*2:30000);scheduleAutoPull(autoPullRetry);});
     },delay || 0);
   }
   function autoPush() {
@@ -1911,8 +1911,10 @@
     return {source:'provider',configured:configured,externalLookupsAvailable:false,
       provider:'tvdb',status:'provider_metadata'};
   }
-  function saveProgress(state) {
+  function saveProgress(state, periodic) {
     if (!playing || !playing.item || playing.item.kind === 'live' || !state || !(state.position >= 0)) return Promise.resolve();
+    var session = playing, checkpointAt = now();
+    if (periodic && session.savedAt != null && checkpointAt - session.savedAt < 10000) return Promise.resolve();
     var profile = current();
     if (!profile) return Promise.resolve();
     var snapshot = copy(playing), profileId = profile.id, profileSource = profile.source;
@@ -1922,17 +1924,24 @@
     return Promise.resolve(decision).then(function (raw) {
       var decision = parsed(raw);
       if (decision.action === 'ignore') return;
+      if (periodic) {
+        if (session !== playing || session.savedAt != null && checkpointAt - session.savedAt < 10000) return;
+        session.savedAt = checkpointAt;
+      }
       return mutate(function (data) {
-      var currentProfile = current(data);
-      if (!currentProfile || currentProfile.id !== profileId || currentProfile.source !== profileSource) return;
-      var rows = profileBucket(K.positions, {}, data), key = dataKey(snapshot.sourceId, snapshot.item);
-      rows[key] = { sourceId: snapshot.sourceId, item: snapshot.item,
-        position: decision.action === 'clear' ? 0 : state.position, duration: state.duration,
-        removed: decision.action === 'clear', updatedAt: new Date().toISOString() };
-      writeBucket(data, K.positions, rows);
-      if (profileSource==='cloud') {var pending=pendingOutbox(data);pending.playback=pending.playback || {};pending.playback[key]=Object.assign({},rows[key],{version:core.newSourceId()});writeBucket(data,K.outbox,pending);}
+        var currentProfile = current(data);
+        if (!currentProfile || currentProfile.id !== profileId || currentProfile.source !== profileSource) return;
+        var rows = profileBucket(K.positions, {}, data), key = dataKey(snapshot.sourceId, snapshot.item);
+        rows[key] = { sourceId: snapshot.sourceId, item: snapshot.item,
+          position: decision.action === 'clear' ? 0 : state.position, duration: state.duration,
+          removed: decision.action === 'clear', updatedAt: new Date().toISOString() };
+        writeBucket(data, K.positions, rows);
+        if (profileSource==='cloud') {var pending=pendingOutbox(data);pending.playback=pending.playback || {};pending.playback[key]=Object.assign({},rows[key],{version:core.newSourceId()});writeBucket(data,K.outbox,pending);}
+      }).then(function () {schedulePlaybackPush();}, function (failure) {
+        if (periodic && session.savedAt === checkpointAt) session.savedAt = null;
+        throw failure;
       });
-    }).then(function () {schedulePlaybackPush();});
+    });
   }
   function schedulePlaybackPush() {
     if (disposed || !autoEnabled() || autoPlaybackTimer) return;
@@ -2109,6 +2118,8 @@
       requiresHttpsProvider: requiresHttpsProvider,
       backupExport:!!(backupCodec && backupCodec.available() && options.canExportBackup),backupImport:!!(backupCodec && backupCodec.available() && options.canImportBackup),
       resume: true, pairing: !!(cloud && cloud.configured), tracks: !!native.tracks,
+      supporterTrial: options.supporterTrial === true,
+      supporterTrialBrowser: options.supporterTrialBrowser === true,
       trailer: typeof options.openTrailer === 'function',
       preview: true, rate: !!(native.playbackSpeeds && native.playbackSpeeds.length), aspect: !!(native.displayModes && native.displayModes.length),
       playbackRates: native.playbackSpeeds || native.playbackRates || native.speeds || [],
@@ -2456,6 +2467,7 @@
   }
   function query(action, args) {
     args = args || {};
+    if (options.supporterTrial && (action === 'supporter.trial' || action === 'supporter.trialSeen')) return cloud.query(action, args);
     if (action === 'language.get') return Promise.resolve(languageState());
     if (action === 'language.set') {
       var code = args.code || args.languageCode;
@@ -2766,10 +2778,14 @@
     if (action === 'media.seriesProgress') return seriesProgress(args);
     if (action === 'media.metadataStatus') return metadataStatus();
     if (action === 'media.children') return mediaChildrenWithMetadata(args.item, active).then(function (items) { return { items: items }; });
-    if (action === 'media.episodes') { var episodeSource = active; return invoke('playbackEpisodes', {item:args.item}, episodeSource).then(function (value) {
-      if (active === episodeSource) scheduleCatalogSave(episodeSource);
-      return value;
-    }); }
+    if (action === 'media.episodes') {
+      var episodeSource = active;
+      if (args.sourceId && (!episodeSource || episodeSource.config.id !== args.sourceId)) return Promise.reject(error('Wczytywanie anulowano.', 'cancelled'));
+      return invoke('playbackEpisodes', {item:args.item,parent:args.parent}, episodeSource).then(function (value) {
+        if (active === episodeSource) scheduleCatalogSave(episodeSource);
+        return value;
+      });
+    }
     if (action === 'playback.play' || action === 'playback.preview') return play(args);
     if (action === 'playback.stop') {
       ++playRevision;
@@ -2931,8 +2947,7 @@
     query: function (action, args) { return Promise.resolve().then(function () { return query(action, args || {}); }); },
     getState: function () { var state = options.getState(); state.currentItem = playing && (playing.item || playing.channel); state.loadingStage = loadingStage; state.importProgress = active && active.importProgress; state.catalogPreparation=active && active.preparation ? copy(active.preparation) : null; state.libraryRevision=libraryRevision; state.catalogRevision=catalogRevision; state.guideRevision=guideRevision; return state; },
     onState: function (state) {
-      if (!state.playing && !state.buffering && playing && playing.item) saveProgress(state).catch(options.onError);
-      else if (playing && playing.item && Date.now() - savedAt > 10000) { savedAt = Date.now(); saveProgress(state).catch(options.onError); }
+      if (playing && playing.item) return saveProgress(state, state.playing || state.buffering).catch(options.onError);
     },
     dispose: function () {disposed=true;clearTimeout(autoTimer);clearTimeout(autoPullTimer);clearTimeout(autoPlaybackTimer);return autoOperations.catch(function () {}).then(release);}
   };

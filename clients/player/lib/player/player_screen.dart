@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io' show Platform;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -636,6 +637,7 @@ typedef MultiViewPlaybackHandoff = ({
   String itemId,
   StreamInfo stream,
   Duration position,
+  List<MediaItem> episodes,
 });
 
 /// Plays a resolved [StreamInfo] using media_kit (libmpv under the hood, so it
@@ -686,6 +688,8 @@ class PlayerScreen extends StatefulWidget {
   /// Ordered episodes from this series. Resolve selection in place when the
   /// host supplies [resolveEpisode], preserving the route, player and surface.
   final List<MediaItem> episodes;
+  final Future<PlaybackEpisodeWindow> Function(MediaItem episode)?
+  loadEpisodeWindow;
   final Future<PlayerEpisode?> Function(
     BuildContext context,
     MediaItem episode,
@@ -781,6 +785,7 @@ class PlayerScreen extends StatefulWidget {
     this.onPlaybackStarted,
     this.showMultiView = false,
     this.episodes = const [],
+    this.loadEpisodeWindow,
     this.resolveEpisode,
     this.favoriteInitial = false,
     this.onSetFavorite,
@@ -823,6 +828,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     itemId: _playback!.itemId,
     stream: _stream,
     position: position.isNegative ? Duration.zero : position,
+    episodes: _episodes,
   );
 
   Future<void> _openMultiView() async {
@@ -1097,6 +1103,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// the native payloads) follows the channel on screen.
   late StreamInfo _stream = widget.stream;
   late PlaybackContext? _playback = widget.playback;
+  late List<MediaItem> _episodes = widget.episodes;
+  List<MediaItem>? _androidEpisodes;
+  String? _episodeWindowParent;
+  Future<void>? _episodeWindow;
+  bool _episodeWindowIncomplete = false;
+  int _episodeWindowGeneration = 0;
   MediaItem? _episode;
   (String, ContentKind, String)? _reportedPlayback;
   void _reportPlaybackStarted() {
@@ -1971,15 +1983,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (Platform.isWindows || Platform.isAndroid || Platform.isIOS) {
       _hdrToken = _hdrOwner.claim(_handleNativeHdrMethodCall);
     }
-    // Only iOS needs lifecycle awareness here, for the deferred engineFailed
-    // fallback (see [_handleIosEngineFailed]): reopening libmpv while the app
-    // is backgrounded behind a PiP window would burn a provider connection with
-    // nothing on screen. Registering unconditionally would add a no-op observer
-    // on every platform, so gate it. This is deliberately only *one* of the
-    // deferral's wake paths — see [decideIosFallbackAction] — because whether
-    // iOS delivers a Flutter lifecycle transition around an `.overFullScreen`
-    // presentation or a PiP entry is not knowable from this repo.
-    if (Platform.isIOS) {
+    // iOS observes lifecycle changes for the deferred player fallback. Windows
+    // needs to save VOD progress before closing the app destroys this route.
+    if (Platform.isIOS || (Platform.isWindows && _playback != null && !_isLive)) {
       WidgetsBinding.instance.addObserver(this);
       _lifecycleObserverRegistered = true;
     }
@@ -2903,6 +2909,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     final generation = _dvrGeneration;
     try {
       await _openPlayback();
+      if (generation == _dvrGeneration && _error == null) {
+        _prepareEpisodeWindow();
+      }
     } catch (error) {
       if (!mounted || _exitStarted || generation != _dvrGeneration) return;
       _logPlayback('open failed: ${_redactPlayback('$error')}');
@@ -3119,19 +3128,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     _showNativeControls();
   }
 
-  Map<String, Object?> _nativeOpenPayload(StreamInfo stream) => {
-    if (Platform.isAndroid || Platform.isIOS) 'nativeOpenId': _nativeOpenId,
-    'url': stream.url,
-    'title': _title,
-    'appLanguage': AppLanguageController.instance.locale.languageCode,
-    if (_sourceName != null) 'sourceName': _sourceName,
-    'headers': stream.headers,
-    'isLive': stream.isLive,
-    'showMultiView': _canOpenMultiView,
-    if (widget.episodes.isNotEmpty) ...{
+  Map<String, Object?> _nativeEpisodePayload() => {
+    if (_episodes.isNotEmpty) ...{
       'currentEpisodeId': _playback?.itemId,
       'episodes': [
-        for (final episode in widget.episodes)
+        for (final episode in _episodes)
           {
             'id': episode.id,
             'title': [
@@ -3151,6 +3152,18 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
       ],
     },
+  };
+
+  Map<String, Object?> _nativeOpenPayload(StreamInfo stream) => {
+    if (Platform.isAndroid || Platform.isIOS) 'nativeOpenId': _nativeOpenId,
+    'url': stream.url,
+    'title': _title,
+    'appLanguage': AppLanguageController.instance.locale.languageCode,
+    if (_sourceName != null) 'sourceName': _sourceName,
+    'headers': stream.headers,
+    'isLive': stream.isLive,
+    'showMultiView': _canOpenMultiView,
+    ..._nativeEpisodePayload(),
     'dvrAvailable': _dvrAvailable,
     'dvrPlaybackId': _dvrPlaybackId,
     'dvrActive': _dvrSession != null,
@@ -3211,6 +3224,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _nativeFramePresented = false;
       _lastIosNativeProgressPersistMs = 0;
       final openWatch = Stopwatch()..start();
+      final episodes = _episodes;
       final pendingOpen = _nativeHdrPlayer.invokeMethod<bool>(
         'open',
         _nativeOpenPayload(stream),
@@ -3218,7 +3232,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _logPlayback(
         'native open prepared platform=$platformName '
         'elapsedUs=${openWatch.elapsedMicroseconds} '
-        'episodes=${widget.episodes.length} instance=${identityHashCode(this)}',
+        'episodes=${_episodes.length} instance=${identityHashCode(this)}',
       );
       final didOpen = await pendingOpen.timeout(_nativeOpenTimeout);
       _logPlayback(
@@ -3229,6 +3243,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   'elapsedUs=${openWatch.elapsedMicroseconds}',
       );
       opened = didOpen == true;
+      if (opened && Platform.isAndroid) _androidEpisodes = episodes;
       return opened;
     } on TimeoutException {
       _logPlayback('native hdr player timed out platform=$platformName');
@@ -3410,7 +3425,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (call.method == 'nativeEpisodeSelect') {
       final args = call.arguments;
       if (args is Map && args['nativeOpenId'] == _nativeOpenId) {
-        final episode = widget.episodes
+        final episode = _episodes
             .where((item) => item.id == args['episodeId'])
             .firstOrNull;
         if (episode != null) {
@@ -3435,7 +3450,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final url = args['url'] as String;
       if (requestId.isEmpty ||
           _exitStarted ||
-          !isPlayerEpisodeArtworkUrl(url, widget.episodes)) {
+          !isPlayerEpisodeArtworkUrl(url, _episodes)) {
         return null;
       }
       final request = Object();
@@ -3843,7 +3858,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       MediaItem? selectedEpisode;
       if (args is Map) {
         final selectedId = args['selectedEpisodeId'];
-        for (final episode in widget.episodes) {
+        for (final episode in _episodes) {
           if (episode.id == selectedId && episode.id != playback?.itemId) {
             selectedEpisode = episode;
             break;
@@ -4088,6 +4103,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     // them can be the one that unblocks it.
     if (!_iosFallbackPending) return;
     _evaluateIosFallback();
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (Platform.isWindows && _embeddedPlayerWired) {
+      await _persistPlaybackPosition();
+    }
+    return AppExitResponse.exit;
   }
 
   /// Reopens the current content on the embedded media_kit/libmpv surface after
@@ -4571,14 +4594,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (command == 'previousEpisode' || command == 'nextEpisode') {
       if (_isLive) return;
-      final current = widget.episodes.indexWhere(
-        (episode) => episode.id == _playback?.itemId,
+      final episode = adjacentPlaybackEpisode(
+        _episodes, _playback?.itemId, command == 'previousEpisode' ? -1 : 1,
       );
-      if (current < 0) return;
-      final index = current + (command == 'previousEpisode' ? -1 : 1);
-      if (index >= 0 && index < widget.episodes.length) {
-        await _selectEpisode(widget.episodes[index]);
-      }
+      if (episode != null) await _selectEpisode(episode);
       return;
     }
     if (command.startsWith('settings:')) {
@@ -5021,7 +5040,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }
     if (_favoriteOfferVisible) return;
-    final episodeIndex = widget.episodes.indexWhere(
+    final episodeIndex = _episodes.indexWhere(
       (episode) => episode.id == _playback?.itemId,
     );
     try {
@@ -5042,7 +5061,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             'canNextEpisode':
                 !_isLive &&
                 episodeIndex >= 0 &&
-                episodeIndex + 1 < widget.episodes.length,
+                episodeIndex + 1 < _episodes.length,
             'loadingMessage': _playbackLoadingMessage ?? '',
             'playing': _player.state.playing,
             'fullscreen': _isNativeFullscreen,
@@ -5489,7 +5508,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _naturalVodProgress = Duration.zero;
         _seeks.absolute(target);
       },
-      episodes: widget.episodes,
+      episodes: _episodes,
       currentEpisodeId: _playback?.itemId,
       onSelectEpisode: (episode) => unawaited(_selectEpisode(episode)),
       sourceName: _sourceName,
@@ -5690,6 +5709,82 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _player.play();
   }
 
+  void _prepareEpisodeWindow({bool retryIncomplete = false}) {
+    final load = widget.loadEpisodeWindow;
+    if (load == null || !mounted || _exitStarted || _nativeCloseReceived) return;
+    final current = _episodes.where((e) => e.id == _playback?.itemId).firstOrNull;
+    final parent = current?.parentId;
+    if (current == null ||
+        parent == null ||
+        (parent == _episodeWindowParent &&
+            (!retryIncomplete || !_episodeWindowIncomplete))) {
+      return;
+    }
+    _episodeWindowParent = parent;
+    _episodeWindowIncomplete = false;
+    _episodeWindow = _loadEpisodeWindow(
+      load,
+      current,
+      ++_episodeWindowGeneration,
+    );
+  }
+
+  Future<void> _loadEpisodeWindow(
+    Future<PlaybackEpisodeWindow> Function(MediaItem) load,
+    MediaItem current,
+    int generation,
+  ) async {
+    try {
+      final window = await load(current);
+      if (!mounted ||
+          _exitStarted ||
+          _nativeCloseReceived ||
+          _episodeWindowGeneration != generation) {
+        return;
+      }
+      _episodeWindowIncomplete = window.incomplete;
+      final known = {for (final episode in _episodes) episode.id: episode};
+      if (window.episodes.every((episode) => known.containsKey(episode.id))) {
+        return;
+      }
+      for (final episode in window.episodes) {
+        known[episode.id] = episode;
+      }
+      setState(() => _episodes = orderPlaybackEpisodes(known.values));
+      await _syncAndroidEpisodeQueue();
+      await _syncNativeControlState();
+    } catch (error) {
+      if (generation == _episodeWindowGeneration) {
+        _episodeWindowIncomplete = true;
+      }
+      _logPlayback('episode navigation update failed: $error');
+    }
+  }
+
+  Future<void> _syncAndroidEpisodeQueue() async {
+    if (!Platform.isAndroid ||
+        !_nativePlaybackLaunched ||
+        _episodeSwitching ||
+        _exitStarted ||
+        _nativeCloseReceived ||
+        identical(_androidEpisodes, _episodes)) {
+      return;
+    }
+    final openId = _nativeOpenId;
+    final episodes = _episodes;
+    try {
+      final updated = await _nativeHdrPlayer.invokeMethod<bool>(
+        'updateEpisodes',
+        {'nativeOpenId': openId, ..._nativeEpisodePayload()},
+      );
+      if (updated == true && openId == _nativeOpenId) {
+        _androidEpisodes = episodes;
+      }
+    } catch (error) {
+      _logPlayback('native episode navigation update failed: $error');
+    }
+  }
+
   Future<void> _advanceEpisode({Map<dynamic, dynamic>? nativeProgress}) async {
     if (widget.resolveEpisode == null ||
         _error != null ||
@@ -5697,7 +5792,29 @@ class _PlayerScreenState extends State<PlayerScreen>
         _episodeSwitching) {
       return;
     }
-    final next = adjacentPlaybackEpisode(widget.episodes, _playback?.itemId, 1);
+    final playback = _playback;
+    var next = adjacentPlaybackEpisode(_episodes, playback?.itemId, 1);
+    if (next == null && widget.loadEpisodeWindow != null) {
+      final generation = _episodeGeneration;
+      bool current() =>
+          mounted &&
+          _error == null &&
+          !_exitStarted &&
+          !_nativeCloseReceived &&
+          !_episodeSwitching &&
+          generation == _episodeGeneration &&
+          (nativeProgress != null || _player.state.completed);
+      _prepareEpisodeWindow();
+      await _episodeWindow;
+      if (!current()) return;
+      next = adjacentPlaybackEpisode(_episodes, playback?.itemId, 1);
+      if (next == null && _episodeWindowIncomplete) {
+        _prepareEpisodeWindow(retryIncomplete: true);
+        await _episodeWindow;
+        if (!current()) return;
+        next = adjacentPlaybackEpisode(_episodes, playback?.itemId, 1);
+      }
+    }
     if (next != null) {
       await _selectEpisode(next, nativeProgress: nativeProgress);
     }
@@ -5800,6 +5917,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (nativeAndroid) {
         _nativeOpenId = ++_nextNativeOpenId;
         _nativeProgressClosing = false;
+        final episodes = _episodes;
         final replaced = await _nativeHdrPlayer
             .invokeMethod<bool>('replaceMedia', {
               ..._nativeOpenPayload(_stream),
@@ -5814,6 +5932,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _episode = oldEpisode;
           throw StateError('Episode replacement failed');
         }
+        _androidEpisodes = episodes;
       } else {
         final platform = _player.platform;
         if (platform is NativePlayer) {
@@ -5834,6 +5953,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await _applyCurrentAspect();
         await _matchWindowsRefreshRate();
       }
+      _prepareEpisodeWindow();
     } catch (error) {
       if (!current()) return;
       _failedEpisode = episode;
@@ -5875,6 +5995,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         setState(() => _episodeSwitching = false);
         _nativeProgressClosing = false;
         _refreshPlaybackLoading();
+        await _syncAndroidEpisodeQueue();
         await _syncNativeControlState();
       }
     }

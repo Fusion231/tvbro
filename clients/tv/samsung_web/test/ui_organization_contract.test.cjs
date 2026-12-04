@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const names = ['pagedEditor','organizationCopy','editOrganizedChannel','saveOrganization','sourceSettings',
   'epgMapping','searchProgrammes','playerSettings','editorContext','openCategoryVisibility',
   'chooseBackupPath','backupFlow','confirmBackupImport','renderSettings','settingRow','settingsGroup',
-  'focusSetting','move','connectionHelp','supporterDialog','supporterQr','loadSource','hostedHttpSource','focusSetupRecovery'];
+  'focusSetting','move','connectionHelp','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','loadSource','hostedHttpSource','focusSetupRecovery'];
 const handlers = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body
   .filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
@@ -38,6 +38,7 @@ function harness() {
   const view = {request:1,screen:'settings',source:{id:'source'},languages:[{code:'en',name:'English'},{code:'pl',name:'Polski'}],languageCode:'en',
     playingState:{speed:2,displayMode:'PLAYER_DISPLAY_MODE_FULL_SCREEN'},caps:{playbackRates:[1,2],aspectModes:[{id:'fit',label:'Fit'},{id:'fill',label:'Fill'}]}};
   const env = {view,dialogs,calls,Promise,Object,String,Number,JSON,Date,Math,Array,isFinite,
+    renderPremiumPreview(record, initial) { record.initialBenefit = initial; },
     t(value, args) { return value.replace(/\{(\w+)\}/g, (_, key) => args[key]); },
     byId(id) { return nodes[id] || (nodes[id] = new Node('div')); },
     core:{appLanguages:()=>JSON.stringify(view.languages),pairingQrDataUri:url=>{calls.push(['qr',url]);return 'data:image/svg+xml,test';}},
@@ -125,6 +126,7 @@ test('Settings exposes only supported actions and keeps the selected advanced ro
 
 test('automatic sync explains Supporter and rechecks access from the dialog', async () => {
   const kit = harness();
+  kit.view.caps.supporterTrial = false;
   const purchaseUrl = 'https://panel.fixture.test/?billing=1';
   const data = {settings:{}, autoSyncAllowed:false, supporterUrl:purchaseUrl, fields:[{
     key:'autoCloudSync', label:'Automatic sync', type:'select', options:[{value:false,label:'Off'},{value:true,label:'On'}],
@@ -133,19 +135,20 @@ test('automatic sync explains Supporter and rechecks access from the dialog', as
   kit.env.renderSettings(data);
   const row = () => kit.env.byId('settings-list').querySelectorAll('[data-setting-key]')
     .find(node => node.getAttribute('data-setting-key') === 'autoCloudSync');
-  assert.ok(row().children.some(node => node.textContent === 'Supporter'));
+  assert.ok(row().children.some(node => node.textContent === 'TVBro Premium'));
   row().click();
   const record = kit.dialogs.at(-1);
-  assert.equal(record.title, 'What Supporter unlocks');
-  assert.match(record.body.children.map(node => node.textContent).join(' '), /Your saved favorites will be available when you activate Supporter/);
-  kit.action(record, 'Unlock Supporter').click();
+  assert.equal(record.title, 'TVBro Premium');
+  assert.equal(record.initialBenefit, 'cloud');
+  kit.action(record, 'See offer').click();
   assert.deepEqual(kit.calls.find(([action]) => action === 'qr'), ['qr', purchaseUrl]);
+  kit.action(kit.dialogs.at(-1), 'Back').click();
   kit.action(record, 'Refresh access').click();
   await kit.settle();
   assert.equal(record.closed, true);
   assert.equal(kit.calls.find(([action]) => action === 'settings.get')[1].refreshSupporter, true);
   assert.equal(kit.env.focused.getAttribute('data-setting-key'), 'autoCloudSync');
-  assert.equal(row().children.some(node => node.textContent === 'Supporter'), false);
+  assert.equal(row().children.some(node => node.textContent === 'TVBro Premium'), false);
 });
 
 test('Settings returns from the Back button to the same row on LTR and RTL remotes',()=>{

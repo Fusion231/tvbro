@@ -477,6 +477,10 @@ class MainActivity : FlutterActivity() {
                     val args = call.arguments as? Map<*, *>
                     result.success(args != null && HdrPlayerActivity.instance?.get()?.replaceMedia(args) == true)
                 }
+                "updateEpisodes" -> {
+                    val args = call.arguments as? Map<*, *>
+                    result.success(args != null && HdrPlayerActivity.instance?.get()?.updateEpisodes(args) == true)
+                }
                 "episodeSwitchFailed" -> {
                     (call.arguments as? Map<*, *>)?.let { HdrPlayerActivity.instance?.get()?.episodeSwitchFailed(it) }
                     result.success(null)

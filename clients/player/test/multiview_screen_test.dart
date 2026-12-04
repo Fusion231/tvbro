@@ -2,9 +2,11 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/player/multiview_controller.dart';
+import 'package:iptvs/player/multiview_session.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
 import 'package:iptvs/screens/multiview_channel_picker.dart'
     show MultiViewCategoryList;
@@ -13,6 +15,104 @@ import 'package:iptvs/sources/source.dart';
 import 'package:media_kit/media_kit.dart';
 
 void main() {
+  testWidgets('restored MultiView reopens and saves both panes on Back', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    const channel = Channel(
+      id: 'sport',
+      name: 'Sport',
+      extra: {'url': 'https://provider.test/private-channel'},
+    );
+    const movie = MediaItem(
+      id: 'film',
+      title: 'Movie',
+      kind: ContentKind.movie,
+      extra: {'url': 'https://provider.test/private-movie'},
+    );
+    const lastPosition = Duration(minutes: 8);
+    const currentPosition = Duration(minutes: 9);
+    final playback = _PlaybackPlayer(position: currentPosition);
+    final controller = _Controller(null)
+      ..players[1] = Player(platformPlayer: playback);
+    addTearDown(playback.dispose);
+    addTearDown(controller.dispose);
+    final store = MultiViewSessionStore('viewer', 'source');
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const Scaffold()),
+    );
+    navigator.currentState!.push<int>(
+      MaterialPageRoute(
+        builder: (_) => MultiViewScreen(
+          controller: controller,
+          channels: const [channel],
+          openFirstPicker: true,
+          savedSession: const MultiViewSavedSession(
+            panes: [
+              (kind: ContentKind.live, id: 'sport', aspect: 1, resumeFrom: null),
+              (
+                kind: ContentKind.movie,
+                id: 'film',
+                aspect: 2,
+                resumeFrom: lastPosition,
+              ),
+            ],
+            equalLayout: false,
+            audioSlot: 1,
+          ),
+          restoredItems: const {
+            0: (item: MultiViewItem.channel(channel), episodes: []),
+            1: (item: MultiViewItem.media(movie), episodes: []),
+          },
+          onSaveSession: (session) async {
+            await store.write(session, autoRestore: true);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.itemAt(0)?.channel, channel);
+    expect(controller.itemAt(1)?.media, movie);
+    expect(controller.handoff, (lastPosition, null));
+    expect(controller.audioSlot, 1);
+    expect(find.byKey(const ValueKey('multiview-picker-close')), findsNothing);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('multiview-panel-0'))).width,
+      greaterThan(
+        tester.getSize(find.byKey(const ValueKey('multiview-panel-1'))).width,
+      ),
+    );
+    final moviePicture = find.descendant(
+      of: find.byKey(const ValueKey('multiview-video-1')),
+      matching: find.byType(FittedBox),
+    );
+    expect(tester.widget<FittedBox>(moviePicture).fit, BoxFit.fill);
+
+    await tester.tap(find.byKey(const ValueKey('multiview-layout-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('multiview-back')));
+    await tester.pumpAndSettle();
+    expect(find.byType(MultiViewScreen), findsNothing);
+    final saved = await store.read();
+    expect(saved.autoRestore, isTrue);
+    expect(saved.session?.equalLayout, isTrue);
+    expect(saved.session?.audioSlot, 1);
+    expect(saved.session?.panes, [
+      (kind: ContentKind.live, id: 'sport', aspect: 1, resumeFrom: null),
+      (
+        kind: ContentKind.movie,
+        id: 'film',
+        aspect: 2,
+        resumeFrom: currentPosition,
+      ),
+    ]);
+    expect((await MultiViewSessionStore('other', 'source').read()).session, isNull);
+    expect((await MultiViewSessionStore('viewer', 'other').read()).session, isNull);
+    final stored = await const FlutterSecureStorage().readAll();
+    expect(stored.values.single, isNot(contains('provider.test')));
+  });
+
   testWidgets(
     'opening from Home immediately picks content for the first pane',
     (tester) async {
@@ -1117,6 +1217,7 @@ class _Controller extends MultiViewController {
       return const MultiViewOpenResult(MultiViewOpenStatus.failed);
     }
     _errors[slot] = null;
+    if (_channels.isEmpty && _media.isEmpty) _audioSlot = slot;
     _channels[slot] = channel;
     notifyListeners();
     return const MultiViewOpenResult(MultiViewOpenStatus.opened);
@@ -1131,6 +1232,7 @@ class _Controller extends MultiViewController {
   }) async {
     mediaOpens.add((slot, item));
     handoff = (resumeFrom, stream);
+    if (_channels.isEmpty && _media.isEmpty) _audioSlot = slot;
     _channels.remove(slot);
     _media[slot] = item;
     notifyListeners();
@@ -1169,8 +1271,9 @@ class _Controller extends MultiViewController {
 }
 
 class _PlaybackPlayer extends PlatformPlayer {
-  _PlaybackPlayer() : super(configuration: const PlayerConfiguration()) {
-    state = state.copyWith(playing: true);
+  _PlaybackPlayer({Duration position = Duration.zero})
+    : super(configuration: const PlayerConfiguration()) {
+    state = state.copyWith(playing: true, position: position);
   }
 
   int toggles = 0;

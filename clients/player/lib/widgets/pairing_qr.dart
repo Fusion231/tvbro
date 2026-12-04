@@ -18,11 +18,19 @@ import '../theme.dart';
 /// and a phone camera pointed at a lit TV panel across a room is exactly where
 /// a scan fails.
 class PairingQrView extends StatelessWidget {
-  const PairingQrView({super.key, required this.link, this.showCaption = true});
+  const PairingQrView({
+    super.key,
+    required this.link,
+    this.showCaption = true,
+    this.semanticsLabel,
+    this.maximumSide = maxSide,
+  });
 
   /// The panel URL carrying the pairing code (`pairingPanelLink`).
   final String link;
   final bool showCaption;
+  final String? semanticsLabel;
+  final double maximumSide;
 
   /// Comfortable size on a television, and small enough that the whole plate
   /// still fits a narrow phone once [_chromeAllowance] is taken off.
@@ -80,7 +88,7 @@ class PairingQrView extends StatelessWidget {
     // says nothing about how much room the *plate* can afford.
     final side = (MediaQuery.sizeOf(context).width - _chromeAllowance).clamp(
       minSide,
-      maxSide,
+      maximumSide,
     );
 
     return Column(
@@ -116,9 +124,11 @@ class PairingQrView extends StatelessWidget {
                 dataModuleShape: QrDataModuleShape.square,
                 color: Colors.black,
               ),
-              semanticsLabel: tr(
-                'QR code that opens the panel with this pairing code filled in',
-              ),
+              semanticsLabel:
+                  semanticsLabel ??
+                  tr(
+                    'QR code that opens the panel with this pairing code filled in',
+                  ),
             ),
           ),
         ),

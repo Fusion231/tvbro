@@ -448,6 +448,111 @@ void main() {
     }
   });
 
+  testWidgets('declining saved MultiView leaves restore opt-in available', (
+    tester,
+  ) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    FlutterSecureStorage.setMockInitialValues({
+      'active_local_profile_id': 'home-viewer',
+      'multiview_v1_WyJob21lLXZpZXdlciIsImRlbW8iXQ==':
+          '{"panes":[{"kind":"live","id":"launch-tv"},null]}',
+    });
+    final source = _HomeMultiViewSource();
+    try {
+      await pumpNarrowScreenWith(
+        tester,
+        source,
+        supporterAccess: _MultiViewSupporterAccess(),
+        openLive: false,
+      );
+      final tile = find.byKey(const ValueKey('home-multiview'));
+      final restore = find.text(tr('Restore last MultiView session?'));
+      final picker = find.byKey(const ValueKey('multiview-picker-tv'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await pumpUntil(tester, restore);
+      expect(restore, findsOneWidget);
+
+      await tester.tap(find.text(tr('Start fresh')));
+      await pumpUntil(tester, picker);
+      expect(picker, findsOneWidget);
+      expect(source.resolveCalls, 0);
+
+      await tester.binding.handlePopRoute();
+      await settle(tester);
+      await tester.binding.handlePopRoute();
+      await pumpUntil(tester, tile);
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await pumpUntil(tester, restore);
+      expect(restore, findsOneWidget);
+      expect(source.resolveCalls, 0);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      await unmount(tester);
+    }
+  });
+
+  testWidgets('accepting saved MultiView remembers the choice until reset', (
+    tester,
+  ) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    FlutterSecureStorage.setMockInitialValues({
+      'active_local_profile_id': 'home-viewer',
+      'multiview_v1_WyJob21lLXZpZXdlciIsImRlbW8iXQ==':
+          '{"panes":[{"kind":"live","id":"launch-tv"},null]}',
+    });
+    final source = _HomeMultiViewSource();
+    try {
+      await pumpNarrowScreenWith(
+        tester,
+        source,
+        supporterAccess: _MultiViewSupporterAccess(),
+        openLive: false,
+      );
+      final tile = find.byKey(const ValueKey('home-multiview'));
+      final restore = find.text(tr('Restore last MultiView session?'));
+      final askAgain = find.byTooltip(tr('Ask before restoring MultiView'));
+
+      Future<void> openMultiView() async {
+        await tester.ensureVisible(tile);
+        await tester.tap(tile);
+      }
+
+      Future<void> backToHome() async {
+        await tester.binding.handlePopRoute();
+        await pumpUntil(tester, tile);
+        await settle(tester);
+      }
+
+      await openMultiView();
+      await pumpUntil(tester, restore);
+      await tester.tap(find.text(tr('Restore and remember')));
+      await pumpUntil(tester, askAgain);
+      await settle(tester);
+      expect(source.resolveCalls, 1);
+      await backToHome();
+
+      await openMultiView();
+      await pumpUntil(tester, askAgain);
+      await settle(tester);
+      expect(restore, findsNothing);
+      expect(source.resolveCalls, 2);
+      await tester.tap(askAgain);
+      await backToHome();
+
+      await openMultiView();
+      await pumpUntil(tester, restore);
+      expect(restore, findsOneWidget);
+      expect(source.resolveCalls, 2);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      await unmount(tester);
+    }
+  });
+
   test('MultiView entry supports Windows, Android phones and Android TV', () {
     expect(
       supportsMultiViewEntry(
@@ -1604,7 +1709,7 @@ void main() {
         Icons.star_outline_rounded,
       );
       expect(
-        find.text('TVBro Supporter'),
+        find.text('TVBro Premium'),
         findsNothing,
         reason: 'active Supporter access allows the removal',
       );

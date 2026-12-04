@@ -191,6 +191,10 @@ for (const tile of ['live', 'movie', 'series', 'favorites']) {
   const relative = 'assets/home/' + tile + '.jpg';
   copy(path.join(playerRoot, relative), relative);
 }
+for (const image of ['episode', 'football']) {
+  const relative = 'assets/premium/' + image + '.jpg';
+  copy(path.join(playerRoot, relative), relative);
+}
 for (const face of ['regular', 'semibold', 'bold']) {
   copy(path.join(playerRoot, 'android/app/src/main/res/font/inter_' + face + '.ttf'), 'assets/fonts/inter_' + face + '.ttf');
 }

@@ -51,6 +51,7 @@ import '../player/channel_variants.dart';
 import '../player/episode_navigation.dart';
 import '../player/live_zap_controller.dart';
 import '../player/multiview_controller.dart';
+import '../player/multiview_session.dart';
 import '../player/zap_quick_list.dart';
 import '../player/player_screen.dart';
 import '../player/playback_error.dart';
@@ -447,6 +448,7 @@ class ChannelListScreen extends StatefulWidget {
   /// when the build has cloud config; "Change profile" is always available.
   final VoidCallback? onChangeProfile;
   final VoidCallback? onProfileSettings;
+  final Widget? homeHeader;
   final String? initialWarning;
 
   const ChannelListScreen({
@@ -464,6 +466,7 @@ class ChannelListScreen extends StatefulWidget {
     this.profileColorIndex = 0,
     this.onChangeProfile,
     this.onProfileSettings,
+    this.homeHeader,
     this.initialWarning,
   });
 
@@ -2277,7 +2280,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     }
     final generation = _liveOpenGeneration;
     final activeRepo = widget.repo;
-    final config = start?.config ?? widget.config;
+    final activeConfig = widget.config;
+    final config = start?.config ?? activeConfig;
+    bool isCurrent() =>
+        _isLiveOpenCurrent(generation) &&
+        identical(activeRepo, widget.repo) &&
+        activeConfig.id == widget.config.id;
     final repo = start == null ? activeRepo : _repoFor(config);
     final foreign = !identical(repo, activeRepo);
     final openDrawerOnDemand = fromHome || start != null;
@@ -2302,8 +2310,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         freeActionLabel: tr('Keep watching'),
       );
       if (access != SupporterGateResult.allowed ||
-          !_isLiveOpenCurrent(generation) ||
-          !identical(activeRepo, widget.repo) ||
+          !isCurrent() ||
           (start != null && !_mediaAllowed(start.item, config)) ||
           (!openDrawerOnDemand &&
               (_tab != ContentKind.live ||
@@ -2312,8 +2319,84 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         return;
       }
 
+      String? profileId;
+      MultiViewSessionStore? sessionStore;
+      try {
+        profileId = await recordingProfileId(repo.db);
+        sessionStore = MultiViewSessionStore(profileId, repo.source.id);
+      } catch (_) {
+        DiagnosticsLog.instance.add(
+          'multiview',
+          'Could not read the active profile',
+        );
+      }
+      if (!isCurrent()) return;
+      final stored = await sessionStore?.read();
+      if (!isCurrent()) return;
+      final saved = stored?.session;
+      var autoRestore = stored?.autoRestore == true;
+      Future<bool>? preferenceWrite;
+
+      Future<bool> sameProfile() async {
+        if (!isCurrent()) return false;
+        try {
+          return await recordingProfileId(repo.db) == profileId && isCurrent();
+        } catch (_) {
+          return false;
+        }
+      }
+
+      Future<bool> writeSession(MultiViewSavedSession session) async {
+        final store = sessionStore;
+        if (store == null || !await sameProfile()) return false;
+        return store.write(session, autoRestore: autoRestore);
+      }
+
+      Future<bool> setAutoRestore(bool enabled) {
+        autoRestore = enabled;
+        return preferenceWrite = (preferenceWrite ?? Future.value(true)).then(
+          (_) => writeSession(saved!),
+        );
+      }
+
+      var restoredItems = start == null && saved != null
+          ? await _restorableMultiViewItems(saved, repo, config, isCurrent)
+          : const <int, MultiViewRestoredItem>{};
+      if (!isCurrent()) return;
+      if (restoredItems.isNotEmpty && !autoRestore) {
+        if (!mounted) return;
+        final restore = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => AlertDialog(
+            title: Text(tr('Restore last MultiView session?')),
+            content: Text(
+              tr('MultiView will restore future sessions automatically.'),
+            ),
+            actions: [
+              TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(tr('Start fresh')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(tr('Restore and remember')),
+              ),
+            ],
+          ),
+        );
+        if (!isCurrent() || restore == null) return;
+        if (restore) {
+          await setAutoRestore(true);
+        } else {
+          restoredItems = const {};
+        }
+      }
+      if ((sessionStore != null && !await sameProfile()) || !isCurrent()) return;
+      final restoring = restoredItems.isNotEmpty;
       final channels = foreign ? const <Channel>[] : _unhiddenLiveChannels();
-      if (!openDrawerOnDemand && channels.isEmpty) return;
+      if (!restoring && !openDrawerOnDemand && channels.isEmpty) return;
       final initialCategoryId = openDrawerOnDemand ? null : _categoryId;
       final selectedChannel = channels
           .where((channel) => channel.id == _focus.selectedChannelId)
@@ -2327,24 +2410,24 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           : null;
       final primary = restoreChannel = openDrawerOnDemand
           ? null
-          : activePreview ?? selectedChannel ?? channels.first;
+          : activePreview ?? selectedChannel ?? channels.firstOrNull;
 
       // A paused preview still owns its provider connection. Release it before
       // the MultiView controller opens its independent primary player.
       await _preview.stop(clearSelection: true);
-      if (!_isLiveOpenCurrent(generation) ||
-          !identical(activeRepo, widget.repo)) {
-        return;
-      }
       previewStopped = true;
+      if (!isCurrent()) return;
 
       controller = MultiViewController(
-        resolve: repo.resolve,
+        resolve: (channel) {
+          if (!isCurrent() || !_channelAllowed(channel, config)) {
+            throw StateError('The selected channel is unavailable.');
+          }
+          return repo.resolve(channel);
+        },
         bufferPreset: bufferPresetFromName(config.bufferPresetName),
         resolveMedia: (item) {
-          if (!_isLiveOpenCurrent(generation) ||
-              !identical(activeRepo, widget.repo) ||
-              !_mediaAllowed(item, config)) {
+          if (!isCurrent() || !_mediaAllowed(item, config)) {
             throw StateError('The selected title is unavailable.');
           }
           return repo.resolveMedia(item);
@@ -2353,7 +2436,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       );
       final startAfterMount =
           isTelevision && defaultTargetPlatform == TargetPlatform.android;
-      if (!startAfterMount && (primary != null || start != null)) {
+      if (!restoring && !startAfterMount && (primary != null || start != null)) {
         final opened = start != null
             ? await controller.openMedia(
                 0,
@@ -2362,10 +2445,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                 stream: start.playback.stream,
               )
             : await controller.open(0, primary!);
-        if (!_isLiveOpenCurrent(generation) ||
-            !identical(activeRepo, widget.repo)) {
-          return;
-        }
+        if (!isCurrent()) return;
         if (!opened.opened) {
           restorePreview =
               opened.status != MultiViewOpenStatus.providerRefused &&
@@ -2389,7 +2469,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             categories: foreign ? const [] : _visibleCategories,
             startEmpty: openDrawerOnDemand,
             openFirstPicker: fromHome,
-            initialPlayback: !startAfterMount
+            initialPlayback: restoring || !startAfterMount
                 ? null
                 : start != null
                 ? (
@@ -2405,6 +2485,17 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                   )
                 : null,
             initialEpisodes: start?.episodes ?? const [],
+            savedSession: restoring ? saved : null,
+            restoredItems: restoredItems,
+            onSaveSession: sessionStore == null
+                ? null
+                : (session) async {
+                    await preferenceWrite;
+                    await writeSession(session);
+                  },
+            onAskBeforeRestore: autoRestore && saved != null
+                ? () => setAutoRestore(false)
+                : null,
             loadLiveCatalog: openDrawerOnDemand
                 ? () async {
                     if (foreign) {
@@ -2418,8 +2509,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                         ContentKind.live,
                       );
                       final guide = await repo.nowNext();
-                      if (!_isLiveOpenCurrent(generation) ||
-                          !identical(activeRepo, widget.repo)) {
+                      if (!isCurrent()) {
                         throw StateError('The selected source is unavailable.');
                       }
                       return (
@@ -2445,8 +2535,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                     } else {
                       await _pendingLiveLoad;
                     }
-                    if (!_isLiveOpenCurrent(generation) ||
-                        !identical(activeRepo, widget.repo)) {
+                    if (!isCurrent()) {
                       throw StateError('The selected source is unavailable.');
                     }
                     if (_live.error case final error?
@@ -2518,7 +2607,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       }
       if (_isLiveOpenCurrent(generation)) {
         final channel = restoreChannel;
-        if (previewStopped && restorePreview && channel != null) {
+        if (previewStopped && restorePreview && channel != null && isCurrent()) {
           try {
             final stillAllowed = _unhiddenLiveChannels()
                 .where((candidate) => candidate.id == channel.id)
@@ -2554,6 +2643,75 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         }
       }
     }
+  }
+
+  Future<Map<int, MultiViewRestoredItem>> _restorableMultiViewItems(
+    MultiViewSavedSession saved,
+    LibraryRepository repo,
+    SourceConfig config,
+    bool Function() isCurrent,
+  ) async {
+    List<Channel> channels = const [];
+    if (saved.panes.any((pane) => pane?.kind == ContentKind.live)) {
+      try {
+        if (!_liveLoadStarted || (_live.error != null && !_live.loading)) {
+          await _loadLive();
+        } else {
+          await _pendingLiveLoad;
+        }
+        if (!isCurrent()) return const {};
+        channels = _unhiddenLiveChannels();
+      } catch (_) {
+        // Other saved panes can still open when the live catalog is unavailable.
+      }
+    }
+
+    bool allowsMedia(MediaItem item) =>
+        _mediaAllowed(item, config) &&
+        !_hiddenCategories(
+          item.kind == ContentKind.episode ? ContentKind.series : item.kind,
+          config,
+        ).contains(item.categoryId);
+
+    final items = <int, MultiViewRestoredItem>{};
+    for (final (slot, pane) in saved.panes.indexed) {
+      if (pane == null) continue;
+      if (pane.kind == ContentKind.live) {
+        final channel = channels.where((c) => c.id == pane.id).firstOrNull;
+        if (channel != null) {
+          items[slot] = (
+            item: MultiViewItem.channel(channel),
+            episodes: const [],
+          );
+        }
+        continue;
+      }
+      try {
+        final sourceId = repo.source.id;
+        final matches = await repo.db.readMediaItemsByIds(sourceId, pane.kind, [
+          pane.id,
+        ]);
+        if (!isCurrent()) return const {};
+        final item = matches.firstOrNull;
+        if (item == null || !allowsMedia(item)) continue;
+        final parentId = item.parentId;
+        final episodes = item.kind == ContentKind.episode && parentId != null
+            ? await repo.db.readMediaItems(
+                sourceId,
+                ContentKind.episode,
+                parentId: parentId,
+              )
+            : const <MediaItem>[];
+        if (!isCurrent()) return const {};
+        items[slot] = (
+          item: MultiViewItem.media(item),
+          episodes: orderPlaybackEpisodes(episodes.where(allowsMedia)),
+        );
+      } catch (_) {
+        if (!isCurrent()) return const {};
+      }
+    }
+    return items;
   }
 
   Future<void> _play(Channel channel) async {
@@ -3654,6 +3812,18 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     _media(replacement.kind).replaceItems({replacement.id: replacement});
   }
 
+  Future<void> _playRecentlyWatchedMedia(
+    MediaItem item, {
+    bool fromStart = false,
+  }) async {
+    final previousFocus = FocusManager.instance.primaryFocus;
+    await _playMedia(item, fromStart: fromStart);
+    if (mounted && _showHome) {
+      _recentlyWatched.refresh();
+      _restoreFocusAfterModal(previousFocus);
+    }
+  }
+
   /// Play a movie/episode fullscreen, auto-resuming from any saved position
   /// unless [fromStart]. The player persists the new position (periodically,
   /// on exit, and via the Android native player's close payload).
@@ -3740,6 +3910,19 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             stream: prepared.stream,
             showMultiView: showMultiView,
             episodes: prepared.episodes,
+            loadEpisodeWindow:
+                current.kind == ContentKind.episode &&
+                    !prefetchPlaybackSeasons(repo.source)
+                ? (episode) async {
+                    const empty = (episodes: <MediaItem>[], incomplete: false);
+                    if (!_isLiveOpenCurrent(generation)) return empty;
+                    final window = await loadPlaybackEpisodeWindow(
+                      repo,
+                      episode,
+                    );
+                    return _isLiveOpenCurrent(generation) ? window : empty;
+                  }
+                : null,
             onPlaybackStarted: (started) => unawaited(
               _recentlyWatched.record(
                 started.sourceId,
@@ -3815,7 +3998,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           if (!_isLiveOpenCurrent(generation)) return;
           final item = selected.itemId == current.id
               ? current
-              : prepared.episodes
+              : selected.episodes
                     .where((episode) => episode.id == selected.itemId)
                     .firstOrNull;
           if (item != null && _mediaAllowed(item, config)) {
@@ -3824,7 +4007,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               start: (
                 config: config,
                 item: item,
-                episodes: prepared.episodes
+                episodes: selected.episodes
                     .where((episode) => _mediaAllowed(episode, config))
                     .toList(growable: false),
                 playback: selected,
@@ -4793,6 +4976,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                       networkStatus: Platform.isAndroid
                           ? const HomeNetworkStatus()
                           : null,
+                      header: widget.homeHeader,
                       status: M3uSeriesBackfillBanner(
                         repo: widget.repo,
                         onRetryCompleted: () =>
@@ -4822,15 +5006,9 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                           _selectTab(ContentKind.live);
                           unawaited(_openFullscreenDirect(channel, widget.repo));
                         },
-                        onPlayMedia: (item) async {
-                          final previousFocus =
-                              FocusManager.instance.primaryFocus;
-                          await _playMedia(item);
-                          if (mounted && _showHome) {
-                            _recentlyWatched.refresh();
-                            _restoreFocusAfterModal(previousFocus);
-                          }
-                        },
+                        onPlayMedia: _playRecentlyWatchedMedia,
+                        onContinueSeries: (episode) =>
+                            _playRecentlyWatchedMedia(episode, fromStart: true),
                       ),
                     ),
                 ],

@@ -98,7 +98,7 @@ void main() {
   });
 
   test(
-    'Stalker fetches only the requested season and reuses its episode cache',
+    'Stalker starts with the requested season and discovers successors on demand',
     () async {
       final series = await repo.loadMedia(ContentKind.series);
       final seasons = await repo.loadMedia(
@@ -106,7 +106,16 @@ void main() {
         parent: series.items.firstWhere((item) => item.id == 'demo-series-1'),
       );
       final first = seasons.items.firstWhere((item) => item.seasonNumber == 1);
-      final second = seasons.items.firstWhere((item) => item.seasonNumber == 2);
+      final second = seasons.items
+          .firstWhere((item) => item.seasonNumber == 2)
+          .copyWith(seasonNumber: 3);
+      final empty = MediaItem(
+        id: 'empty-season',
+        title: 'Season 2',
+        kind: ContentKind.season,
+        parentId: first.parentId,
+        seasonNumber: 2,
+      );
       final portal = _OnDemandStalkerSource();
       addTearDown(portal.dispose);
       await db.migrateSourceCacheIdentity(
@@ -124,7 +133,7 @@ void main() {
         portal.id,
         ContentKind.season,
         seasons.categories,
-        seasons.items,
+        [first, empty, second],
         parentId: seasons.parentId,
       );
       repo = LibraryRepository(source: portal, db: db);
@@ -151,7 +160,28 @@ void main() {
       expect(repeated.map((item) => item.id), playlist.map((item) => item.id));
       expect(portal.pages, isEmpty);
 
+      portal.failedSeasonId = empty.id;
+      final incomplete = await loadPlaybackEpisodeWindow(repo, playlist.last);
+      expect(incomplete.incomplete, isTrue);
+      expect(
+        incomplete.episodes.map((item) => item.id),
+        playlist.map((item) => item.id),
+      );
+      expect(portal.pages, ['${empty.id}:1']);
+
+      portal.failedSeasonId = null;
+      portal.pages.clear();
+      final window = await loadPlaybackEpisodeWindow(repo, playlist.last);
+      expect(
+        adjacentPlaybackEpisode(window.episodes, playlist.last.id, 1)?.id,
+        '${second.id}:episode:1',
+      );
+      expect(window.episodes.last.seasonNumber, 3);
+      expect(window.incomplete, isFalse);
+      expect(portal.pages, ['${empty.id}:1', '${second.id}:1']);
+
       // Visiting another season is the demand that may fetch its own pages.
+      portal.pages.clear();
       final nextSeason = await repo.loadMedia(
         ContentKind.episode,
         parent: second,
@@ -162,7 +192,7 @@ void main() {
       );
       expect(nextPlaylist.every((item) => item.parentId == second.id), isTrue);
       expect(portal.pages, [
-        for (var page = 1; page <= 5; page++) '${second.id}:$page',
+        for (var page = 2; page <= 5; page++) '${second.id}:$page',
       ]);
     },
   );
@@ -315,6 +345,7 @@ class _OnDemandStalkerSource extends StalkerSource {
       );
 
   final pages = <String>[];
+  String? failedSeasonId;
 
   @override
   Future<void> connect() async {}
@@ -331,6 +362,10 @@ class _OnDemandStalkerSource extends StalkerSource {
   }) async {
     expect(kind, ContentKind.episode);
     pages.add('${parent!.id}:$page');
+    if (parent.id == failedSeasonId) throw StateError('Catalog unavailable');
+    if (parent.id == 'empty-season') {
+      return const MediaPage(items: [], page: 1, totalPages: 1);
+    }
     return MediaPage(
       items: [
         MediaItem(
@@ -338,7 +373,6 @@ class _OnDemandStalkerSource extends StalkerSource {
           title: 'Episode $page',
           kind: kind,
           parentId: parent.id,
-          seasonNumber: parent.seasonNumber,
           episodeNumber: page,
         ),
       ],

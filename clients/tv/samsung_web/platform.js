@@ -78,22 +78,27 @@
     return state;
   }
 
-  function canOpenTrailer() {
-    if (typeof injected.openTrailer === 'function') return true;
+  function canLaunchBrowser() {
     var tizen = environment.tizen;
     return !!(tizen && typeof tizen.ApplicationControl === 'function' && tizen.application &&
       typeof tizen.application.launchAppControl === 'function');
   }
   function openTrailer(url) {
     if (typeof injected.openTrailer === 'function') return injected.openTrailer(url);
+    return launchHttpsUrl(url, function () {
+      var error = new Error('Could not open the trailer or YouTube.');
+      error.name = 'NotSupportedError'; error.code = 'trailer_unavailable'; return error;
+    });
+  }
+  function trialBrowserUnavailable() {
+    var error = new Error('Could not open the browser. Scan the code or enter the address on your phone.');
+    error.name = 'NotSupportedError'; error.code = 'trial_browser_unavailable'; return error;
+  }
+  function launchHttpsUrl(url, unavailable) {
     return new Promise(function (resolve, reject) {
-      function unavailable() {
-        var error = new Error('Could not open the trailer or YouTube.');
-        error.name = 'NotSupportedError'; error.code = 'trailer_unavailable'; return error;
-      }
       var parsed, Constructor = environment.URL || (typeof URL === 'function' ? URL : null);
       try {
-        if (!canOpenTrailer() || typeof url !== 'string' || /\s/.test(url) || !Constructor) throw unavailable();
+        if (!canLaunchBrowser() || typeof url !== 'string' || /\s/.test(url) || !Constructor) throw unavailable();
         parsed = new Constructor(url);
         if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) throw unavailable();
       } catch (_) { reject(unavailable()); return; }
@@ -113,6 +118,8 @@
     });
   }
 
+  var supporterTrial = !!(environment.tizen && !environment.TVBroPlatformAdapters && cloud && cloud.configured);
+  var supporterTrialBrowser = supporterTrial && canLaunchBrowser();
   var library = libraryModule.create({
     core: core,
     validation: validation,
@@ -121,12 +128,14 @@
     player: player,
     transport: transport,
     cloud: cloud,
+    supporterTrial: supporterTrial,
+    supporterTrialBrowser: supporterTrialBrowser,
     canImportBackup: backupCapabilities.import === true,
     canExportBackup: backupCapabilities.export === true,
     createSource: createSource,
     verifyPin: verifyPin,
     hashPin: hashPin,
-    openTrailer: canOpenTrailer() ? openTrailer : undefined,
+    openTrailer: canLaunchBrowser() || typeof injected.openTrailer === 'function' ? openTrailer : undefined,
     catalogStore: catalogStoreModule ? catalogStoreModule.create({ environment: environment, secureStore: store }) : null,
     requireCatalogEncryption: injected.requireCatalogEncryption === true,
     requiresHttpsProvider: requiresHttpsProvider,
@@ -261,6 +270,12 @@
     query: function (action, args) {
       return safe(function () {
         args = args || {};
+        if (action === 'supporter.trialOpen') {
+          if (!supporterTrialBrowser) throw trialBrowserUnavailable();
+          return cloud.query('supporter.trial', {language:args.language}).then(function (offer) {
+            return launchHttpsUrl(offer && offer.url, trialBrowserUnavailable);
+          });
+        }
         if (action === 'backup.files.list' || action === 'backup.import.read' || action === 'backup.export.save') {
           if (!backupFiles) { var unavailable = new Error('Backup files are unavailable.'); unavailable.code = 'backup_unavailable'; throw unavailable; }
           if (action === 'backup.files.list') return args.path ? backupFiles.listDirectory(args.path) : backupFiles.listStorages().then(function (storages) { return { storages: storages }; });

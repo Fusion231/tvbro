@@ -37,10 +37,13 @@ import '../widgets/app_appearance.dart';
 import '../data/device_class.dart';
 import '../widgets/app_logo.dart';
 import '../widgets/boot_autostart_setting.dart';
+import '../widgets/google_play_supporter.dart';
 import '../widgets/library_preload_progress.dart';
 import '../widgets/profile_avatar.dart';
 import '../widgets/parental_gate.dart';
 import '../widgets/playlist_expiry_notice.dart';
+import '../widgets/stripe_supporter_trial.dart';
+import '../widgets/supporter_trial_prompt.dart';
 import 'channel_list_screen.dart';
 import 'cloud_sync_screen.dart';
 import 'legal_screen.dart';
@@ -1171,6 +1174,55 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     await _loadActive();
   }
 
+  Future<SupporterHomeOffer?> _loadSupporterTrial() async {
+    final device = _sync.deviceId;
+    if (!CloudConfig.isConfigured) return null;
+    final play = canOpenGooglePlaySupporter;
+    final link = stripeSupporterTrialLink(
+      CloudConfig.supporterPanelUrl,
+      DistributionConfig.channel,
+    );
+    if (!play && link == null) return null;
+    if (play && (!_sync.hasSession || device == null)) return null;
+    final status = await _sync.supporterStatus().timeout(
+      const Duration(seconds: 8),
+    );
+    if (_sync.deviceId != device ||
+        status.deviceLimit > 0 ||
+        status.isActiveAt(DateTime.now())) {
+      return null;
+    }
+    final showSplitScreen = supportsMultiViewEntry(
+      platform: defaultTargetPlatform,
+      television: isTelevision,
+    );
+    if (play) {
+      final offer = await loadGooglePlaySupporterTrial();
+      if (offer == null || _sync.deviceId != device) return null;
+      return (
+        showAutomatically: true,
+        open: (context) => showGooglePlaySupporterTrial(
+          context,
+          offer: offer,
+          showSplitScreen: showSplitScreen,
+        ),
+      );
+    }
+    if (link == null) return null;
+    return (
+      showAutomatically: status.stripeTrialAvailable,
+      open: (context) => showStripeSupporterTrial(
+        context,
+        link: link,
+        showSplitScreen: showSplitScreen,
+        showTrial: status.stripeTrialAvailable,
+        annualNetMinor: status.stripeTrialAnnualNetMinor,
+        currency: status.stripeTrialCurrency,
+        refreshAccess: () => _supporter.refresh(SupporterFeature.vodResume),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final content = _buildContent(context);
@@ -1219,6 +1271,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           : const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
+    final trial = CloudConfig.isConfigured
+        ? SupporterTrialPrompt(loadOffer: _loadSupporterTrial)
+        : null;
     final repo = _repo;
     if (repo == null) {
       final compact = isTelevision && MediaQuery.sizeOf(context).height < 600;
@@ -1264,6 +1319,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      ?trial,
                       Text(
                         tr('Welcome to {app}', {'app': AppBrand.name}),
                         style: TextStyle(
@@ -1341,6 +1397,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       onOpenRecordings: _openRecordings,
       profileName: _profileName,
       profileColorIndex: _profileColorIndex,
+      homeHeader: trial,
       onChangeProfile: _changeProfile,
       // Profile settings = the cloud-sync screen; only meaningful when the
       // build has cloud config.

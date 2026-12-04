@@ -13,7 +13,6 @@ function createKeyManagerDouble({packageIdentity = true} = {}) {
   let activeSaves = 0;
   let maxActiveSaves = 0;
   let saveFailure = null;
-  let savesBeforeFailure = 0;
   let readFailure = null;
   let listFailure = null;
   let removeFailure = null;
@@ -39,13 +38,13 @@ function createKeyManagerDouble({packageIdentity = true} = {}) {
       maxActiveSaves = Math.max(maxActiveSaves, activeSaves);
       setTimeout(() => {
         activeSaves -= 1;
-        if (saveFailure && savesBeforeFailure-- === 0) {
+        if (saveFailure) {
           const error = saveFailure;
           saveFailure = null;
           failure(error);
           return;
         }
-        if (Buffer.byteLength(rawData, 'utf8') > 65536 || data.has(name)) {
+        if (data.has(name)) {
           failure(Object.assign(new Error('alias already exists'), {name:'UnknownError'}));
           return;
         }
@@ -69,7 +68,7 @@ function createKeyManagerDouble({packageIdentity = true} = {}) {
     reads,
     removals,
     maxActiveSaves: () => maxActiveSaves,
-    failNextSave(error, after = 0) { saveFailure = error; savesBeforeFailure = after; },
+    failNextSave(error) { saveFailure = error; },
     setReadFailure(error) { readFailure = error; },
     clearReadFailure() { readFailure = null; },
     setListFailure(error) { listFailure = error; },
@@ -277,48 +276,6 @@ test('inconsistent native alias metadata reports the storage stage without treat
   sdk.tizen.keymanager.getDataAliasList=()=>[{name:'tvbro_sources_v1_g1',packageId:'TVBroWebTV'}];
   assert.throws(()=>create({tizen:sdk.tizen}).read(),{name:'UnknownError',code:'secure_store_read_failed'});
   assert.equal(sdk.saves.length,0);
-});
-
-test('upgrades a near-limit user state and restores a large Unicode profile after reopening', async () => {
-  const sdk = createKeyManagerDouble();
-  const old = {app_language:'pl', samsung_history_v1:'x'.repeat(65450)};
-  const next = {...old, cloud_profile_snapshots_v1:'ą😀'.repeat(22000)};
-  const previous = 'tvbro_user_state_v1_g2450';
-  sdk.data.set(previous, JSON.stringify(old));
-  const reopen = () => create({tizen:sdk.tizen});
-
-  assert.deepEqual(reopen().readUserState(), old);
-  await reopen().writeUserState(next);
-  assert.deepEqual(reopen().readUserState(), next);
-  assert.equal(sdk.data.get(previous), JSON.stringify(old));
-  const firstBatch = [...sdk.data.keys()].filter(name => name !== previous);
-  assert.ok(firstBatch.length > 2);
-  for (const language of ['en', 'de']) await reopen().writeUserState({...next, app_language:language});
-  assert.deepEqual(reopen().readUserState(), {...next, app_language:'de'});
-  assert.ok(firstBatch.every(name => !sdk.data.has(name)), 'both the old commit and its parts are reclaimed');
-});
-
-test('a failed multipart commit leaves old data readable and a later write can recover from staged parts', async () => {
-  const sdk = createKeyManagerDouble();
-  const old = {app_language:'pl'};
-  const next = {app_language:'en', cloud_profile_snapshots_v1:'😀'.repeat(35000)};
-  sdk.data.set('tvbro_user_state_v1_g7', JSON.stringify(old));
-  const reopen = () => create({tizen:sdk.tizen});
-  const nativeError = Object.assign(new Error('interrupted'), {name:'UnknownError'});
-  sdk.setRemoveFailure(nativeError);
-  sdk.failNextSave(nativeError, 1);
-  await assert.rejects(reopen().writeUserState(next), {code:'secure_store_write_failed'});
-  assert.equal(sdk.data.size, 2, 'one staged part remains after failed cleanup');
-  assert.deepEqual(reopen().readUserState(), old);
-
-  sdk.setRemoveFailure(null);
-  await reopen().writeUserState(next);
-  assert.deepEqual(reopen().readUserState(), next);
-  const committedAliases = [...sdk.data.keys()].filter(name => name !== 'tvbro_user_state_v1_g7');
-  assert.equal(committedAliases.length, sdk.saves.length - 2, 'abandoned staging was reclaimed');
-  const part = committedAliases.find(name => sdk.data.get(name).length > 1000);
-  sdk.data.delete(part);
-  assert.throws(() => reopen().readUserState(), {code:'secure_store_read_failed'});
 });
 
 test('requires KeyManager and keeps the committed snapshot unchanged when a write fails', async () => {

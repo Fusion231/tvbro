@@ -768,19 +768,85 @@ body.dialog-open .app-shell[data-active-screen="settings"] { visibility: visible
 .pairing-qr { border: 10px solid #fff; border-radius: 10px; }
 .supporter-qr { display: block; width: 168px; height: 168px; margin: 0 0 8px; }
 .supporter-purchase-url { overflow-wrap: break-word; }
-.dialog.resume-supporter-dialog { width: 560px; border-radius: 18px; background: radial-gradient(ellipse at top right, #482135, #251b2f 65%, #161a28); }
-.resume-supporter-dialog h2 { margin: 0 0 8px; font-size: 32px; }
-.resume-supporter-dialog p { margin: 0 0 12px; }
-.resume-supporter-brand { color: #ffb8ca; font-weight: 700; }
+.resume-supporter-dialog .premium-preview + p { margin: 14px 0 6px; }
 .resume-supporter-progress { display: block; width: 100%; height: 7px; border: 0; border-radius: 6px; overflow: hidden; background: #574253; }
 .resume-supporter-progress::-webkit-progress-bar { background: #574253; }
 .resume-supporter-progress::-webkit-progress-value { background: #ff819f; }
 .resume-supporter-dialog .resume-supporter-times { display: flex; justify-content: space-between; margin-top: 6px; }
-.resume-supporter-price { padding-top: 10px; border-top: 1px solid #5b475d; }
-.resume-supporter-price strong, .resume-supporter-price span { display: block; }
-.resume-supporter-price strong { font-size: 19px; }
-.resume-supporter-dialog > .dialog-error:empty { display: none; }
-.resume-supporter-dialog .dialog-actions { margin-top: 16px; }
+.home-content .trial-tile { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 12px; padding: 0 14px; border: 1px solid #92556e; border-radius: 12px; background: #382638; color: #fff0f5; font-size: 17px; }
+.home-content .trial-tile:focus { outline: 3px solid #fff; outline-offset: 2px; background: #6b3652; color: #fff; }
+.trial-tile-icon { color: #ffacc0; }
+.trial-tile-icon, .trial-tile-arrow { margin: 0 8px; }
+[dir="rtl"] .trial-tile-arrow { transform: scaleX(-1); }
+body.home-premium-open .app-shell[data-active-screen="home"] { visibility: visible; }
+body.home-premium-open .modal-layer { background: rgba(3, 5, 10, .64); }
+.dialog.premium-dialog { position: relative; width: 850px; padding: 26px 30px 20px; border: 1px solid #49556b; border-radius: 18px; background: #172131; color: #f8f6fb; }
+.premium-dialog > h2 { margin: 0 52px 7px 0; font-size: 30px; }
+[dir="rtl"] .premium-dialog > h2 { margin: 0 0 7px 52px; }
+.premium-subtitle { margin: 0 0 18px; color: #ffb6cb; font-size: 19px; font-weight: 700; }
+.premium-dialog .premium-close.button { position: absolute; top: 16px; right: 16px; width: 44px; min-height: 44px; padding: 0; line-height: 1; font-size: 28px; background: transparent; }
+[dir="rtl"] .premium-dialog .premium-close { right: auto; left: 16px; }
+.premium-preview { display: flex; align-items: flex-start; margin: 12px -10px 0; }
+.premium-example { flex: 1 1 55%; min-width: 0; margin: 0 10px; }
+.premium-benefits { flex: 1 1 45%; min-width: 0; margin: 0 10px; }
+.premium-example h3 { margin: 0 0 8px; min-height: 32px; font-size: 23px; line-height: 1.2; }
+.premium-example p { min-height: 44px; margin: 8px 0 0; color: #c6cfdd; font-size: 16px; }
+.premium-dialog .premium-benefit.button { display: block; width: 100%; min-height: 45px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid #526178; border-radius: 9px; background: #202c3e; text-align: start; white-space: normal; }
+.premium-benefit > span { display: flex; align-items: center; }
+.premium-benefit > span::after { content: '›'; flex: 1; text-align: end; color: #ffb6cb; }
+[dir="rtl"] .premium-benefit > span::after { content: '‹'; }
+.premium-benefit svg { width: 24px; height: 24px; flex: none; margin: 0 8px; fill: none; stroke: #ffacc0; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.premium-dialog .premium-benefit[aria-pressed="true"] { border-color: #ffacc0; background: #412a3b; }
+.premium-demo { display: flex; align-items: center; height: 170px; overflow: hidden; border: 1px solid #49556b; border-radius: 10px; background: #0e1624; }
+.premium-cloud { justify-content: space-around; padding: 8px; text-align: center; }
+.premium-device { flex: 1; min-width: 0; color: #c6cfdd; font-size: 13px; }
+.premium-device-screen { display: flex; flex-direction: column; justify-content: flex-end; width: 132px; max-width: 95%; height: 78px; margin: 6px auto; padding: 5px; border: 2px solid #8997ae; border-radius: 6px; color: #fff; background: linear-gradient(0deg, #0b101a 8%, transparent 85%), url("assets/premium/episode.jpg") center / cover; }
+.premium-device:first-child .premium-device-screen { width: 56px; height: 96px; border-radius: 9px; background-position: 69% center; }
+.premium-transfer { flex: 0 0 44px; color: #ffacc0; font-size: 29px; line-height: 1; }
+.premium-transfer small { display: block; font-size: 12px; }
+.premium-progress { height: 4px; margin-top: 4px; border-radius: 8px; background: #717e92; }
+.premium-progress::before { display: block; content: ''; width: 56%; height: 100%; border-radius: inherit; background: #ffacc0; }
+.premium-resume { flex-direction: column; align-items: stretch; justify-content: flex-end; padding: 12px; background: linear-gradient(0deg, #0b101a 8%, transparent 85%), url("assets/premium/episode.jpg") center / cover; }
+.premium-playback { display: flex; align-items: center; justify-content: space-between; padding-bottom: 5px; font-size: 15px; }
+.premium-playback strong { padding: 5px 8px; border-radius: 5px; background: #ffacc0; color: #241320; }
+.premium-favorites, .premium-support { flex-direction: column; justify-content: center; padding: 12px; }
+.premium-favorites { align-items: stretch; }
+.premium-channel { display: flex; align-items: center; margin-top: 6px; padding: 5px 8px; border-radius: 5px; background: #202c3e; font-size: 15px; }
+.premium-channel-image { flex: 0 0 42px; height: 25px; margin: 0 8px; border-radius: 3px; background: url("assets/premium/episode.jpg") center / cover; }
+.premium-channel-sport { background-image: url("assets/premium/football.jpg"); }
+.premium-star { flex: 1; margin: 0 8px; text-align: end; color: #ffb6cb; }
+.premium-support { text-align: center; }
+.premium-support img { width: 112px; max-height: 74px; object-fit: contain; margin-bottom: 8px; }
+.premium-terms { color: #e8dfeb; font-size: 16px; margin: 8px 0; }
+.premium-dialog > .dialog-error:empty { display: none; }
+.premium-dialog > .dialog-actions { justify-content: flex-end; margin: 14px -5px 0; }
+.premium-dialog > .dialog-actions .button { margin: 5px; min-height: 40px; font-size: 16px; }
+.dialog.premium-dialog .button-primary, .dialog.premium-dialog .button-primary:focus { background: #ffacc0; border-color: #ffacc0; color: #241320; }
+.dialog.premium-dialog .button:focus { outline: 3px solid #fff; outline-offset: 2px; }
+.dialog.premium-checkout { width: 960px; }
+.trial-checkout-layout { display: flex; align-items: flex-start; margin-top: 20px; }
+.trial-checkout-summary { flex: 1 1 56%; min-width: 0; padding: 8px 26px 8px 0; }
+.trial-checkout-summary h3 { margin: 0 0 12px; font-size: 39px; line-height: 1.15; }
+.trial-checkout-intro { margin: 0 0 18px; font-size: 21px; line-height: 1.35; }
+.premium-dialog .trial-browser { width: 100%; max-width: 400px; margin-top: 14px; padding: 12px; font-size: 20px; }
+.premium-checkout > .dialog-actions { margin-top: 18px; padding-top: 10px; border-top: 1px solid #49556b; }
+.trial-activation { text-align: center; color: #f4e3ed; }
+.trial-checkout-layout .trial-activation { flex: 0 1 44%; min-width: 0; border-left: 1px solid #49556b; padding: 0 0 0 24px; }
+.trial-activation h3 { margin: 0 0 10px; font-size: 22px; }
+.trial-activation p { margin: 6px 0 0; font-size: 15px; }
+.trial-activation .trial-url { direction: ltr; color: #ffd8e4; overflow-wrap: break-word; }
+.trial-qr { display: block; width: 246px; height: 246px; padding: 6px; margin: auto; border-radius: 10px; background: #fff; }
+[dir="rtl"] .trial-checkout-summary { padding: 8px 0 8px 26px; }
+[dir="rtl"] .trial-checkout-layout .trial-activation { border-right: 1px solid #49556b; border-left: 0; padding: 0 24px 0 0; }
+@media (max-width: 570px) {
+  .dialog.premium-dialog { padding: 18px; }
+  .premium-preview, .trial-checkout-layout { display: block; }
+  .premium-example { margin-bottom: 14px; }
+  .trial-checkout-summary h3 { font-size: 30px; }
+  .trial-checkout-layout .trial-activation, [dir="rtl"] .trial-checkout-layout .trial-activation { border: 0; padding: 12px 0 0; }
+  .trial-checkout-summary, [dir="rtl"] .trial-checkout-summary { padding: 0; }
+  .trial-qr { width: 200px; height: 200px; }
+}
 
 .player-heading .player-back, .player-controls .button {
   background-color: rgba(21, 30, 46, .92);

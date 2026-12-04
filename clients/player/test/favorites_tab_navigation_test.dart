@@ -449,10 +449,10 @@ void main() {
     final access = _FavoritesAccess(active: false);
     await pumpScreen(tester, openLive: false, supporterAccess: access);
     await openSection(tester, 'Favorites');
-    await until(tester, find.text('TVBro Supporter'));
+    await until(tester, find.text('TVBro Premium'));
     expect(favoriteText(_localMovie.title), findsNothing);
     access.active = true;
-    final existing = find.text('I already have Supporter');
+    final existing = find.text('I already have Premium');
     if (existing.evaluate().isNotEmpty) {
       await tester.tap(existing);
       await tester.pumpAndSettle();

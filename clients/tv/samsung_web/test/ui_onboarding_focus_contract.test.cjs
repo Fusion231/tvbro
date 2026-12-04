@@ -44,7 +44,7 @@ function harness() {
   const view = {screen:'home', languages:[{code:'en', name:'English'}, {code:'pl', name:'Polski'}],
     languageSaving:false, profiles:[{name:'First', source:'local'}, {name:'Second', source:'cloud'}],
     manageProfiles:false, profile:null, guideRequest:0, mediaRequest:0};
-  const env = {view, uiLanguage:'pl', suspendedDetails:null, detailsStart:null,
+  const env = {view, uiLanguage:'pl', dialogs:[], suspendedDetails:null, detailsStart:null,
     searchTimer:null, guideScrollTimer:null, channelNowNextTimer:null, mediaSearchTimer:null,
     window:{clearTimeout() {}}, document:{querySelectorAll:() => screens, querySelector:() => element('header')},
     byId, element, button(label, className, click) { return Object.assign(element('button', className, label), {click}); },

@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/player/episode_navigation.dart';
 import 'package:iptvs/player/player_screen.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:media_kit/media_kit.dart';
@@ -13,12 +17,20 @@ import 'package:media_kit/media_kit.dart';
 void main() {
   const native = MethodChannel('iptvs/native_hdr_player');
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  final nextEpisodeControls = <bool>[];
 
   setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    nextEpisodeControls.clear();
     binding.defaultBinaryMessenger.setMockMethodCallHandler(native, (
       call,
     ) async {
       if (call.method == 'createSurface') return 42;
+      if (call.method == 'setControlState') {
+        if (call.arguments['canNextEpisode'] case final bool canNext) {
+          nextEpisodeControls.add(canNext);
+        }
+      }
       return true;
     });
   });
@@ -31,6 +43,7 @@ void main() {
     WidgetTester tester, {
     PlaybackContext? playback,
     List<MediaItem> episodes = const [],
+    Future<PlaybackEpisodeWindow> Function(MediaItem)? loadEpisodeWindow,
     Future<PlayerEpisode?> Function(BuildContext, MediaItem)? resolveEpisode,
   }) async {
     final platform = _TransportPlayer();
@@ -47,6 +60,7 @@ void main() {
           existingPlayer: player,
           playback: playback,
           episodes: episodes,
+          loadEpisodeWindow: loadEpisodeWindow,
           resolveEpisode: resolveEpisode,
         ),
       ),
@@ -104,6 +118,99 @@ void main() {
     expect(platform.state.playing, isTrue);
     expect(platform.state.position, const Duration(seconds: 5));
     expect(find.byType(PlayerScreen), findsOneWidget);
+    await closePlayer(tester);
+  }, skip: !Platform.isWindows);
+
+  testWidgets(
+    'the season finale retries an incomplete lookup and opens the next season',
+    (tester) async {
+      const finale = MediaItem(
+        id: 's1e8',
+        title: 'Season finale',
+        kind: ContentKind.episode,
+        parentId: 's1',
+        seasonNumber: 1,
+        episodeNumber: 8,
+      );
+      const premiere = MediaItem(
+        id: 's2e1',
+        title: 'Season premiere',
+        kind: ContentKind.episode,
+        parentId: 's2',
+        seasonNumber: 2,
+        episodeNumber: 1,
+      );
+      final catalog = Completer<PlaybackEpisodeWindow>();
+      var attempts = 0;
+      final db = _NoIoPlaybackDatabase();
+      PlaybackContext contextFor(MediaItem episode) => PlaybackContext(
+        db: db,
+        sourceId: 'synthetic',
+        kind: ContentKind.episode,
+        itemId: episode.id,
+      );
+      final platform = await openPlayer(
+        tester,
+        playback: contextFor(finale),
+        episodes: const [finale],
+        loadEpisodeWindow: (episode) async {
+          if (episode.id == premiere.id) {
+            return (episodes: const [premiere], incomplete: false);
+          }
+          if (++attempts == 1) return catalog.future;
+          return (episodes: const [finale, premiere], incomplete: false);
+        },
+        resolveEpisode: (_, episode) async => PlayerEpisode(
+          stream: StreamInfo(url: 'https://example.test/${episode.id}.mp4'),
+          item: episode,
+          playback: contextFor(episode),
+        ),
+      );
+      platform.progress(const Duration(seconds: 1));
+      await tester.pump();
+      platform.finish();
+      await tester.pump();
+      expect(platform.opened, isEmpty);
+
+      catalog.complete((episodes: const [finale], incomplete: true));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(platform.opened, ['https://example.test/s2e1.mp4']);
+      expect(nextEpisodeControls, containsAllInOrder([false, true, false]));
+      await closePlayer(tester);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  testWidgets('Windows app exit waits for the current episode checkpoint', (
+    tester,
+  ) async {
+    final db = _NoIoPlaybackDatabase();
+    final platform = await openPlayer(
+      tester,
+      playback: PlaybackContext(
+        db: db,
+        sourceId: 'synthetic',
+        kind: ContentKind.episode,
+        itemId: 'e1',
+      ),
+    );
+    await platform.seek(const Duration(seconds: 21));
+    final write = Completer<void>();
+    db.pendingWrite = write.future;
+    AppExitResponse? response;
+    final exiting = binding.handleRequestAppExit().then((value) {
+      response = value;
+    });
+    await tester.pump();
+    try {
+      expect(db.lastPosition, const Duration(seconds: 21));
+      expect(response, isNull);
+    } finally {
+      write.complete();
+      await exiting;
+    }
+    expect(response, AppExitResponse.exit);
     await closePlayer(tester);
   }, skip: !Platform.isWindows);
 
@@ -180,6 +287,23 @@ class _TransportPlayer extends PlatformPlayer {
 
   final commands = <String>[];
   final seeks = <Duration>[];
+  final opened = <String>[];
+
+  void progress(Duration position) {
+    state = state.copyWith(position: position);
+    positionController.add(position);
+  }
+
+  void finish() {
+    state = state.copyWith(completed: true, playing: false);
+    completedController.add(true);
+  }
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    opened.add((playable as Media).uri);
+    state = state.copyWith(completed: false, playing: play);
+  }
 
   @override
   Future<void> play() async {
@@ -218,6 +342,9 @@ class _TransportPlayer extends PlatformPlayer {
 }
 
 class _NoIoPlaybackDatabase implements AppDatabase {
+  Duration? lastPosition;
+  Future<void>? pendingWrite;
+
   @override
   Future<void> savePlaybackPosition(
     String sourceId,
@@ -225,7 +352,10 @@ class _NoIoPlaybackDatabase implements AppDatabase {
     String itemId, {
     required Duration position,
     required Duration duration,
-  }) async {}
+  }) async {
+    lastPosition = position;
+    await pendingWrite;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

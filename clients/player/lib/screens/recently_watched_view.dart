@@ -1,16 +1,23 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../data/app_database.dart';
 import '../data/library_repository.dart';
 import '../data/recently_watched_store.dart';
 import '../l10n/app_localizations.dart';
+import '../player/episode_navigation.dart';
 import '../sources/source.dart';
 import '../theme.dart';
 import '../widgets/app_appearance.dart';
 import '../widgets/focusable_card.dart';
 import '../widgets/image_utils.dart';
 
-typedef _RecentItem = ({Object item, String? seriesId, MediaItem? series});
+typedef _RecentItem = ({
+  Object item,
+  String? seriesId,
+  MediaItem? series,
+  PlaybackPosition? position,
+});
 
 class RecentlyWatchedView extends StatefulWidget {
   final LibraryRepository repo;
@@ -19,6 +26,7 @@ class RecentlyWatchedView extends StatefulWidget {
   final bool Function(MediaItem) mediaAllowed;
   final ValueChanged<Channel> onPlayChannel;
   final ValueChanged<MediaItem> onPlayMedia;
+  final ValueChanged<MediaItem> onContinueSeries;
 
   const RecentlyWatchedView({
     super.key,
@@ -28,6 +36,7 @@ class RecentlyWatchedView extends StatefulWidget {
     required this.mediaAllowed,
     required this.onPlayChannel,
     required this.onPlayMedia,
+    required this.onContinueSeries,
   });
 
   @override
@@ -36,6 +45,7 @@ class RecentlyWatchedView extends StatefulWidget {
 
 class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
   late Future<List<_RecentItem>> _items;
+  final _continuations = <String, Future<MediaItem?>>{};
 
   @override
   void initState() {
@@ -50,12 +60,14 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
     if (oldWidget.store != widget.store || oldWidget.repo != widget.repo) {
       oldWidget.store.removeListener(_reload);
       widget.store.addListener(_reload);
+      _continuations.clear();
       _items = _load();
     }
   }
 
   void _reload() {
     setState(() {
+      _continuations.clear();
       _items = _load();
     });
   }
@@ -114,6 +126,12 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
       seriesIds.values.toSet().toList(),
     );
     final seriesById = {for (final series in seriesItems) series.id: series};
+    final episodePositions = episodeParents.isEmpty
+        ? const <String, PlaybackPosition>{}
+        : await repo.db.readEpisodePlaybackPositions(
+            repo.source.id,
+            episodeParents.keys.toList(),
+          );
     return [
       for (final item in items)
         if (item is MediaItem && item.kind == ContentKind.episode)
@@ -121,9 +139,10 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
             item: item,
             seriesId: seriesIds[item.id],
             series: seriesById[seriesIds[item.id]],
+            position: episodePositions[item.id],
           )
         else
-          (item: item, seriesId: null, series: null),
+          (item: item, seriesId: null, series: null, position: null),
     ];
   }
 
@@ -210,6 +229,45 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
   );
 
   Widget _card(BuildContext context, _RecentItem entry, TextScaler scale) {
+    if (entry.item case final MediaItem episode
+        when entry.position?.isFinished == true) {
+      return FutureBuilder<MediaItem?>(
+        future: _continuations.putIfAbsent(episode.id, () async {
+          try {
+            final window = await loadPlaybackEpisodeWindow(
+              widget.repo,
+              episode,
+            );
+            return adjacentPlaybackEpisode(window.episodes, episode.id, 1);
+          } catch (_) {
+            return null;
+          }
+        }),
+        builder: (context, snapshot) {
+          final next = snapshot.data;
+          return _mediaCard(
+            context,
+            entry,
+            scale,
+            loadingContinuation:
+                snapshot.connectionState != ConnectionState.done,
+            continuation: next != null && widget.mediaAllowed(next)
+                ? next
+                : null,
+          );
+        },
+      );
+    }
+    return _mediaCard(context, entry, scale);
+  }
+
+  Widget _mediaCard(
+    BuildContext context,
+    _RecentItem entry,
+    TextScaler scale, {
+    MediaItem? continuation,
+    bool loadingContinuation = false,
+  }) {
     final item = entry.item;
     final channel = item is Channel ? item : null;
     final media = item is MediaItem ? item : null;
@@ -220,6 +278,17 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
         : media!.kind == ContentKind.movie
         ? tr('Movies')
         : tr('Series');
+    final subtitle = loadingContinuation
+        ? tr('Loading')
+        : continuation != null
+        ? tr('Continue watching {episode}', {
+            'episode': _episodeLabel(continuation),
+          })
+        : entry.series == null
+        ? label
+        : entry.position != null && !entry.position!.isFinished
+        ? tr('Resume {episode}', {'episode': _episodeLabel(media!)})
+        : media!.title;
     final icon = channel != null
         ? Icons.live_tv_rounded
         : media!.kind == ContentKind.movie
@@ -234,12 +303,19 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
         'recent-${channel != null ? 'live' : media!.kind.name}-${channel?.id ?? media!.id}',
       ),
       centerOnFocus: false,
-      semanticsLabel: entry.series == null
+      enabled: !loadingContinuation,
+      semanticsLabel: entry.series == null && continuation == null
           ? '$label: $title'
-          : '$label: $title, ${media!.title}',
-      onTap: () => channel != null
-          ? widget.onPlayChannel(channel)
-          : widget.onPlayMedia(media!),
+          : '$label: $title, $subtitle',
+      onTap: () {
+        if (channel != null) {
+          widget.onPlayChannel(channel);
+        } else if (continuation != null && widget.mediaAllowed(continuation)) {
+          widget.onContinueSeries(continuation);
+        } else {
+          widget.onPlayMedia(media!);
+        }
+      },
       child: Padding(
         padding: const EdgeInsets.all(8),
         child: Column(
@@ -277,8 +353,8 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
             ),
             const SizedBox(height: 4),
             Text(
-              entry.series == null ? label : media!.title,
-              maxLines: 1,
+              subtitle,
+              maxLines: continuation == null ? 1 : 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11, color: AppColors.textLo),
             ),
@@ -287,4 +363,12 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
       ),
     );
   }
+
+  String _episodeLabel(MediaItem episode) =>
+      episode.seasonNumber != null && episode.episodeNumber != null
+      ? tr('S{season}E{episode}', {
+          'season': episode.seasonNumber!,
+          'episode': episode.episodeNumber!,
+        })
+      : episode.title;
 }

@@ -17,6 +17,22 @@
   var core = window.TVBroCanonical, uiLanguage = "en", staticUi = [];
   var canonicalMessages = JSON.parse(core.translationCatalog()), trustedUiKeys = Object.create(null);
   var uiMessages = {
+    '7-day free trial': '7-dniowy okres próbny',
+    'Try TVBro Premium': 'Wypróbuj TVBro Premium',
+    'Your progress in the cloud': 'Twój postęp w chmurze',
+    'Pick up where you left off': 'Wróć tam, gdzie skończyłeś',
+    'Keep favorite channels handy': 'Ulubione kanały pod ręką',
+    'Phone': 'Telefon',
+    'Live sports': 'Sport na żywo',
+    'Movie night': 'Kino wieczorem',
+    'Premium benefits': 'Korzyści TVBro Premium',
+    'TVBro Premium QR code': 'Kod QR do TVBro Premium',
+    'I already have access': 'Mam już dostęp',
+    'Enable TVBro Premium for this device in the panel under Devices.': 'Włącz TVBro Premium dla tego telewizora w sekcji Urządzenia w panelu.',
+    'TVBro Premium is active on this device.': 'TVBro Premium jest aktywne na tym urządzeniu.',
+    'TVBro Premium is not active on this device yet.': 'TVBro Premium nie jest jeszcze aktywne na tym urządzeniu.',
+    'Could not refresh access. Try again.': 'Nie udało się odświeżyć dostępu. Spróbuj ponownie.',
+    'If you activated TVBro Premium on this device, check access and return to playback.': 'Jeśli TVBro Premium jest aktywne na tym urządzeniu, sprawdź dostęp i wróć do oglądania.',
     "Cancelled.": "Anulowano.",
     "Could not perform this action.": "Nie udało się wykonać czynności.",
     "Details from your provider.": "Dane od dostawcy.",
@@ -40,17 +56,11 @@
     "Advanced settings": "Ustawienia zaawansowane",
     "Automatic sync": "Automatyczna synchronizacja",
     "Automatic sync requires Supporter on this device.": "Automatyczna synchronizacja wymaga Supportera na tym urządzeniu.",
-    "What Supporter unlocks": "Co odblokowuje Supporter",
-    "Save and manage your favorite channels, movies and series.": "Zapisywanie i zarządzanie ulubionymi kanałami, filmami i serialami.",
-    "Automatically sync your profile, settings and favorites across linked devices.": "Automatyczna synchronizacja profilu, ustawień i ulubionych między połączonymi urządzeniami.",
-    "Resume movies and series from your saved position.": "Wznawianie filmów i seriali od zapisanego miejsca.",
-    "Your saved favorites will be available when you activate Supporter.": "Zapisane ulubione będą dostępne po aktywacji Supportera.",
-    "Unlock Supporter": "Odblokuj Supportera",
     "Refresh access": "Odśwież dostęp",
-    "Scan to open the Supporter plans. After purchase, assign a place to this TV under Devices and refresh access here.": "Zeskanuj kod, aby otworzyć ofertę Supportera. Po zakupie przypisz miejsce do tego telewizora w zakładce Urządzenia i odśwież tutaj dostęp.",
-    "Supporter plans QR code": "Kod QR do oferty Supportera",
-    "Supporter is not active on this device yet.": "Supporter nie jest jeszcze aktywny na tym urządzeniu.",
-    "Could not refresh Supporter access. Try again.": "Nie udało się odświeżyć dostępu Supporter. Spróbuj ponownie.",
+    "Scan to open the TVBro Premium plans. After purchase, assign a place to this TV under Devices and refresh access here.": "Zeskanuj kod, aby otworzyć ofertę TVBro Premium. Po zakupie przypisz miejsce do tego telewizora w zakładce Urządzenia i odśwież tutaj dostęp.",
+    "Assign a place to this device in the panel, then refresh access.": "Przypisz miejsce do tego urządzenia w panelu, a następnie odśwież dostęp.",
+    "After 7 days, the trial becomes a paid annual subscription.": "Po 7 dniach okres próbny przejdzie w płatną subskrypcję roczną.",
+    "Sign in with the account linked to this TV.": "Zaloguj się na konto połączone z tym telewizorem.",
     "Download this profile?": "Pobrać ten profil?",
     "Download playlists, favorites and settings from “{profile}” to this device.": "Pobierz playlisty, ulubione i ustawienia z profilu „{profile}” na to urządzenie.",
     "Downloaded “{profile}” from the panel.": "Pobrano profil „{profile}” z panelu.",
@@ -340,7 +350,7 @@
     pairingPaired: false, pairingBusy: false, pairingDownloading: false, pairingRequest: 0,
     pairingExpiresAt: 0, pairingRetryAt: 0, pairingQrLink: '', pairingQrData: '', pairingStage: '',
     languageSelected: false, languageCode: 'en', languages: [], languageReturn: false,
-    languagePrevious: 'en', languageSaving: false
+    languagePrevious: 'en', languageSaving: false, trialRequest: 0, trialShown: false
   };
   var fieldInputs = {}, dialogs = [], hideTimer = null, searchTimer = null, editableSequence = 0;
   var mediaSearchTimer = null, returnFocus = null, pairingTimer = null;
@@ -671,7 +681,11 @@
   function dialog(title, wide, onCancel) {
     stopSeekHold();
     cancelPlayerZap();
-    var layer = byId('modal-layer'); if (dialogs.length) dialogs[dialogs.length - 1].node.hidden = true;
+    var layer = byId('modal-layer'), previous = dialogs[dialogs.length - 1];
+    if (previous) {
+      previous.node.hidden = true;
+      if (previous.resetPremiumCarousel) previous.resetPremiumCarousel();
+    }
     var styled = view.player || ['home', 'language', 'profile-location', 'profiles', 'setup', 'sources', 'settings', 'pairing'].indexOf(view.screen) >= 0;
     var settings = view.screen === 'settings';
     var node = element('section', 'dialog' + (wide ? ' dialog-wide' : '') + (styled ? ' app-dialog' : '') + (settings ? ' settings-dialog' : ''));
@@ -689,9 +703,15 @@
   function closeDialog(cancel, expected) {
     if (!dialogs.length || expected && dialogs[dialogs.length - 1] !== expected) return;
     var record = dialogs.pop(), inputs = record.node.querySelectorAll('input'); record.closed = true;
+    if (record.disposePremiumCarousel) record.disposePremiumCarousel();
+    if (record.homePremium && !dialogs.some(function (open) { return open.homePremium; })) document.body.classList.remove('home-premium-open');
     for (var i = 0; i < inputs.length; i++) inputs[i].value = '';
     record.node.parentNode.removeChild(record.node);
-    if (dialogs.length) dialogs[dialogs.length - 1].node.hidden = false; else {
+    var previous = dialogs[dialogs.length - 1];
+    if (previous) {
+      previous.node.hidden = false;
+      if (previous.resetPremiumCarousel) previous.resetPremiumCarousel();
+    } else {
       var layer = byId('modal-layer'); layer.hidden = true; layer.classList.remove('settings-modal'); document.body.classList.remove('dialog-open');
       if (view.screen === 'settings') byId('settings-view').setAttribute('aria-hidden', 'false');
     }
@@ -818,6 +838,9 @@
     dialogButton(record, t("Back"), function () { closeDialog(true); }); focus(settings && selectedButton || list.querySelector('button') || record.actions.firstChild);
   }
   function showScreen(name, target) {
+    if (view.screen === 'home' && name !== 'home') {
+      while (dialogs.length && dialogs[dialogs.length - 1].homePremium) closeDialog(false);
+    }
     if (suspendedDetails && name !== suspendedDetails.screen) discardDetails();
     cancelPlayerZap();
     cancelPreviewIdleTimer();
@@ -1447,10 +1470,12 @@
   }
   function showHome(focusId) {
     if (!view.source) { showSources(); return; }
+    byId('home-trial').hidden = true;
     showScreen('home'); text(byId('home-source'), sourceName(view.source));
     renderHistory(byId('home-history-list'), view.history); byId('home-history').hidden = !view.history.length;
     query('history.list').then(function (data) { view.history = array(data); if (view.screen === 'home') { renderHistory(byId('home-history-list'), view.history); byId('home-history').hidden = !view.history.length; } }).catch(report);
     focus(byId(focusId || 'home-live'));
+    refreshHomeTrial(false);
   }
   function showLive() {
     if (!view.source || view.screen === 'catalog') return;
@@ -1703,20 +1728,13 @@
     if (playerStart && playerStart.key === key && playerStart.request === view.playbackRequest) return playerStart.promise;
     var request = ++view.playbackRequest; if (!view.player) returnFocus = document.activeElement;
     episodeNavigation = null; completedEpisodeRequest = null;
-    view.episodes = null;
+    var parent = args.item && args.item.kind === 'episode' && view.episodes && view.episodes.sourceId === sourceId &&
+      view.episodes.parent.id === args.item.parentId ? view.episodes.parent : null;
+    if (!parent) view.episodes = null;
     var start = { key: key, request: request }; playerStart = start;
     playerContent = { args: Object.assign({}, args, { sourceId: sourceId }), profileId: view.profile && view.profile.id, request: request };
     view.channel = args.channel || null; view.item = args.item || null; view.sourceId = sourceId;
     renderEpisodeControls();
-    if (args.item && args.item.kind === 'episode') {
-      query('media.episodes', {item:args.item}).then(function (navigation) {
-        if (request !== view.playbackRequest || !view.player || view.sourceId !== sourceId) return;
-        episodeNavigation = navigation;
-        if (navigation.parent) view.episodes = {parent:navigation.parent,sourceId:sourceId};
-        renderEpisodeControls();
-        if (view.playingState && view.playingState.completed) advanceCompletedEpisode(view.playingState);
-      }).catch(function () { if (request === view.playbackRequest) renderEpisodeControls(); });
-    }
     view.player = true; view.playerReady = false; view.playerOrigin = view.screen; byId('player-view').hidden = false; byId('player-view').setAttribute('aria-busy', 'true');
     nativeRect(fullRect()); document.body.classList.add('player-open'); document.body.classList.remove('preview-open');
     text(byId('player-title'), args.channel ? args.channel.name : args.item.title); text(byId('player-status'), t("Loading stream…"));
@@ -1736,6 +1754,15 @@
           loadSelectedChannelGuide(args.channel, sourceId, request);
         }
         view.playerReady = true; byId('player-view').setAttribute('aria-busy', 'false'); updatePlayer(platform.getState());
+        if (args.item && args.item.kind === 'episode') {
+          query('media.episodes', {item:args.item,parent:parent,sourceId:sourceId}).then(function (navigation) {
+            if (request !== view.playbackRequest || !view.player || view.sourceId !== sourceId) return;
+            episodeNavigation = navigation;
+            if (navigation.parent) view.episodes = {parent:navigation.parent,sourceId:sourceId};
+            renderEpisodeControls();
+            if (view.playingState && view.playingState.completed) advanceCompletedEpisode(view.playingState);
+          }).catch(function () { if (request === view.playbackRequest) renderEpisodeControls(); });
+        }
       });
     }).catch(function (error) { if (request === view.playbackRequest) { byId('player-view').setAttribute('aria-busy', 'false'); text(byId('player-status'), message(error, t("Could not start playback."))); showChrome(true); } }).then(function () { if (playerStart === start) playerStart = null; });
     return start.promise;
@@ -2963,7 +2990,7 @@
     if (error && error.code === 'favorite_supporter_required') {
       var request = view.request;
       return query('settings.get').then(function (data) {
-        if (request === view.request && (!record || !record.closed)) supporterDialog(data.supporterUrl, onAllowed);
+        if (request === view.request && (!record || !record.closed)) supporterDialog(data.supporterUrl, onAllowed, 'favorites');
       }).catch(report);
     }
     if (record) text(record.error, message(error, t('Could not update favorites.'))); else report(error);
@@ -3265,7 +3292,7 @@
       var pairing = settingRow(profiles, 'cloud', '⇅', t('TVBro account'), null, function () { showPairing(false, 'settings'); });
       pairing.id = 'settings-pairing';
       if (autoSync && data.autoSyncAllowed) addSettingField(profiles, autoSync);
-      else if (autoSync) settingRow(profiles, autoSync.key, '⇅', t('Automatic sync'), 'Supporter', function () {
+      else if (autoSync) settingRow(profiles, autoSync.key, '⇅', t('Automatic sync'), 'TVBro Premium', function () {
         supporterDialog(data.supporterUrl, function (updated) { renderSettings(updated, 'autoCloudSync'); });
       });
     }
@@ -3302,26 +3329,195 @@
   }
   function supporterQr(purchaseUrl, existing) {
     var purchase = element('div');
-    purchase.appendChild(element('p', '', t(existing ? 'Assign an existing Supporter place to this device in the panel, then refresh access.'
-      : 'Scan to open the Supporter plans. After purchase, assign a place to this TV under Devices and refresh access here.')));
+    purchase.appendChild(element('p', '', t(existing ? 'Assign a place to this device in the panel, then refresh access.'
+      : 'Scan to open the TVBro Premium plans. After purchase, assign a place to this TV under Devices and refresh access here.')));
     var qrData;
     try { qrData = core.pairingQrDataUri(purchaseUrl); } catch (_) {}
     if (qrData) {
       var qr = element('img', 'pairing-qr supporter-qr');
-      qr.alt = t(existing ? 'Account panel QR code' : 'Supporter plans QR code'); qr.src = qrData; purchase.appendChild(qr);
+      qr.alt = t(existing ? 'Account panel QR code' : 'TVBro Premium QR code'); qr.src = qrData; purchase.appendChild(qr);
     }
     purchase.appendChild(element('p', 'muted supporter-purchase-url', purchaseUrl));
     return purchase;
   }
+  function readTrialOffer() {
+    var request = ++view.trialRequest, tile = byId('home-trial');
+    function current() { return request === view.trialRequest && view.screen === 'home' && !view.player; }
+    function updateTile(available) {
+      tile.hidden = !available;
+      if (!available && document.activeElement === tile) focus(byId('home-live'));
+    }
+    return query('supporter.trial', {language:uiLanguage}).then(function (offer) {
+      if (!current()) return null;
+      updateTile(!!offer.url);
+      return offer;
+    }, function (error) {
+      if (current()) updateTile(false);
+      throw error;
+    });
+  }
+  function refreshHomeTrial(manual) {
+    if (!cap('supporterTrial') || view.screen !== 'home' || view.busy || view.player || document.hidden || dialogs.length) return;
+    return readTrialOffer().then(function (offer) {
+      if (!offer || !offer.url || view.busy || document.hidden || dialogs.length || !manual && (offer.shown || view.trialShown)) return;
+      showTrialDialog(offer);
+      if (!offer.shown && !view.trialShown) {
+        view.trialShown = true;
+        query('supporter.trialSeen').catch(function () {});
+      }
+    }).catch(function () {});
+  }
+  function stylePremiumDialog(record) {
+    record.node.classList.add('premium-dialog');
+    var close = button('×', 'button premium-close', function () { closeDialog(false, record); });
+    close.setAttribute('aria-label', t('Close'));
+    record.node.appendChild(close);
+  }
+  function renderPremiumPreview(record, initial) {
+    stylePremiumDialog(record);
+    var templates = byId('premium-preview-templates'), layout = element('div', 'premium-preview');
+    var preview = element('div', 'premium-example'), choices = element('div', 'premium-benefits');
+    choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', t('Premium benefits'));
+    var benefits = ['cloud'];
+    if (cap('resume')) benefits.push('resume');
+    if (cap('favorites')) benefits.push('favorites');
+    benefits.push('support');
+    var selected, timer, motion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+    var buttons = benefits.map(function (id, index) {
+      var choice = button('', 'button premium-benefit', function () { select(index, true); });
+      choice.appendChild(templates.querySelector('[data-premium-label="' + id + '"]').cloneNode(true));
+      choices.appendChild(choice);
+      return choice;
+    });
+    function select(index, manual) {
+      selected = index;
+      preview.setAttribute('aria-live', manual ? 'polite' : 'off');
+      clear(preview);
+      var example = templates.querySelector('[data-premium-example="' + benefits[index] + '"]').cloneNode(true);
+      if (benefits[index] === 'resume') {
+        text(example.querySelector('[data-premium-episode]'), t('Episode {number}', {number:3}));
+        text(example.querySelector('[data-premium-resume]'), t('Resume from {position}', {position:'24:10'}));
+      }
+      preview.appendChild(example);
+      buttons.forEach(function (choice, i) { choice.setAttribute('aria-pressed', i === index ? 'true' : 'false'); });
+      resetTimer();
+    }
+    function resetTimer() {
+      window.clearTimeout(timer);
+      if (record.closed || record.node.hidden || document.hidden || motion && motion.matches) return;
+      timer = window.setTimeout(function () {
+        if (!motion || !motion.matches) select((selected + 1) % benefits.length, false);
+      }, 5000);
+    }
+    record.resetPremiumCarousel = resetTimer;
+    record.disposePremiumCarousel = function () {
+      window.clearTimeout(timer);
+      if (motion && motion.removeListener) motion.removeListener(resetTimer);
+    };
+    if (motion && motion.addListener) motion.addListener(resetTimer);
+    layout.appendChild(preview); layout.appendChild(choices); record.body.appendChild(layout);
+    select(Math.max(0, benefits.indexOf(initial)), false);
+  }
+  function trialTerms(offer) {
+    var price;
+    if (offer.annualNetMinor) {
+      var amount = offer.annualNetMinor / 100;
+      try { price = new Intl.NumberFormat(uiLanguage, {style:'currency', currency:'PLN'}).format(amount); }
+      catch (_) { price = amount.toFixed(2) + ' PLN'; }
+    }
+    return price
+      ? t('After 7 days, from {price} net per year for 5 devices.', {price:price})
+      : t('After 7 days, the trial becomes a paid annual subscription.');
+  }
+  function showTrialDialog(offer, initial) {
+    var record = dialog('TVBro Premium');
+    record.homePremium = view.screen === 'home';
+    if (record.homePremium) document.body.classList.add('home-premium-open');
+    renderPremiumPreview(record, initial);
+    record.node.insertBefore(element('p', 'premium-subtitle', t('7-day free trial')), record.body);
+    record.body.appendChild(element('p', 'premium-terms', trialTerms(offer)));
+    dialogButton(record, t('Not now'), function () { closeDialog(false, record); });
+    focus(dialogButton(record, t('Start free trial'), function () { openTrialCheckout(offer, record); }, true));
+  }
+  function openTrialCheckout(offer, parent) {
+    var record = dialog('TVBro Premium');
+    record.homePremium = parent.homePremium;
+    stylePremiumDialog(record);
+    record.node.classList.add('premium-checkout');
+    record.node.insertBefore(element('p', 'premium-subtitle', t('7-day free trial')), record.body);
+    record.error.setAttribute('role', 'status');
+    var layout = element('div', 'trial-checkout-layout'), summary = element('div', 'trial-checkout-summary');
+    var activation = element('div', 'trial-activation'), qrData, browser, canOpen = cap('supporterTrialBrowser');
+    summary.appendChild(element('h3', '', t('Complete in Stripe')));
+    if (canOpen) summary.appendChild(element('p', 'trial-checkout-intro', t('Scan the code with your phone or open the payment page in a browser.')));
+    summary.appendChild(element('p', 'premium-terms', trialTerms(offer)));
+    summary.appendChild(element('p', 'premium-terms', t('Stripe shows the total including applicable tax before you confirm.')));
+    summary.appendChild(element('p', 'premium-terms', t('Card required. The subscription renews automatically after the trial. Cancel before it ends to avoid being charged.')));
+    if (canOpen) {
+      browser = button(t('Open in browser'), 'button button-primary trial-browser', function () {
+        if (record.launching) return;
+        record.launching = true;
+        text(record.error, '');
+        query('supporter.trialOpen', {language:uiLanguage}).catch(function () {
+          if (!record.closed) text(record.error, t('Could not open the browser. Scan the code or enter the address on your phone.'));
+        }).then(function () { record.launching = false; });
+      });
+      record.trialBrowser = browser;
+      summary.appendChild(browser);
+    }
+    activation.appendChild(element('h3', '', t('Scan with your phone')));
+    try { qrData = core.pairingQrDataUri(offer.url); } catch (_) {}
+    if (qrData) {
+      var qr = element('img', 'trial-qr'); qr.src = qrData; qr.alt = t('TVBro Premium QR code'); activation.appendChild(qr);
+    }
+    activation.appendChild(element('p', 'trial-url', offer.url));
+    activation.appendChild(element('p', '', t('Sign in with the account linked to this TV.') + ' ' + t('Enable TVBro Premium for this device in the panel under Devices.')));
+    layout.appendChild(summary); layout.appendChild(activation); record.body.appendChild(layout);
+    dialogButton(record, t('Back to the offer'), function () { closeDialog(false, record); });
+    var refresh = dialogButton(record, t('Refresh access'), function () {
+      if (record.refreshing) return;
+      record.refreshing = true;
+      text(record.error, '');
+      var access = view.screen === 'home' ? readTrialOffer() : query('supporter.trial', {language:uiLanguage});
+      access.then(function (updated) {
+        if (dialogs[dialogs.length - 1] !== record || !updated) return;
+        if (updated.active || !updated.url) {
+          closeDialog(false, record); closeDialog(false, parent);
+          status(t(updated.active ? 'TVBro Premium is active on this device.' : updated.hasPlaces
+            ? 'Enable TVBro Premium for this device in the panel under Devices.'
+            : 'The free trial is currently unavailable.'));
+        } else text(record.error, t('TVBro Premium is not active on this device yet.'));
+      }).catch(function () {
+        if (!record.closed) text(record.error, t('Could not check access. Check your connection and try again.'));
+      }).then(function () { record.refreshing = false; });
+    });
+    focus(browser || refresh);
+  }
   function openSupporterQr(purchaseUrl, existing) {
-    var record = dialog(existing ? t('Manage existing access') : 'TVBro Supporter');
+    var record = dialog(existing ? t('Manage existing access') : 'TVBro Premium');
     record.body.appendChild(supporterQr(existing ? purchaseUrl.replace(/\?billing=1$/, '') : purchaseUrl, existing));
     focus(dialogButton(record, t('Back'), function () { closeDialog(false, record); }));
   }
+  function openPremiumPlans(record, purchaseUrl, initial) {
+    if (!cap('supporterTrial')) { openSupporterQr(purchaseUrl); return; }
+    if (record.openingOffer) return;
+    record.openingOffer = true;
+    text(record.error, t('Checking…'));
+    query('supporter.trial', {language:uiLanguage}).catch(function () { return null; }).then(function (offer) {
+      record.openingOffer = false;
+      if (record.closed) return;
+      text(record.error, '');
+      if (dialogs[dialogs.length - 1] !== record) return;
+      if (offer && offer.url) showTrialDialog(offer, initial);
+      else if (offer && (offer.active || offer.hasPlaces)) openSupporterQr(purchaseUrl, true);
+      else openSupporterQr(purchaseUrl);
+    });
+  }
   function resumeSupporterDialog(item, resume, purchaseUrl, refreshAccess, start) {
-    var position = time(resume.position), record = dialog(t('Resume from {position}', {position:position}));
+    var position = time(resume.position), record = dialog('TVBro Premium');
     record.node.classList.add('resume-supporter-dialog');
-    record.node.insertBefore(element('p', 'resume-supporter-brand', 'TVBro Supporter'), record.node.firstChild);
+    record.error.setAttribute('role', 'status');
+    renderPremiumPreview(record, 'resume');
     record.body.appendChild(element('p', '', t('Continue watching “{title}”.', {title:item.title})));
     if (resume.duration > 0) {
       var total = time(resume.duration), progress = element('progress', 'resume-supporter-progress');
@@ -3333,18 +3529,11 @@
       labels.appendChild(element('span', '', position)); labels.appendChild(element('span', '', total));
       record.body.appendChild(labels);
     }
-    record.body.appendChild(element('p', 'muted', t('Supporter also includes profile and favorites sync and recurring recordings on supported devices.')));
-    if (purchaseUrl) {
-      var price = element('p', 'resume-supporter-price');
-      price.appendChild(element('strong', '', t('5 devices · PLN 24.99/year')));
-      price.appendChild(element('span', 'muted', t('Plus applicable tax')));
-      record.body.appendChild(price);
-      dialogButton(record, t('See offer'), function () { openSupporterQr(purchaseUrl); }, true);
-    }
+    if (purchaseUrl) dialogButton(record, t('See offer'), function () { openPremiumPlans(record, purchaseUrl, 'resume'); }, true);
     var beginning = dialogButton(record, t('Watch from beginning'), function () { closeDialog(false, record); start('beginning'); });
-    dialogButton(record, t('I already have Supporter'), function () {
-      var access = dialog(t('Check Supporter access'));
-      access.body.appendChild(element('p', 'muted', t('If you activated Supporter on this device, check access and return to the movie.')));
+    dialogButton(record, t('I already have access'), function () {
+      var access = dialog(t('Check access'));
+      access.body.appendChild(element('p', 'muted', t('If you activated TVBro Premium on this device, check access and return to playback.')));
       access.error.setAttribute('role', 'status');
       var refresh = dialogButton(access, t('Check access'), function () {
         if (access.saving) return;
@@ -3355,44 +3544,35 @@
           if (dialogs[dialogs.length - 1] !== access) { text(access.error, ''); return; }
           if (updated && updated.allowed === true) {
             closeDialog(false, access); closeDialog(false, record); start(updated.position > 0 ? 'resume' : 'beginning');
-          } else text(access.error, t('Supporter is not active on this device yet.'));
+          } else text(access.error, t('TVBro Premium is not active on this device yet.'));
         }).catch(function () {
-          if (!access.closed) text(access.error, t('Could not refresh Supporter access. Try again.'));
+          if (!access.closed) text(access.error, t('Could not refresh access. Try again.'));
         }).then(function () { access.saving = false; });
       }, true);
       if (purchaseUrl) dialogButton(access, t('Manage existing access'), function () { openSupporterQr(purchaseUrl, true); });
       dialogButton(access, t('Back to options'), function () { closeDialog(false, access); focus(beginning); });
       focus(refresh);
     });
-    dialogButton(record, t('Close'), function () { closeDialog(false, record); });
     focus(beginning);
   }
-  function supporterDialog(purchaseUrl, onAllowed) {
+  function supporterDialog(purchaseUrl, onAllowed, initial) {
     if (dialogs.some(function (open) { return open.supporter; })) return;
-    var record = dialog(t('What Supporter unlocks'));
+    var record = dialog('TVBro Premium');
     record.supporter = true;
-    record.body.appendChild(element('p', '', t('Save and manage your favorite channels, movies and series.')));
-    record.body.appendChild(element('p', '', t('Automatically sync your profile, settings and favorites across linked devices.')));
-    record.body.appendChild(element('p', '', t('Resume movies and series from your saved position.')));
-    record.body.appendChild(element('p', 'muted', t('Your saved favorites will be available when you activate Supporter.')));
-    var purchase;
-    if (purchaseUrl) dialogButton(record, t('Unlock Supporter'), function () {
-      if (purchase) return;
-      purchase = supporterQr(purchaseUrl);
-      record.body.appendChild(purchase);
-      focus(refresh);
-    }, true);
-    var refresh = dialogButton(record, t('Refresh access'), function () {
+    record.error.setAttribute('role', 'status');
+    renderPremiumPreview(record, initial || 'cloud');
+    if (purchaseUrl) dialogButton(record, t('See offer'), function () { openPremiumPlans(record, purchaseUrl, initial); }, true);
+    dialogButton(record, t('Refresh access'), function () {
       if (record.saving) return;
       record.saving = true;
       query('settings.get', {refreshSupporter:true}).then(function (updated) {
-        if (record.closed) return;
+        if (dialogs[dialogs.length - 1] !== record) return;
         if (updated.autoSyncAllowed) {
           closeDialog(false, record);
           if (onAllowed) onAllowed(updated);
-        } else text(record.error, t('Supporter is not active on this device yet.'));
+        } else text(record.error, t('TVBro Premium is not active on this device yet.'));
       }).catch(function () {
-        if (!record.closed) text(record.error, t('Could not refresh Supporter access. Try again.'));
+        if (!record.closed) text(record.error, t('Could not refresh access. Try again.'));
       }).then(function () { record.saving = false; });
     });
     dialogButton(record, t('Back'), function () { closeDialog(false, record); });
@@ -3783,7 +3963,9 @@
     if (rawKey === 8 && editable && !active.readOnly && (key === 8 || active.value)) return;
     if (seekHold && seekHold.key !== key) stopSeekHold();
     var isBack = key === 10009 || key === 27 || key === 8 || key === 65385 && editable && !active.readOnly;
-    if (event.repeat && (isBack || view.screen === 'settings' && (key === 13 || key === 65376))) {
+    var topDialog = dialogs[dialogs.length - 1];
+    if (event.repeat && (isBack || (key === 13 || key === 65376) &&
+        (view.screen === 'settings' || topDialog && topDialog.trialBrowser === active))) {
       event.preventDefault(); return;
     }
     if (editable && !active.readOnly && !(view.screen === 'settings' && key === 9)) {
@@ -3815,7 +3997,7 @@
       if (key === 37 || key === 39) { event.preventDefault(); adjustScrub(key === 37 ? -10 : 10); return; }
       if (key === 13 || key === 65376) { event.preventDefault(); if (!event.repeat) commitScrub(); return; }
     }
-    var channelPanel = dialogs[dialogs.length - 1];
+    var channelPanel = topDialog;
     if (channelPanel && !channelPanel.followsPlayback) channelPanel = null;
     if (!dialogs.length && view.player && key === 457) { event.preventDefault(); if (!event.repeat) { showChrome(true); focus(byId('play-pause')); } return; }
     if (view.player && playerChannels().length && (key === 458 || key === 10073) && (!dialogs.length || dialogs[dialogs.length - 1].playerChannels)) {
@@ -3886,16 +4068,19 @@
   document.addEventListener('scroll', scheduleArtwork, true); document.addEventListener('focusin', scheduleArtwork);
   document.addEventListener('visibilitychange', function () {
     stopPairingWatch();
+    var record = dialogs[dialogs.length - 1];
+    if (record && record.resetPremiumCarousel) record.resetPremiumCarousel();
     if (document.hidden) { stopSeekHold(); cancelPlayerZap(); window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null; }
     resetPreviewIdleTimer();
     if (!document.hidden) scheduleArtwork();
     if (!document.hidden && view.screen === 'pairing' && !view.pairingBusy && !dialogs.length) pairingAction('get');
-    if (!document.hidden) refreshProfileListing();
+    if (!document.hidden) { refreshProfileListing(); refreshHomeTrial(false); }
   });
-  window.addEventListener('online', refreshProfileListing);
+  window.addEventListener('online', function () { refreshProfileListing(); refreshHomeTrial(false); });
   window.addEventListener('pagehide', function () { stopPairingWatch(); cancelPreviewIdleTimer(); cancelPlayerZap(); window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null; });
   document.addEventListener('blur', function (event) { if (event.target.hasAttribute && event.target.hasAttribute('data-editable')) { event.target.readOnly = true; event.target.classList.remove('is-editing'); } }, true);
   bind('show-home', function () { showHome(view.screen === 'media' ? 'home-' + view.mediaKind : 'home-live'); }); bind('show-sources', showSources); bind('show-settings', openSettings); bind('settings-back', leaveSettings);
+  bind('home-trial', function () { refreshHomeTrial(true); });
   bind('language-continue', function () { saveLanguage(uiLanguage); }); bind('language-back', leaveLanguage);
   bind('profile-location-local', function () { profileForm(null); });
   bind('profile-location-cloud', function () { showPairing(true, 'profile-location'); });

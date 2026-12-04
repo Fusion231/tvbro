@@ -1023,6 +1023,32 @@ test('selecting A then the already playing B cancels the pending A identity',asy
   assert.equal(kit.calls.open.length,before);assert.match(kit.calls.open.at(-1).stream.url,/\/500\.mp4$/);
 });
 
+test('playback finds both adjacent episodes when the selected season was evicted',async()=>{
+  const kit=harness(url=>url.searchParams.get('action')==='get_series_info' ? {
+    info:{},seasons:[{season_number:1}],episodes:{1:[
+      {id:901,title:'First',episode_num:1},
+      {id:902,title:'Second',episode_num:2},
+      {id:903,title:'Third',episode_num:3}
+    ]}
+  } : xtreamRoute(url));
+  await kit.api.dispose();
+  let engine;
+  kit.options.createSource=(...args)=>(engine=kit.core.createSource(...args));
+  kit.api=createLibrary(kit.options);
+  const sourceId='selected-season';
+  await profile(kit,'Selected season');
+  await source(kit,{id:sourceId,kind:'xtream',label:'Series',fields:{host:'https://selected-season.fixture',username:'fixture',password:'fixture'},settings:{}});
+  await kit.api.query('sources.load',{id:sourceId});
+  const [series]=(await kit.api.query('catalog.items',{kind:'series'})).items;
+  const [parent]=(await kit.api.query('media.children',{item:series})).items;
+  const [,item]=(await kit.api.query('media.children',{item:parent})).items;
+  await engine.invoke('invalidate','{}');
+
+  const navigation=await kit.api.query('media.episodes',{item,parent,sourceId});
+  assert.equal(navigation.previous?.id,'901');
+  assert.equal(navigation.next?.id,'903');
+});
+
 test('canonical episode context cannot repopulate children after catalogue invalidation',async()=>{
   const real=modules();
   const engine=real.core.createSource(JSON.stringify({id:'generation',kind:'xtream',label:'Generation',fields:{host:'https://episode-generation.fixture',username:'fixture',password:'fixture'},settings:{}}),async raw=>{
@@ -1094,6 +1120,20 @@ test('favorites/history/resume use actual persistence and original supporter/pos
   kit.progress(96,100);await kit.api.query('playback.stop');
   assert.equal((await kit.api.query('resume.get',{sourceId:'vod',item:kit.movie})).position,0);
   assert.equal((await kit.api.query('history.list')).items.length,1);
+});
+
+test('the first valid episode checkpoint survives an app restart without stop',async()=>{
+  const kit=await vodHarness();
+  const item={id:'901',kind:'episode',title:'Pilot',extra:{}};
+  await kit.api.query('playback.play',{item});
+  await kit.api.query('history.list');
+  await kit.api.onState(kit.options.getState());
+  kit.progress(12,100);
+  await kit.api.onState(kit.options.getState());
+
+  const store=createStore({tizen:kit.options.tizen});
+  const restarted=createLibrary({...kit.options,userState:createUserState({store}),sourceStore:store});
+  assert.equal((await restarted.query('resume.get',{item,sourceId:'vod'})).position,12);
 });
 
 test('ready playback and fullscreen reuse do not wait for history; stop flushes it',async()=>{
@@ -1691,6 +1731,30 @@ test('cloud live favorite placeholders remain channels through playback/history/
   assert.equal(history.item,null);assert.equal(history.channel.id,'999');
   const positions=JSON.parse(kit.userState.get('samsung_playback_positions_v1')||'{}');
   for(const rows of Object.values(positions))assert.deepEqual(Object.keys(rows),[]);
+});
+
+test('startup sync sends the episode checkpoint left in the outbox before restart',async t=>{
+  const kit=harness(xtreamRoute),cloud=await attachCloud(kit);
+  cloud.sources=[{id:remoteSource,kind:'xtream',label:'Cloud',fields:{host:'https://cloud-provider.fixture'},settings:{}}];
+  cloud.secrets={sources:{[remoteSource]:{format:0,payload:{username:'local-user',password:'local-pass'}}},metadata:null};
+  cloud.supported=true;
+  await kit.api.query('pairing.download',{profileId:remoteProfile});
+  const item={id:'901',kind:'episode',title:'Pilot',extra:{}};
+  await kit.api.query('playback.play',{item,sourceId:remoteSource});
+  kit.progress(42,100);
+  await kit.api.query('playback.stop');
+  await kit.api.dispose();
+  await kit.userState.set('samsung_settings_v1',JSON.stringify({['cloud:'+remoteProfile]:{autoCloudSync:true}}));
+
+  t.mock.timers.enable({apis:['setTimeout']});
+  const store=createStore({tizen:kit.options.tizen});
+  const restarted=createLibrary({...kit.options,userState:createUserState({store}),sourceStore:store});
+  await restarted.query('bootstrap');
+  t.mock.timers.tick(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  const pushed=cloud.calls.find(call=>call.url.endsWith('/push_playback_positions'));
+  assert.deepEqual(pushed?.body.p_changes.map(row=>[row.item_id,row.position_ms]),[['901',42000]]);
+  await restarted.dispose();
 });
 
 test('cloud position LWW retains newer local state and carries newer tombstones through the next push',async()=>{

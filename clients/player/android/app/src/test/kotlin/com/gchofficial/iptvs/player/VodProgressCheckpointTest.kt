@@ -46,6 +46,17 @@ class VodProgressCheckpointTest {
     }
 
     @Test
+    fun `a new open gets its own checkpoint history`() {
+        val checkpoint = VodProgressCheckpoint()
+        assertTrue(checkpoint.report(flush = true))
+        assertTrue(checkpoint.report(nowMs = 1_000L, openId = 2L))
+        assertFalse(checkpoint.report(nowMs = 2_000L, openId = 2L, positionMs = 11_000L))
+        assertTrue(checkpoint.report(nowMs = 3_000L, openId = 2L, flush = true))
+        assertFalse(checkpoint.report(nowMs = 3_001L, openId = 2L, flush = true))
+        assertTrue(checkpoint.report(nowMs = 4_000L, openId = 3L, flush = true))
+    }
+
+    @Test
     fun `unchanged periodic sample still gets one lifecycle flush and completed progress survives`() {
         val checkpoint = VodProgressCheckpoint()
         assertTrue(checkpoint.report())

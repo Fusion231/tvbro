@@ -48,9 +48,86 @@ const polishOnboardingMessages = <String, String>{
   'Waiting for a playlist. Add a source in the panel or unlock its credentials, then refresh.': 'Oczekiwanie na playlistę. Dodaj źródło w panelu lub odblokuj dane dostępu, a następnie odśwież.',
   'Found {count} ready source(s).': 'Gotowe źródła: {count}.',
   'Refresh playlists': 'Odśwież playlisty',
-  'Supporter active': 'Aktywne wsparcie',
+  'Unlock TVBro Pro': 'Odblokuj TVBro Premium',
+  'Unlock TVBro Premium': 'Odblokuj TVBro Premium',
+  'Try TVBro Pro for 7 days': 'Wypróbuj TVBro Premium przez 7 dni',
+  'Try TVBro Premium': 'Wypróbuj TVBro Premium',
+  '7-day free trial': '7-dniowy okres próbny',
+  '7-day free trial for new subscribers':
+      '7-dniowy okres próbny dla nowych subskrybentów',
+  '7 days for {price}': '7 dni za {price}',
+  '7 days free': '7 dni za darmo',
+  'Start free trial': 'Rozpocznij okres testowy',
+  'Your progress in the cloud': 'Twój postęp w chmurze',
+  'Pick up where you left off': 'Wróć tam, gdzie skończyłeś',
+  'Keep favorite channels handy': 'Ulubione kanały pod ręką',
+  'Phone': 'Telefon',
+  'Computer': 'Komputer',
+  'Live sports': 'Sport na żywo',
+  'Football': 'Piłka nożna',
+  'Tennis': 'Tenis',
+  'Movie night': 'Kino wieczorem',
+  'Premium benefits': 'Korzyści TVBro Premium',
+  'Your progress follows you to another device on the same profile.':
+      'Wznów oglądanie na innym urządzeniu z tym samym profilem.',
+  'Playback starts from your saved position.':
+      'Odtwarzanie rozpocznie się od zapisanej pozycji.',
+  'Star a channel to find it in Favorites.':
+      'Oznacz kanał gwiazdką, aby znaleźć go w Ulubionych.',
+  'Set the schedule once. TVBro records the program on the days you choose.':
+      'Ustaw harmonogram raz. TVBro nagra program w wybrane dni.',
+  'Watch two broadcasts at once and choose which one you hear.':
+      'Oglądaj dwie transmisje jednocześnie i wybierz, której chcesz słuchać.',
+  'Your subscription supports new features and updates.':
+      'Twoja subskrypcja wspiera rozwój nowych funkcji i aktualizacje.',
+  'Episode {number}': 'Odcinek {number}',
+  'Paused': 'Zatrzymano',
+  'Ready to resume': 'Gotowe do wznowienia',
+  'Evening News': 'Wieczorne wiadomości',
+  'Program scheduled': 'Zaplanowane nagranie',
+  'Repeat weekly': 'Powtarzaj co tydzień',
+  'New features and app updates': 'Nowe funkcje i aktualizacje aplikacji',
+  'Continue with Stripe': 'Przejdź do Stripe',
+  'Complete in Stripe': 'Dokończ w Stripe',
+  'Finish on the website': 'Dokończ na stronie',
+  'Continue to payment': 'Przejdź do płatności',
+  'Scan the code with your phone or open the payment page in a browser.':
+      'Zeskanuj kod telefonem lub otwórz stronę płatności w przeglądarce.',
+  'Back to the offer': 'Wróć do oferty',
+  'Where do you want to start your trial?':
+      'Gdzie chcesz rozpocząć okres próbny?',
+  'Show QR code': 'Pokaż kod QR',
+  'Number of devices': 'Liczba urządzeń',
+  '{count} devices': '{count} urządzeń',
+  'Support the project': 'Wspieraj tworzenie projektu',
+  'The free trial is currently unavailable.': 'Okres próbny jest obecnie niedostępny.',
+  'After 7 days, {price}/year. Renews automatically. Cancel in Google Play before the trial ends to avoid being charged.': 'Po 7 dniach {price} rocznie. Subskrypcja odnawia się automatycznie. Anuluj ją w Google Play przed końcem okresu próbnego, aby uniknąć opłaty.',
+  'After 7 days, from {price} net per year for 5 devices.': 'Po 7 dniach od {price} netto rocznie za 5 urządzeń.',
+  'Card required. The subscription renews automatically after the trial. Cancel before it ends to avoid being charged.': 'Wymagana jest karta. Po okresie próbnym subskrypcja odnawia się automatycznie. Anuluj przed jego końcem, aby uniknąć opłaty.',
+  'Stripe shows the total including applicable tax before you confirm.': 'Przed potwierdzeniem Stripe wyświetli kwotę z należnym podatkiem.',
+  'Watch two channels at once': 'Oglądaj dwa kanały naraz',
+  'Save favorite channels': 'Zapisuj ulubione kanały',
+  'Resume movies and series': 'Wznawiaj filmy i seriale',
+  'Schedule recurring recordings': 'Planuj nagrania cykliczne',
+  'Sync settings and favorites': 'Synchronizuj ustawienia i ulubione',
+  'Already have Supporter?': 'Masz już dostęp Premium?',
+  'Buy': 'Kup',
+  'Buy TVBro Pro': 'Kup TVBro Premium',
+  'Buy TVBro Premium': 'Kup TVBro Premium',
+  'Choose a plan in the TVBro panel.': 'Przejdź do wyboru planu w panelu TVBro.',
+  'Scan with your phone': 'Zeskanuj telefonem',
+  'Already have access?': 'Masz już dostęp?',
+  'TVBro Pro is required to resume.': 'Wznowienie wymaga TVBro Premium.',
+  'TVBro Premium is required to resume.': 'Wznowienie wymaga TVBro Premium.',
+  'Could not open the browser. Scan the code or enter the address on your phone.':
+      'Nie udało się otworzyć przeglądarki. Zeskanuj kod lub wpisz adres na telefonie.',
+  'QR code for the TVBro Pro plans': 'Kod QR do planów TVBro Premium',
+  'QR code for the TVBro Premium plans': 'Kod QR do planów TVBro Premium',
+  'Supporter active': 'Premium aktywne',
+  'No active Premium access on this device.':
+      'Na tym urządzeniu nie ma aktywnego dostępu Premium.',
   'Free player': 'Darmowy odtwarzacz',
-  'Supporter features': 'Funkcje wspierającego',
+  'Supporter features': 'Funkcje Premium',
   '5 devices for PLN 24.99 per year, plus applicable tax':
       '5 urządzeń za 24,99 zł rocznie, plus ewentualny podatek',
   'Support TVBro to unlock these conveniences:':
@@ -65,22 +142,28 @@ const polishOnboardingMessages = <String, String>{
   'Subscriptions are not configured in this build.':
       'Subskrypcje nie są skonfigurowane w tej wersji aplikacji.',
   'Use an existing Supporter account to access these features.':
-      'Użyj istniejącego konta Supporter, aby korzystać z tych funkcji.',
-  'No active supporter place on this device. Pair it and assign a place in the panel, then refresh.': 'Brak aktywnego miejsca wspierającego na tym urządzeniu. Połącz je i przypisz miejsce w panelu, a następnie odśwież.',
+      'Użyj istniejącego dostępu Premium, aby korzystać z tych funkcji.',
+  'No active supporter place on this device. Pair it and assign a place in the panel, then refresh.': 'Na tym urządzeniu nie ma aktywnego dostępu Premium. Połącz je i przypisz miejsce w panelu, a następnie odśwież dostęp.',
   'Continue with free features': 'Korzystaj z darmowych funkcji',
   'Subscription options': 'Opcje subskrypcji',
   'Refresh access': 'Odśwież dostęp',
   'Manage existing access': 'Zarządzaj posiadanym dostępem',
-  'Supporter in Google Play': 'Supporter w Google Play',
+  'Supporter in Google Play': 'TVBro Premium w Google Play',
+  'TVBro Pro in Google Play': 'TVBro Premium w Google Play',
+  'TVBro Premium in Google Play': 'TVBro Premium w Google Play',
   'Buy with Google Play': 'Kup przez Google Play',
-  'Buy Supporter with Google Play or use an existing Supporter place.': 'Kup Supportera przez Google Play lub skorzystaj z posiadanego miejsca Supporter.',
+  'Buy Supporter with Google Play or use an existing Supporter place.': 'Kup TVBro Premium przez Google Play lub skorzystaj z posiadanego dostępu.',
   'Restore purchase': 'Przywróć zakup',
   'Manage in Google Play': 'Zarządzaj w Google Play',
   '{count} devices · {price}/year': '{count} urządzeń · {price}/rok',
   'Choose how many devices to include. The subscription renews annually.':
       'Wybierz liczbę urządzeń. Abonament odnawia się co rok.',
   'Pair this device with your TVBro account before buying Supporter.':
-      'Przed zakupem Supportera połącz to urządzenie ze swoim kontem TVBro.',
+      'Przed zakupem TVBro Premium połącz to urządzenie ze swoim kontem TVBro.',
+  'Pair this device with your TVBro account before buying TVBro Pro.':
+      'Przed zakupem TVBro Premium połącz to urządzenie ze swoim kontem TVBro.',
+  'Pair this device with your TVBro account before buying TVBro Premium.':
+      'Przed zakupem TVBro Premium połącz to urządzenie ze swoim kontem TVBro.',
   'Your TVBro account already has a subscription or a checkout in progress.':
       'Twoje konto TVBro ma już abonament lub płatność w toku.',
   'Google Play plans are currently unavailable.':
@@ -96,7 +179,11 @@ const polishOnboardingMessages = <String, String>{
   'Google Play is waiting for payment. Access will update after confirmation.':
       'Google Play oczekuje na płatność. Dostęp zaktualizuje się po jej potwierdzeniu.',
   'Supporter is active on this device.':
-      'Supporter jest aktywny na tym urządzeniu.',
+      'TVBro Premium jest aktywne na tym urządzeniu.',
+  'TVBro Pro is active on this device.':
+      'TVBro Premium jest aktywne na tym urządzeniu.',
+  'TVBro Premium is active on this device.':
+      'TVBro Premium jest aktywne na tym urządzeniu.',
   'The purchase is linked to your account. Assign this device a place in the panel.':
       'Zakup jest połączony z Twoim kontem. Przypisz miejsce temu urządzeniu w panelu.',
   'There is no active Google Play subscription for this purchase.':
@@ -105,9 +192,9 @@ const polishOnboardingMessages = <String, String>{
       'Na tym koncie Google Play nie znaleziono zakupu.',
   'TVBro source code and license': 'Kod źródłowy i licencja TVBro',
   'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.':
-      'Ta funkcja wymaga posiadanego dostępu Supporter. Połącz konto i przypisz posiadane miejsce do tego urządzenia, a następnie odśwież dostęp.',
+      'Ta funkcja wymaga dostępu Premium. Połącz konto i przypisz posiadane miejsce do tego urządzenia, a następnie odśwież dostęp.',
   'Assign an existing Supporter place to this device in the panel, then refresh access.':
-      'Przypisz posiadane miejsce Supporter do tego urządzenia w panelu, a następnie odśwież dostęp.',
+      'Przypisz posiadane miejsce Premium do tego urządzenia w panelu, a następnie odśwież dostęp.',
   'Account connection is not configured in this build.':
       'Połączenie z kontem nie jest skonfigurowane w tej wersji aplikacji.',
   '5 devices · PLN 24.99/year': '5 urządzeń · 24,99 zł/rok',
@@ -115,18 +202,18 @@ const polishOnboardingMessages = <String, String>{
   'Continue watching “{title}”.':
       'Kontynuuj oglądanie „{title}”.',
   'Supporter also includes profile and favorites sync and recurring recordings on supported devices.':
-      'Supporter obejmuje również synchronizację profilu i ulubionych oraz nagrania cykliczne na obsługiwanych urządzeniach.',
+      'TVBro Premium obejmuje również synchronizację profilu i ulubionych oraz nagrania cykliczne na obsługiwanych urządzeniach.',
   'See offer': 'Zobacz ofertę',
   'Two live channels': 'Dwa kanały na żywo',
   'Add a second channel and choose which one to listen to.':
       'Dodaj drugi kanał i wybierz, którego dźwięku chcesz słuchać.',
   'Keep watching': 'Oglądaj dalej',
   'Check whether this device has an active Supporter place.':
-      'Sprawdź, czy temu urządzeniu przypisano aktywne miejsce Supporter.',
-  'I already have Supporter': 'Mam już Supportera',
-  'Check Supporter access': 'Sprawdź dostęp Supporter',
+      'Sprawdź, czy temu urządzeniu przypisano aktywny dostęp Premium.',
+  'I already have Supporter': 'Mam już Premium',
+  'Check Supporter access': 'Sprawdź dostęp Premium',
   'If you activated Supporter on this device, check access and return to the movie.':
-      'Jeśli aktywowano Supportera na tym urządzeniu, sprawdź dostęp i wróć do filmu.',
+      'Jeśli aktywowano Premium na tym urządzeniu, sprawdź dostęp i wróć do filmu.',
   'Check access': 'Sprawdź dostęp',
   'Back to options': 'Wróć do opcji',
   'Close': 'Zamknij',
@@ -137,7 +224,7 @@ const polishOnboardingMessages = <String, String>{
   'Movie and series resume': 'Wznawianie filmów i seriali',
   'Watching stays free.': 'Oglądanie pozostaje darmowe.',
   'Enable Supporter for this device in the panel under Devices.':
-      'Włącz Supportera dla tego urządzenia w panelu → Urządzenia.',
+      'Włącz Premium dla tego urządzenia w panelu → Urządzenia.',
   'Could not check access. Check your connection and try again.':
       'Nie udało się sprawdzić dostępu. Sprawdź połączenie i spróbuj ponownie.',
   'Checking…': 'Sprawdzanie…',

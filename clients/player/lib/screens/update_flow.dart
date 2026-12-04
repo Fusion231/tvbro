@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitType;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -614,7 +615,13 @@ Future<void> _downloadAndInstall(
           // Give the detached helper a beat to start, then quit so it can swap
           // the portable Windows folder or running Linux AppImage.
           await Future<void>.delayed(const Duration(milliseconds: 600));
-          exit(0);
+          if (Platform.isWindows) {
+            await ServicesBinding.instance.exitApplication(
+              AppExitType.cancelable,
+            );
+          } else {
+            exit(0);
+          }
         }
       case InstallOutcome.openedInBrowser:
         if (Platform.isAndroid) await store.clearPendingUpdate();

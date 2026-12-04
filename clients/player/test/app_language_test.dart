@@ -91,6 +91,13 @@ void main() {
     expect(translate('Provider title', AppLanguage.polish), 'Provider title');
   });
 
+  test('legacy subscription copy uses Premium without renaming profile data', () {
+    expect(translate('I already have Supporter', AppLanguage.english),
+        'I already have Premium');
+    expect(translate('Set up {name}', AppLanguage.english, {'name': 'Supporter'}),
+        'Set up Supporter');
+  });
+
   test('Polish source errors retain the provider HTTP status', () {
     final controller = AppLanguageController.instance;
     controller.preview(AppLanguage.polish);

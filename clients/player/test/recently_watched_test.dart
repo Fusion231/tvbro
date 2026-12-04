@@ -25,6 +25,7 @@ class _HistoryDatabase implements AppDatabase {
   );
   final episodes = <MediaItem>[];
   final parents = <MediaItem>[];
+  final positions = <String, PlaybackPosition>{};
 
   @override
   Future<Channel?> readChannel(String sourceId, String channelId) async =>
@@ -47,7 +48,39 @@ class _HistoryDatabase implements AppDatabase {
   }) async => [];
 
   @override
+  Future<Map<String, PlaybackPosition>> readEpisodePlaybackPositions(
+    String sourceId,
+    List<String> itemIds,
+  ) async => {for (final id in itemIds) id: ?positions[id]};
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HistoryRepository extends LibraryRepository {
+  _HistoryRepository(_HistoryDatabase db) : super(source: DemoSource(), db: db);
+
+  @override
+  Future<MediaLibrarySnapshot> loadMedia(
+    ContentKind kind, {
+    String? categoryId,
+    MediaItem? parent,
+    bool forceRefresh = false,
+    bool enrichChildren = true,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
+  }) async {
+    final catalog = db as _HistoryDatabase;
+    return MediaLibrarySnapshot(
+      kind: kind,
+      categories: const [],
+      items: [
+        for (final item in [...catalog.parents, ...catalog.episodes])
+          if (item.kind == kind && item.parentId == parent?.id) item,
+      ],
+      fromCache: true,
+      syncedAt: null,
+    );
+  }
 }
 
 void main() {
@@ -152,6 +185,7 @@ void main() {
             mediaAllowed: (_) => true,
             onPlayChannel: (_) {},
             onPlayMedia: selected.add,
+            onContinueSeries: (_) {},
           ),
         ),
       ),
@@ -162,6 +196,79 @@ void main() {
     expect(find.text('Movie'), findsOneWidget);
     await tester.tap(find.text('Family series'));
     expect(selected, [latest]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    await repo.source.dispose();
+  });
+
+  testWidgets('a watched season finale continues at the next season premiere', (
+    tester,
+  ) async {
+    final store = RecentlyWatchedStore();
+    final db = _HistoryDatabase();
+    final repo = _HistoryRepository(db);
+    const finale = MediaItem(
+      id: 'finale',
+      title: 'Season finale',
+      kind: ContentKind.episode,
+      parentId: 's1',
+      seasonNumber: 1,
+      episodeNumber: 8,
+    );
+    const premiere = MediaItem(
+      id: 'premiere',
+      title: 'Season premiere',
+      kind: ContentKind.episode,
+      parentId: 's2',
+      seasonNumber: 2,
+      episodeNumber: 1,
+    );
+    db.episodes.addAll([finale, premiere]);
+    db.parents.addAll(const [
+      MediaItem(
+        id: 's1',
+        title: 'Season 1',
+        kind: ContentKind.season,
+        parentId: 'series',
+        seasonNumber: 1,
+      ),
+      MediaItem(
+        id: 's2',
+        title: 'Season 2',
+        kind: ContentKind.season,
+        parentId: 'series',
+        seasonNumber: 2,
+      ),
+      MediaItem(id: 'series', title: 'Family series', kind: ContentKind.series),
+    ]);
+    db.positions[finale.id] = PlaybackPosition(
+      kind: ContentKind.episode,
+      itemId: finale.id,
+      position: const Duration(minutes: 20),
+      duration: const Duration(minutes: 20),
+      updatedAt: DateTime(2026),
+    );
+    await store.record(repo.source.id, ContentKind.episode, finale.id);
+    final selected = <MediaItem>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RecentlyWatchedView(
+            repo: repo,
+            store: store,
+            channelAllowed: (_) => true,
+            mediaAllowed: (_) => true,
+            onPlayChannel: (_) {},
+            onPlayMedia: (item) => fail('Unexpected replay of ${item.id}'),
+            onContinueSeries: selected.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Continue watching S2E1'), findsOneWidget);
+    await tester.tap(find.text('Continue watching S2E1'));
+    expect(selected.map((item) => item.id), ['premiere']);
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
     await repo.source.dispose();
@@ -211,6 +318,7 @@ void main() {
                 mediaAllowed: (_) => true,
                 onPlayChannel: selected.add,
                 onPlayMedia: selected.add,
+                onContinueSeries: (_) {},
               ),
             ),
           ),
@@ -264,6 +372,7 @@ void main() {
             mediaAllowed: (_) => true,
             onPlayChannel: (_) {},
             onPlayMedia: (_) {},
+            onContinueSeries: (_) {},
           ),
         ),
       );

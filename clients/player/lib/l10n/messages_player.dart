@@ -428,6 +428,12 @@ const Map<String, String> polishPlayerMessages = {
   'The player closed before local playback started.':
       'Odtwarzacz został zamknięty przed rozpoczęciem lokalnego odtwarzania.',
   'MultiView': 'MultiView',
+  'Restore last MultiView session?': 'Przywrócić ostatnią sesję MultiView?',
+  'MultiView will restore future sessions automatically.':
+      'Po potwierdzeniu kolejne sesje MultiView będą przywracane automatycznie.',
+  'Start fresh': 'Zacznij od nowa',
+  'Restore and remember': 'Przywróć i zapamiętaj',
+  'Ask before restoring MultiView': 'Pytaj przed przywróceniem MultiView',
   'Choose a channel': 'Wybierz kanał',
   'Channel name': 'Nazwa kanału',
   'No matching channels': 'Nie znaleziono kanałów',
@@ -465,7 +471,7 @@ const Map<String, String> polishPlayerMessages = {
       'Kanał nadal się uruchamia. Spróbuj ponownie za chwilę.',
   'Wait a moment before trying this channel again.':
       'Odczekaj chwilę przed ponowną próbą uruchomienia kanału.',
-  'MultiView access is required.': 'Dostęp do MultiView wymaga Supportera.',
+  'MultiView access is required.': 'MultiView wymaga TVBro Premium.',
   'The provider limit was reached. Free a connection or choose another channel.':
       'Osiągnięto limit połączeń dostawcy. Zwolnij połączenie lub wybierz inny kanał.',
   'The provider refused this channel. Try again later.':

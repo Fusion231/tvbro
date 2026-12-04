@@ -131,7 +131,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await store.setAll([_localSource]);
     await openTransfer(tester);
-    expect(find.text('Supporter in Google Play'), findsNothing);
+    expect(find.text('TVBro Premium in Google Play'), findsNothing);
     final download = find.byKey(const ValueKey('sync-download'));
     final upload = find.byKey(const ValueKey('sync-upload'));
     expect(

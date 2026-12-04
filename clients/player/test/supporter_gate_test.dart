@@ -5,16 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/cloud_config.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/distribution_channel.dart';
 import 'package:iptvs/data/supporter_access.dart';
 import 'package:iptvs/l10n/app_language.dart';
 import 'package:iptvs/theme.dart';
+import 'package:iptvs/widgets/pairing_qr.dart';
 import 'package:iptvs/widgets/supporter_gate.dart';
 
 void main() {
   final consumptionOnly = DistributionConfig.channel.isConsumptionOnly;
   const storePrompt =
-      'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.';
+      'This feature requires existing Premium access. Pair your account and assign an existing place to this device, then refresh access.';
 
   setUpAll(() async {
     final loader = FontLoader('Inter');
@@ -72,7 +74,7 @@ void main() {
     SupporterGateResult? result;
     await open(tester, _GateAccess(true), (value) => result = value);
     expect(result, SupporterGateResult.allowed);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('TVBro Premium'), findsNothing);
   });
 
   testWidgets('resume gate shows the saved title and playback progress', (
@@ -88,6 +90,8 @@ void main() {
     );
 
     expect(find.text('Resume from 42:18'), findsOneWidget);
+    expect(find.text('TVBro Premium'), findsOneWidget);
+    expect(find.text('7-day free trial'), findsNothing);
     expect(
       find.text('Continue watching “The northern lights”.'),
       findsOneWidget,
@@ -96,7 +100,26 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
   });
 
-  if (consumptionOnly) {
+  if (DistributionConfig.channel == DistributionChannel.googlePlay) {
+    testWidgets(
+      'Android Play offers the native purchase and access refresh',
+      (tester) async {
+        await open(
+          tester,
+          _GateAccess(false, configured: true),
+          (_) {},
+          freeActionLabel: null,
+        );
+        expect(find.text('Buy with Google Play'), findsOneWidget);
+        expect(find.text('Refresh access'), findsOneWidget);
+        expect(find.text('Buy'), findsNothing);
+        expect(find.byType(PairingQrView), findsNothing);
+      },
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.android,
+      }),
+    );
+  } else if (consumptionOnly) {
     testWidgets(
       'store builds keep existing access and free playback without web sales',
       (tester) async {
@@ -119,12 +142,88 @@ void main() {
       },
     );
   } else {
-    testWidgets('other channels retain the configured web purchase entry', (
+    testWidgets('TV resume gate focuses purchase and can still go free', (
       tester,
     ) async {
-      await open(tester, _GateAccess(false, configured: true), (_) {});
-      expect(find.text('5 devices · PLN 24.99/year'), findsOneWidget);
-      expect(find.text('Open panel'), findsOneWidget);
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      SupporterGateResult? result;
+      await open(
+        tester,
+        _GateAccess(false, configured: true),
+        (value) => result = value,
+        resumeTitle: 'The northern lights',
+        resumePosition: const Duration(minutes: 42, seconds: 18),
+      );
+      final purchase = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Try TVBro Premium'),
+      );
+      expect(FocusManager.instance.primaryFocus, purchase.focusNode);
+      expect(find.text('Not now'), findsOneWidget);
+      expect(find.text('7-day free trial'), findsNothing);
+      expect(find.text('7-day free trial for new subscribers'), findsOneWidget);
+      expect(find.byType(PairingQrView), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(result, SupporterGateResult.free);
+    });
+
+    testWidgets('web purchase keeps the same plan URL in the QR and browser', (
+      tester,
+    ) async {
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      Uri? launched;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        if (call.method == 'launch') {
+          launched = Uri.parse((call.arguments as Map)['url'] as String);
+        }
+        return false;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+      final access = _GateAccess(false, configured: true);
+      SupporterGateResult? result;
+      await open(
+        tester,
+        access,
+        (value) => result = value,
+        freeActionLabel: null,
+      );
+      expect(find.text('TVBro Premium'), findsOneWidget);
+      expect(find.text('Resume movies and series'), findsOneWidget);
+      expect(
+        find.text('Set the schedule once. TVBro records the program on the days you choose.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Buy'));
+      await tester.pumpAndSettle();
+      expect(find.text('TVBro Premium').hitTestable(), findsOneWidget);
+      expect(find.text('Complete in Stripe'), findsOneWidget);
+      expect(find.text('7-day free trial'), findsNothing);
+      final link = Uri.parse(
+        tester.widget<PairingQrView>(find.byType(PairingQrView)).link,
+      );
+      expect(link.origin, Uri.parse(CloudConfig.panelUrl).origin);
+      expect(link.queryParameters['billing'], 'plans');
+      await tester.tap(find.text('Open in browser'));
+      await tester.pumpAndSettle();
+      expect(launched, link);
+      expect(find.byType(PairingQrView), findsOneWidget);
+      expect(
+        find.textContaining('Could not open the browser.'),
+        findsOneWidget,
+      );
+      access.active = true;
+      await tester.tap(find.text('Refresh access').hitTestable());
+      await tester.pumpAndSettle();
+      expect(result, SupporterGateResult.allowed);
     });
   }
 
@@ -132,14 +231,8 @@ void main() {
     SupporterGateResult? result;
     await open(tester, _GateAccess(false), (value) => result = value);
     expect(find.text('Open panel'), findsNothing);
-    expect(
-      find.text('Recurring recordings'),
-      consumptionOnly ? findsNothing : findsOneWidget,
-    );
-    expect(
-      find.text('Settings and favorites sync'),
-      consumptionOnly ? findsNothing : findsOneWidget,
-    );
+    expect(find.text('Schedule recurring recordings'), findsOneWidget);
+    expect(find.text('Cloud sync'), findsOneWidget);
     await tester.tap(find.text('Watch from beginning'));
     await tester.pumpAndSettle();
     expect(result, SupporterGateResult.free);
@@ -150,7 +243,7 @@ void main() {
     expect(result, SupporterGateResult.cancelled);
   });
 
-  testWidgets('account actions respect the distribution purchase policy', (
+  testWidgets('existing access can open the account panel without buying', (
     tester,
   ) async {
     const channel = MethodChannel('plugins.flutter.io/url_launcher');
@@ -169,71 +262,20 @@ void main() {
         null,
       ),
     );
-    await open(tester, _GateAccess(false, configured: true), (_) {});
-    expect(
-      find.text('5 devices · PLN 24.99/year'),
-      consumptionOnly ? findsNothing : findsOneWidget,
-    );
-    expect(
-      find.text('Plus applicable tax'),
-      consumptionOnly ? findsNothing : findsOneWidget,
-    );
-    expect(
-      find.text(storePrompt),
-      consumptionOnly ? findsOneWidget : findsNothing,
-    );
-    await tester.tap(
-      find.text(consumptionOnly ? 'Manage existing access' : 'Open panel'),
-    );
-    await tester.pumpAndSettle();
-    expect(opened?.origin, Uri.parse(CloudConfig.panelUrl).origin);
-    expect(
-      opened?.queryParameters['billing'],
-      consumptionOnly ? isNull : 'plans',
-    );
-    if (consumptionOnly) {
-      expect(opened, Uri.parse(CloudConfig.accountPanelUrl('en')));
-      expect(
-        opened?.queryParameters['channel'],
-        DistributionConfig.channel.name,
-      );
-    }
-  });
-
-  testWidgets('existing Supporter action opens the account panel', (
-    tester,
-  ) async {
-    const channel = MethodChannel('plugins.flutter.io/url_launcher');
-    Uri? opened;
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
-      call,
-    ) async {
-      if (call.method == 'launch') {
-        opened = Uri.parse((call.arguments as Map)['url'] as String);
-      }
-      return true;
-    });
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        channel,
-        null,
-      ),
-    );
-
-    await open(
-      tester,
-      _GateAccess(false, configured: true),
-      (_) {},
-      resumeTitle: 'The northern lights',
-      resumePosition: const Duration(minutes: 42, seconds: 18),
-    );
-    await tester.tap(find.text('I already have Supporter'));
+    final access = _GateAccess(false, configured: true);
+    await open(tester, access, (_) {});
+    await tester.tap(find.text('Refresh access'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manage existing access'));
     await tester.pumpAndSettle();
-
-    expect(opened, Uri.parse(CloudConfig.accountPanelUrl('en')));
-    expect(opened?.queryParameters['billing'], isNull);
+    final link = Uri.parse(
+      tester.widget<PairingQrView>(find.byType(PairingQrView)).link,
+    );
+    expect(link, Uri.parse(CloudConfig.accountPanelUrl('en')));
+    expect(link.queryParameters['billing'], isNull);
+    await tester.tap(find.text('Open in browser'));
+    await tester.pumpAndSettle();
+    expect(opened, link);
   });
 
   testWidgets(
@@ -264,8 +306,8 @@ void main() {
     expect(
       find.text(
         consumptionOnly
-            ? 'Assign an existing Supporter place to this device in the panel, then refresh access.'
-            : 'Enable Supporter for this device in the panel under Devices.',
+            ? 'Assign an existing Premium place to this device in the panel, then refresh access.'
+            : 'Enable Premium for this device in the panel under Devices.',
       ),
       findsNothing,
     );
@@ -279,8 +321,8 @@ void main() {
     expect(
       find.text(
         consumptionOnly
-            ? 'Assign an existing Supporter place to this device in the panel, then refresh access.'
-            : 'Enable Supporter for this device in the panel under Devices.',
+            ? 'Assign an existing Premium place to this device in the panel, then refresh access.'
+            : 'Enable Premium for this device in the panel under Devices.',
       ),
       findsOneWidget,
     );
@@ -310,7 +352,12 @@ void main() {
   ) async {
     final access = _GateAccess(false);
     SupporterGateResult? result;
-    await open(tester, access, (value) => result = value, freeActionLabel: null);
+    await open(
+      tester,
+      access,
+      (value) => result = value,
+      freeActionLabel: null,
+    );
     access.pending = Completer<bool>();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
@@ -321,10 +368,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(access.refreshes, 2);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(result, SupporterGateResult.free);
+    expect(result, SupporterGateResult.cancelled);
   });
 
   testWidgets('refresh stays single-flight and can finish after closing', (
@@ -332,7 +378,12 @@ void main() {
   ) async {
     final access = _GateAccess(false)..pending = Completer<bool>();
     SupporterGateResult? result;
-    await open(tester, access, (value) => result = value, freeActionLabel: null);
+    await open(
+      tester,
+      access,
+      (value) => result = value,
+      freeActionLabel: null,
+    );
     await tester.tap(find.text('Refresh access'));
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -382,12 +433,7 @@ void main() {
       await tester.tap(find.text('Odśwież dostęp'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(
-        find.text(
-          consumptionOnly ? 'Zarządzaj posiadanym dostępem' : 'Otwórz panel',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Zarządzaj posiadanym dostępem'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
     }

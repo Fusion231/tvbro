@@ -615,19 +615,7 @@ class HdrPlayerActivity : ComponentActivity() {
                 MainActivity.readEpisodeMetadata(this, intent.getStringExtra(EXTRA_EPISODES_TOKEN))
                     ?: intent.getStringExtra(EXTRA_EPISODES) ?: "[]",
             )
-            (0 until rows.length()).mapNotNull { index ->
-                val row = rows.optJSONObject(index) ?: return@mapNotNull null
-                val id = row.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val label = row.optString("title").ifBlank { id }
-                EpisodeOption(
-                    id = id,
-                    label = label,
-                    displayTitle = if (row.isNull("displayTitle")) label else row.optString("displayTitle").ifBlank { label },
-                    imageUrl = if (row.isNull("imageUrl")) null else row.optString("imageUrl").takeIf { it.isNotBlank() },
-                    description = if (row.isNull("description")) null else row.optString("description").takeIf { it.isNotBlank() },
-                    durationSeconds = row.optLong("durationSeconds").takeIf { it > 0 },
-                )
-            }.distinctBy { it.id }
+            decodeEpisodes(rows)
         }.getOrDefault(emptyList())
         val episodesReadyAtMs = SystemClock.elapsedRealtime()
         uiState.episodesOpen = false
@@ -948,6 +936,39 @@ class HdrPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun decodeEpisodes(rows: JSONArray): List<EpisodeOption> =
+        (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val id = row.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val label = row.optString("title").ifBlank { id }
+            EpisodeOption(
+                id = id,
+                label = label,
+                displayTitle = if (row.isNull("displayTitle")) label else row.optString("displayTitle").ifBlank { label },
+                imageUrl = if (row.isNull("imageUrl")) null else row.optString("imageUrl").takeIf { it.isNotBlank() },
+                description = if (row.isNull("description")) null else row.optString("description").takeIf { it.isNotBlank() },
+                durationSeconds = row.optLong("durationSeconds").takeIf { it > 0L },
+            )
+        }.distinctBy { it.id }
+
+    fun updateEpisodes(args: Map<*, *>): Boolean {
+        if (!::uiState.isInitialized || isFinishing || isDestroyed || uiState.isLive) return false
+        val openId = (args["nativeOpenId"] as? Number)?.toLong() ?: return false
+        if (openId != intent.getLongExtra("nativeOpenId", 0L)) return false
+        val currentId = uiState.currentEpisodeId ?: return false
+        if (args["currentEpisodeId"] != currentId) return false
+        val rows = (args["episodes"] as? List<*>)?.let { JSONArray(it) } ?: return false
+        val episodes = decodeEpisodes(rows)
+        if (episodes.none { it.id == currentId }) return false
+        if (episodes == uiState.episodes) return true
+        val token = runCatching { MainActivity.holdEpisodeMetadata(this, rows.toString()) }
+            .getOrNull() ?: return false
+        MainActivity.releaseEpisodeMetadata(this, intent.getStringExtra(EXTRA_EPISODES_TOKEN))
+        intent.putExtra(EXTRA_EPISODES_TOKEN, token)
+        uiState.episodes = episodes
+        return true
+    }
+
     /** Commit a resolved episode into this Activity and renderer, never a new route. */
     fun replaceMedia(args: Map<*, *>): Boolean {
         if (!::uiState.isInitialized || isFinishing || isDestroyed || uiState.isLive || multiViewHandoff.isPending) return false
@@ -965,18 +986,7 @@ class HdrPlayerActivity : ComponentActivity() {
             SubtitleSpec(locator, row["label"]?.toString().orEmpty(), row["language"]?.toString().orEmpty())
         }.orEmpty()
         val rows = (args["episodes"] as? List<*>)?.let { JSONArray(it) }
-        val nextEpisodes = rows?.let { array ->
-            (0 until array.length()).mapNotNull { index ->
-                val row = array.optJSONObject(index) ?: return@mapNotNull null
-                val id = row.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val label = row.optString("title").ifBlank { id }
-                EpisodeOption(id, label,
-                    displayTitle = row.optString("displayTitle").takeUnless { it.isBlank() || it == "null" } ?: label,
-                    imageUrl = row.optString("imageUrl").takeUnless { it.isBlank() || it == "null" },
-                    description = row.optString("description").takeUnless { it.isBlank() || it == "null" },
-                    durationSeconds = row.optLong("durationSeconds").takeIf { it > 0L })
-            }.distinctBy { it.id }
-        } ?: uiState.episodes
+        val nextEpisodes = rows?.let(::decodeEpisodes) ?: uiState.episodes
         if (nextEpisodes.none { it.id == nextId }) return false
         val metadataChanged = rows != null && nextEpisodes != uiState.episodes
         val token = if (metadataChanged) rows?.let {

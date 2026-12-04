@@ -7,6 +7,7 @@ import '../sources/source.dart';
 import '../theme.dart';
 import '../widgets/app_appearance.dart';
 import '../widgets/focusable_card.dart';
+import '../widgets/supporter_trial_prompt.dart';
 
 KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
   if (!isTelevision ||
@@ -20,6 +21,7 @@ KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
 
   // Flutter prefers targets in the same scroll view, even on the opposite side.
   final origin = focused.rect;
+  FocusNode? alignedDestination;
   FocusNode? destination;
   var distance = double.infinity;
   for (final node in scope.traversalDescendants) {
@@ -27,15 +29,21 @@ KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
     if (node == focused || context == null) continue;
     final network =
         context.findAncestorWidgetOfExactType<HomeNetworkStatus>() != null;
-    if (!network && context.findAncestorWidgetOfExactType<AppBar>() == null) {
+    final premium =
+        context.findAncestorWidgetOfExactType<SupporterTrialPrompt>() != null;
+    if (!network &&
+        !premium &&
+        context.findAncestorWidgetOfExactType<AppBar>() == null) {
       continue;
     }
     final bounds = node.rect;
     if (bounds.isEmpty || bounds.center.dy >= origin.center.dy) continue;
-    if (network) {
-      if (bounds.left < origin.right && bounds.right > origin.left) {
-        destination = node;
-        break;
+    if (network || premium) {
+      if (bounds.left < origin.right &&
+          bounds.right > origin.left &&
+          (alignedDestination == null ||
+              bounds.center.dy > alignedDestination.rect.center.dy)) {
+        alignedDestination = node;
       }
     } else {
       final horizontalDistance = (bounds.center.dx - origin.center.dx).abs();
@@ -45,6 +53,7 @@ KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
       }
     }
   }
+  destination = alignedDestination ?? destination;
   if (destination == null) return KeyEventResult.ignored;
   FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
     destination,
@@ -63,6 +72,7 @@ class LibraryHomeView extends StatelessWidget {
   final VoidCallback? onMultiViewSelected;
   final FocusNode? multiViewFocusNode;
   final HomeNetworkStatus? networkStatus;
+  final Widget? header;
   final Widget? status;
   final Widget? recentlyWatched;
 
@@ -77,6 +87,7 @@ class LibraryHomeView extends StatelessWidget {
     this.onMultiViewSelected,
     this.multiViewFocusNode,
     this.networkStatus,
+    this.header,
     this.status,
     this.recentlyWatched,
   });
@@ -164,6 +175,7 @@ class LibraryHomeView extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      ?header,
                       Row(
                         children: [
                           Expanded(

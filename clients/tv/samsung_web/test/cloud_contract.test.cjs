@@ -349,6 +349,40 @@ test('supporter.status reads only the server-issued supporter RPC and never crea
   assert.equal(kit.calls[0].url.endsWith('/rest/v1/rpc/get_supporter_status'), true);
 });
 
+test('the trial needs explicit server eligibility and remembers its presentation across launches', async () => {
+  const state = authenticatedState();
+  let offer = {};
+  const route = call => {
+    if (call.url.endsWith('/rest/v1/rpc/get_supporter_status')) return {body:{
+      status:'free', supported:false, device_limit:0, valid_until:null,
+      activated_devices:[], selected_devices:[], billing_ready:false, ...offer
+    }};
+  };
+  const config = {apiUrl:'https://api.tvbro.test', panelUrl:'https://tvbro.online/', anonKey:'public-fixture'};
+  const {api} = fixture(route, {state, config});
+  assert.equal((await api.query('supporter.trial')).url, null);
+  offer = {stripe_trial_available:true, stripe_trial_annual_net_minor:2499, stripe_trial_currency:'PLN'};
+  assert.deepEqual(await api.query('supporter.trial', {language:'pl'}), {
+    url:'https://tvbro.online/panel/?trial=1&lang=pl', active:false, hasPlaces:false,
+    shown:false, annualNetMinor:2499
+  });
+  await api.query('supporter.trialSeen');
+  const relaunched = fixture(route, {state:state.reload(), config}).api;
+  assert.equal((await relaunched.query('supporter.trial')).shown, true);
+
+  offer = {...offer, status:'active', supported:true, device_limit:5,
+    activated_devices:[deviceId], selected_devices:[deviceId], valid_until:'2100-01-01T00:00:00Z'};
+  const refreshed = await relaunched.query('supporter.trial');
+  assert.equal(refreshed.url, null);
+  assert.equal(refreshed.active, true);
+
+  offer = {stripe_trial_available:true, stripe_trial_annual_net_minor:2499, stripe_trial_currency:'EUR'};
+  assert.equal((await relaunched.query('supporter.trial')).annualNetMinor, null);
+  const pending = relaunched.query('supporter.trial');
+  await relaunched.query('unpair');
+  assert.equal((await pending).url, null);
+});
+
 test('profiles.select persists only after the owner-scoped server RPC succeeds', async () => {
   const kit = fixture(call => {
     if (deviceRow(call)) return deviceRow(call);

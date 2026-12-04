@@ -12,8 +12,6 @@
   var alias = 'tvbro_sources_v1';
   var userStateAlias = 'tvbro_user_state_v1';
   var maxSafeInteger = 9007199254740991;
-  var maxEntryBytes = 65536;
-  var partsMarker = 'TVBRO-PARTS/1:';
   var writeTail = Promise.resolve();
   var hasCommittedSnapshot = false;
   var committedSnapshot = null;
@@ -117,8 +115,8 @@
   }
 
   // The canonical FlutterSecureStorage contract stores each domain value as a
-  // string (often JSON). Keep those exact key/value strings in each
-  // committed KeyManager snapshot.
+  // string (often JSON). Keep those exact key/value strings inside one
+  // KeyManager snapshot so each successful write commits atomically.
   function validateUserState(state) {
     if (!isPlainObject(state)) {
       throw makeError('TypeError', 'Samsung user state must be a string-keyed object.');
@@ -209,7 +207,7 @@
   }
 
   function generationPattern(base) {
-    return new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_g([1-9][0-9]*)(?:_p([1-9][0-9]*))?$');
+    return new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_g([1-9][0-9]*)$');
   }
 
   function aliasMetadata(manager, base) {
@@ -223,8 +221,6 @@
     var pattern = generationPattern(base);
     var prefix = base + '_g';
     var generations = [];
-    var parts = Object.create(null);
-    var highest = 0;
     var hasLegacy = false;
     var relevantWithoutIdentity = false;
 
@@ -256,16 +252,6 @@
       if (!isSafeGeneration(generation) || String(generation) !== match[1]) {
         throw makeError('RangeError', 'Stored Samsung KeyManager generation is outside the safe range.');
       }
-      highest = Math.max(highest, generation);
-      if (match[2]) {
-        var index = Number(match[2]);
-        if (!isSafeGeneration(index) || String(index) !== match[2]) {
-          throw makeError('RangeError', 'Stored Samsung KeyManager part number is outside the safe range.');
-        }
-        if (!parts[generation]) parts[generation] = Object.create(null);
-        parts[generation][index] = name;
-        return;
-      }
       generations.push({ name: name, generation: generation });
     });
 
@@ -281,7 +267,7 @@
       seen[item.name] = true;
       unique.push(item);
     });
-    return { packageId: packageId, hasLegacy: hasLegacy, generations: unique, parts: parts, highest: highest };
+    return { packageId: packageId, hasLegacy: hasLegacy, generations: unique };
   }
 
   function readOwnedData(manager, name) {
@@ -299,31 +285,15 @@
   function readDomain(base, decode, emptySnapshot) {
     var manager = keyManager();
     var metadata = aliasMetadata(manager, base);
+    var raw;
     if (metadata.generations.length) {
       // The newest owned generation is authoritative. A corrupt newest value
       // must not silently roll back to an older snapshot or the legacy alias.
-      return decode(readGeneration(manager, metadata, metadata.generations[0]));
+      raw = readOwnedData(manager, metadata.generations[0].name);
+      return decode(raw);
     }
     if (metadata.hasLegacy) return decode(readOwnedData(manager, base));
     return emptySnapshot;
-  }
-
-  function readGeneration(manager, metadata, generation) {
-    var raw = readOwnedData(manager, generation.name);
-    if (typeof raw !== 'string' || raw.indexOf(partsMarker) !== 0) return raw;
-    var countText = raw.slice(partsMarker.length);
-    var count = Number(countText);
-    var parts = metadata.parts[generation.generation];
-    if (!isSafeGeneration(count) || count < 2 || String(count) !== countText ||
-        !parts || Object.keys(parts).length !== count) throw storageError(null, 'read');
-    var values = [];
-    for (var index = 1; index <= count; index += 1) {
-      if (!parts[index]) throw storageError(null, 'read');
-      var part = readOwnedData(manager, parts[index]);
-      if (typeof part !== 'string' || !part.length) throw storageError(null, 'read');
-      values.push(part);
-    }
-    return values.join('');
   }
 
   function read() {
@@ -367,68 +337,17 @@
     return result;
   }
 
-  function removeOwnedData(manager, name) {
-    try { manager.removeData({ name: name }); return true; }
-    catch (_) { return false; }
-  }
-
-  function cleanupOldGenerations(manager, base, committedGeneration) {
+  function cleanupOldGenerations(manager, base) {
     try {
       var metadata = aliasMetadata(manager, base);
-      var keepParts = Object.create(null);
-      metadata.generations.forEach(function (item, index) {
-        // Keep the parts if removing the commit record fails.
-        if (index < 2 || !removeOwnedData(manager, item.name)) keepParts[item.generation] = true;
-      });
-      Object.keys(metadata.parts).forEach(function (generation) {
-        if (Number(generation) >= committedGeneration || keepParts[generation]) return;
-        var parts = metadata.parts[generation];
-        Object.keys(parts).forEach(function (index) { removeOwnedData(manager, parts[index]); });
+      if (metadata.generations.length <= 2 || typeof manager.removeData !== 'function') return;
+      metadata.generations.slice(2).forEach(function (item) {
+        try { manager.removeData({ name: item.name }); }
+        catch (_) {}
       });
     } catch (_) {
       // A committed value must remain successful even if optional cleanup fails.
     }
-  }
-
-  function splitForKeyManager(snapshot) {
-    var parts = [];
-    var start = 0, bytes = 0;
-    // KeyManager limits UTF-8 bytes. Keep each surrogate pair in one entry.
-    for (var index = 0; index < snapshot.length;) {
-      var code = snapshot.charCodeAt(index), width = 1;
-      var size = code < 128 ? 1 : code < 2048 ? 2 : 3;
-      if (code >= 0xD800 && code <= 0xDBFF) {
-        var low = snapshot.charCodeAt(index + 1);
-        if (low >= 0xDC00 && low <= 0xDFFF) { width = 2; size = 4; }
-      }
-      if (bytes + size > maxEntryBytes) {
-        parts.push(snapshot.slice(start, index));
-        start = index;
-        bytes = 0;
-      }
-      bytes += size;
-      index += width;
-    }
-    parts.push(snapshot.slice(start));
-    return parts;
-  }
-
-  function saveGeneration(manager, name, snapshot) {
-    var parts = splitForKeyManager(snapshot);
-    if (parts.length === 1) return saveData(name, snapshot);
-
-    // Publish the commit record last. A restart can ignore orphaned parts.
-    var written = [];
-    return parts.reduce(function (tail, part, index) {
-      var partName = name + '_p' + (index + 1);
-      return tail.then(function () { return saveData(partName, part); })
-        .then(function () { written.push(partName); });
-    }, Promise.resolve()).then(function () {
-      return saveData(name, partsMarker + parts.length);
-    }).catch(function (error) {
-      written.forEach(function (partName) { removeOwnedData(manager, partName); });
-      throw error;
-    });
   }
 
   function writeDomain(base, snapshot, decode, commit) {
@@ -437,19 +356,23 @@
     if (!metadata.packageId) {
       throw makeError('NotSupportedError', 'Samsung application identity is required to write KeyManager data safely.');
     }
+    var highest = metadata.generations.length ? metadata.generations[0].generation : 0;
     if (metadata.generations.length) {
-      decode(readGeneration(manager, metadata, metadata.generations[0]));
+      decode(readOwnedData(manager, metadata.generations[0].name));
     } else if (metadata.hasLegacy) {
       decode(readOwnedData(manager, base));
     }
-    var nextGeneration = metadata.highest + 1;
+    if (highest >= maxSafeInteger) {
+      throw makeError('RangeError', 'Samsung KeyManager generation counter is exhausted.');
+    }
+    var nextGeneration = highest + 1;
     if (!isSafeGeneration(nextGeneration)) {
       throw makeError('RangeError', 'Samsung KeyManager generation counter is exhausted.');
     }
     var generationName = base + '_g' + String(nextGeneration);
-    return saveGeneration(manager, generationName, snapshot).then(function () {
+    return saveData(generationName, snapshot).then(function () {
       commit();
-      cleanupOldGenerations(manager, base, nextGeneration);
+      cleanupOldGenerations(manager, base);
     });
   }
 

@@ -90,6 +90,7 @@ const Map<String, String> polishBrowsingMessages = {
   'Watched episodes: {count}': 'Obejrzane odcinki: {count}',
   'Last watched: {episode}': 'Ostatnio oglądane: {episode}',
   'Next episode: {episode}': 'Następny odcinek: {episode}',
+  'Continue watching {episode}': 'Kontynuuj oglądanie {episode}',
   'All available episodes watched': 'Wszystkie dostępne odcinki obejrzane',
   'Play {episode}': 'Oglądaj {episode}',
   'Resume {episode}': 'Wznów {episode}',

@@ -17,6 +17,7 @@ import '../data/source_store.dart';
 import '../sources/source_config.dart';
 import '../theme.dart';
 import '../widgets/focusable_card.dart';
+import '../widgets/google_play_supporter.dart';
 import '../widgets/pairing_qr.dart';
 import '../widgets/pin_entry.dart';
 import 'profile_pick_screen.dart';
@@ -1719,6 +1720,19 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       const SizedBox(height: 12),
       const Divider(),
       const SizedBox(height: 16),
+      if (canOpenGooglePlaySupporter) ...[
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton.icon(
+            onPressed: _transferLocked
+                ? null
+                : () => showGooglePlaySupporter(context),
+            icon: const Icon(Icons.star_outline),
+            label: Text(tr('TVBro Premium in Google Play')),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: OutlinedButton.icon(

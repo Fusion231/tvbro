@@ -1,11 +1,20 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_appearance.dart';
 import '../data/cloud_config.dart';
+import '../data/cloud_sync.dart';
+import '../data/device_class.dart';
 import '../data/distribution_channel.dart';
 import '../data/supporter_access.dart';
 import '../l10n/app_localizations.dart';
+import 'google_play_supporter.dart';
+import 'pairing_qr.dart';
+import 'premium_offer.dart';
+import 'stripe_supporter_trial.dart';
 
 enum SupporterGateResult { allowed, free, cancelled }
 
@@ -65,60 +74,124 @@ class _SupporterGate extends StatefulWidget {
 
 class _SupporterGateState extends State<_SupporterGate> {
   bool get _consumptionOnly => DistributionConfig.channel.isConsumptionOnly;
-  bool get _multiView => widget.feature == SupporterFeature.multiView;
+  bool get _playPurchase =>
+      widget.access.isConfigured && canOpenGooglePlaySupporter;
 
   bool _checking = false;
-  bool _showAccount = false;
+  bool _loadingAccount = false;
+  bool _opening = false;
+  bool _offerAccount = false;
   String? _message;
+  Uri? _destination;
+  bool _accountView = false;
+  GooglePlaySupporterTrialOffer? _playTrial;
+  SupporterStatus? _stripeTrial;
   final _refreshFocus = FocusNode();
-  final _resumeFocus = FocusNode();
-  final _backFocus = FocusNode();
+  final _buyFocus = FocusNode();
   final _scope = FocusScopeNode(
     directionalTraversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
   );
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.access.isConfigured && CloudConfig.isConfigured) {
+      unawaited(_loadTrial());
+    }
+  }
+
+  @override
   void dispose() {
     _refreshFocus.dispose();
-    _resumeFocus.dispose();
-    _backFocus.dispose();
+    _buyFocus.dispose();
     _scope.dispose();
     super.dispose();
   }
 
-  Uri? get _panel {
-    if (!widget.access.isConfigured) return null;
-    final uri = Uri.tryParse(CloudConfig.supporterPanelUrl);
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      return null;
-    }
-    final language = AppLanguageController.instance.language.code;
-    if (_consumptionOnly) return Uri.parse(CloudConfig.accountPanelUrl(language));
-    return uri.replace(
-      queryParameters: {...uri.queryParameters, 'billing': 'plans', 'lang': language},
+  Uri? get _plans {
+    if (!widget.access.isConfigured || _consumptionOnly) return null;
+    final value = CloudConfig.supporterPanelUrl;
+    if (!isConfiguredPanelUrl(value)) return null;
+    return Uri.parse(value).replace(
+      queryParameters: {
+        'billing': 'plans',
+        'lang': AppLanguageController.instance.language.code,
+      },
     );
   }
 
-  Uri? get _accountPanel {
-    if (!widget.access.isConfigured) return null;
-    final language = AppLanguageController.instance.language.code;
-    final uri = Uri.tryParse(CloudConfig.accountPanelUrl(language));
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      return null;
+  bool get _busy => _checking || _loadingAccount || _opening;
+  bool get _trialAvailable => _playTrial != null || _stripeTrial != null;
+  bool get _wideWebOffer =>
+      !_playPurchase &&
+      _plans != null &&
+      (isTelevision || defaultTargetPlatform == TargetPlatform.windows);
+
+  bool get _showSplitScreen =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      (defaultTargetPlatform == TargetPlatform.windows && !isTelevision);
+
+  PremiumBenefit get _initialBenefit => switch (widget.feature) {
+    SupporterFeature.vodResume => PremiumBenefit.resume,
+    SupporterFeature.favorites ||
+    SupporterFeature.automaticFavorites => PremiumBenefit.favorites,
+    SupporterFeature.recurringRecordings => PremiumBenefit.recordings,
+    SupporterFeature.multiView => PremiumBenefit.multiView,
+  };
+
+  PremiumResume? get _resume {
+    final title = widget.resumeTitle?.trim();
+    final position = widget.resumePosition;
+    if (title == null || title.isEmpty || position == null) return null;
+    return (title: title, position: position, duration: widget.resumeDuration);
+  }
+
+  Future<void> _loadTrial() async {
+    try {
+      final sync = CloudSync();
+      final device = sync.deviceId;
+      if (!sync.hasSession || device == null) return;
+      final status = await sync.supporterStatus().timeout(
+        const Duration(seconds: 8),
+      );
+      if (!mounted ||
+          sync.deviceId != device ||
+          ModalRoute.isCurrentOf(context) != true ||
+          _destination != null) {
+        return;
+      }
+      if (status.isActiveAt(DateTime.now())) {
+        Navigator.of(context).pop(SupporterGateResult.allowed);
+        return;
+      }
+      if (status.deviceLimit > 0) return;
+      if (_playPurchase) {
+        final offer = await loadGooglePlaySupporterTrial();
+        if (mounted &&
+            sync.deviceId == device &&
+            ModalRoute.isCurrentOf(context) == true &&
+            _destination == null &&
+            offer != null) {
+          setState(() => _playTrial = offer);
+        }
+      } else if (status.stripeTrialAvailable &&
+          stripeSupporterTrialLink(
+                CloudConfig.supporterPanelUrl,
+                DistributionConfig.channel,
+              ) !=
+              null) {
+        setState(() => _stripeTrial = status);
+      }
+    } catch (_) {
+      // The purchase and account paths remain available when eligibility is unknown.
     }
-    return uri;
   }
 
   Future<void> _refresh() async {
-    if (_checking) return;
+    if (_busy) return;
     setState(() {
       _checking = true;
+      _offerAccount = false;
       _message = null;
     });
     try {
@@ -128,20 +201,146 @@ class _SupporterGateState extends State<_SupporterGate> {
         Navigator.of(context).pop(SupporterGateResult.allowed);
         return;
       }
+      _offerAccount = widget.access.isConfigured && !_accountView;
       _message = _consumptionOnly
-          ? tr(
-              'Assign an existing Supporter place to this device in the panel, then refresh access.',
-            )
-          : tr('Enable Supporter for this device in the panel under Devices.');
+          ? 'Assign an existing Supporter place to this device in the panel, then refresh access.'
+          : 'Enable Supporter for this device in the panel under Devices.';
     } catch (_) {
       if (!mounted) return;
-      _message = tr(
-        'Could not check access. Check your connection and try again.',
+      _message = 'Could not check access. Check your connection and try again.';
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_busy) _refreshFocus.requestFocus();
+    });
+  }
+
+  Future<void> _buy() async {
+    final stripeLink = _stripeTrial != null || _wideWebOffer
+        ? stripeSupporterTrialLink(
+            CloudConfig.supporterPanelUrl,
+            DistributionConfig.channel,
+          )
+        : null;
+    if (_playTrial case final offer?) {
+      final purchased = await showGooglePlaySupporterTrial(
+        context,
+        offer: offer,
+        showSplitScreen: _showSplitScreen,
+        initialBenefit: _initialBenefit,
+        resume: _resume,
+        onTrialUnavailable: () {
+          if (mounted) setState(() => _playTrial = null);
+        },
+      );
+      if (purchased && mounted) await _refresh();
+      return;
+    }
+    if ((stripeLink ?? _plans) case final link? when !_playPurchase) {
+      final purchased = await showStripeSupporterTrial(
+        context,
+        link: link,
+        showSplitScreen: _showSplitScreen,
+        annualNetMinor: _stripeTrial?.stripeTrialAnnualNetMinor,
+        currency: _stripeTrial?.stripeTrialCurrency,
+        refreshAccess: () => widget.access.refresh(widget.feature),
+        initialBenefit: _initialBenefit,
+        resume: _resume,
+        startAtCheckout: true,
+        showTrial: _stripeTrial != null,
+      );
+      if (purchased && mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop(SupporterGateResult.allowed);
+      }
+      return;
+    }
+    if (_playPurchase) {
+      final purchased = await showGooglePlaySupporter(
+        context,
+        onPairAccount: _showAccount,
+      );
+      if (purchased && mounted) await _refresh();
+    }
+  }
+
+  Future<void> _showAccount() async {
+    if (_busy) return;
+    final language = AppLanguageController.instance.language.code;
+    final panel = CloudConfig.accountPanelUrl(language);
+    if (!isConfiguredPanelUrl(CloudConfig.panelUrl)) return;
+    setState(() {
+      _loadingAccount = true;
+      _message = null;
+    });
+    String? code;
+    String? message;
+    try {
+      final sync = CloudSync();
+      if (!await sync.isPaired()) {
+        code = (await sync.requestPairingCode()).code;
+      }
+    } catch (_) {
+      message = 'Could not check access. Check your connection and try again.';
+    } finally {
+      if (mounted) setState(() => _loadingAccount = false);
+    }
+    if (mounted) {
+      _showDestination(
+        Uri.parse(pairingPanelLink(panel, code ?? '')),
+        account: true,
+        message: message,
       );
     }
-    setState(() => _checking = false);
+  }
+
+  void _showDestination(Uri link, {required bool account, String? message}) {
+    setState(() {
+      _destination = link;
+      _accountView = account;
+      _message = message;
+      _offerAccount = false;
+    });
+  }
+
+  void _returnToOffer() {
+    setState(() {
+      _destination = null;
+      _accountView = false;
+      _message = null;
+      _offerAccount = false;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_checking) _refreshFocus.requestFocus();
+      if (mounted) {
+        (_plans != null || _playPurchase ? _buyFocus : _refreshFocus)
+            .requestFocus();
+      }
+    });
+  }
+
+  Future<void> _openBrowser(Uri link) async {
+    if (_busy) return;
+    setState(() {
+      _opening = true;
+      _message = null;
+    });
+    var opened = false;
+    try {
+      opened = await launchUrl(link, mode: LaunchMode.externalApplication);
+      if (!opened &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          await supportsLaunchMode(LaunchMode.inAppBrowserView)) {
+        opened = await launchUrl(link, mode: LaunchMode.inAppBrowserView);
+      }
+    } catch (_) {
+      // The URL and QR remain usable when the platform can't launch a browser.
+    }
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      if (!opened) {
+        _message = 'Could not open the browser. Scan the code or enter the address on your phone.';
+      }
     });
   }
 
@@ -150,38 +349,55 @@ class _SupporterGateState extends State<_SupporterGate> {
       AppAppearance(child: Builder(builder: _buildScreen));
 
   Widget _buildScreen(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final title = widget.resumeTitle?.trim();
-    final resumePrompt =
-        widget.freeActionLabel != null &&
-        title != null &&
-        title.isNotEmpty &&
-        widget.resumePosition != null;
-    final panel = _panel;
+    final destination = _destination;
+    if (destination == null) {
+      return FocusScope(
+        node: _scope,
+        child: PremiumOfferDialog(
+          onClose: () => Navigator.pop(context, SupporterGateResult.cancelled),
+          showSplitScreen: _showSplitScreen,
+          showTrial: _trialAvailable,
+          showTrialForNewSubscribers: _wideWebOffer,
+          initialBenefit: _initialBenefit,
+          resume: _resume,
+          actions: _offerActions(),
+          wideActions: _wideWebOffer ? _wideOfferActions() : null,
+          purchaseTerms: _wideWebOffer && _stripeTrial != null
+              ? Text(
+                  stripeSupporterTrialTerms(
+                    _stripeTrial?.stripeTrialAnnualNetMinor,
+                    _stripeTrial?.stripeTrialCurrency,
+                  ),
+                  style: text.bodySmall,
+                )
+              : null,
+          details: _offerDetails(text),
+        ),
+      );
+    }
     return FocusScope(
       node: _scope,
       child: Dialog(
         backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        insetPadding: const EdgeInsets.all(20),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: 538,
+            maxWidth: 780,
             maxHeight: MediaQuery.sizeOf(context).height - 40,
           ),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              gradient: const RadialGradient(
-                center: Alignment(0.9, -1),
-                radius: 1.65,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
                 colors: [
                   Color(0xFF482135),
                   Color(0xFF251B2F),
                   Color(0xFF161A28),
                 ],
-                stops: [0, 0.42, 1],
               ),
-              border: Border.all(color: const Color(0xFF533B51)),
+              border: Border.all(color: const Color(0xFF786981)),
               borderRadius: BorderRadius.circular(22),
               boxShadow: const [
                 BoxShadow(
@@ -199,47 +415,24 @@ class _SupporterGateState extends State<_SupporterGate> {
                     Flexible(
                       child: SingleChildScrollView(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(28, 30, 28, 12),
-                          child: _showAccount
-                              ? _accountContent(
-                                  context,
-                                  colors,
-                                  text,
-                                  _accountPanel,
-                                )
-                              : _offerContent(
-                                  context,
-                                  colors,
-                                  text,
-                                  panel,
-                                  title,
-                                  resumePrompt,
-                                ),
+                          padding: const EdgeInsets.fromLTRB(28, 29, 28, 12),
+                          child: _destinationContent(text, destination),
                         ),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
-                      child: _showAccount
-                          ? _accountActions(context, _accountPanel)
-                          : _offerActions(
-                              context,
-                              colors,
-                              panel,
-                              resumePrompt || _multiView,
-                            ),
+                      padding: const EdgeInsets.fromLTRB(28, 0, 28, 15),
+                      child: _refreshButton(autofocus: false),
                     ),
                   ],
                 ),
-                Positioned(
+                PositionedDirectional(
                   top: 5,
-                  right: 5,
+                  end: 5,
                   child: IconButton(
-                    tooltip: tr('Close'),
-                    onPressed: () =>
-                        Navigator.of(context)
-                            .pop(SupporterGateResult.cancelled),
-                    icon: const Icon(Icons.close_rounded),
+                    tooltip: tr('Back to options'),
+                    onPressed: _returnToOffer,
+                    icon: const Icon(Icons.arrow_back_rounded),
                     color: const Color(0xFFFBF8FB),
                   ),
                 ),
@@ -251,431 +444,261 @@ class _SupporterGateState extends State<_SupporterGate> {
     );
   }
 
-  Widget _offerContent(
-    BuildContext context,
-    ColorScheme colors,
-    TextTheme text,
-    Uri? panel,
-    String? title,
-    bool resumePrompt,
-  ) {
-    final foreground = const Color(0xFFFBF8FB);
-    final secondary = const Color(0xFFE2D9E6);
-    final position = widget.resumePosition;
-    final duration = widget.resumeDuration;
+  TextStyle? _titleStyle(TextTheme text) => text.headlineSmall?.copyWith(
+    color: const Color(0xFFFBF8FB),
+    fontSize: 30,
+    fontWeight: FontWeight.w700,
+    height: 1.12,
+  );
+
+  TextStyle? _bodyStyle(TextTheme text) =>
+      text.bodyMedium?.copyWith(color: const Color(0xFFE2D9E6));
+
+  Widget _offerDetails(TextTheme text) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (widget.feature == SupporterFeature.vodResume && _resume != null)
+        Text(
+          tr('TVBro Premium is required to resume.'),
+          style: _bodyStyle(text),
+        ),
+      if (!_playPurchase && _consumptionOnly) ...[
+        const SizedBox(height: 8),
+        Text(
+          tr(
+            'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.',
+          ),
+          style: _bodyStyle(text),
+        ),
+      ],
+      if (_message != null || !widget.access.isConfigured)
+        _feedback(
+          text,
+          _message ??
+              (_consumptionOnly
+                  ? 'Account connection is not configured in this build.'
+                  : 'Subscriptions are not configured in this build.'),
+        ),
+    ],
+  );
+
+  Widget _destinationContent(TextTheme text, Uri link) {
+    final account = _accountView;
+    final pairing = account && link.queryParameters.containsKey('code');
+    final browser = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!account)
+          Text(
+            tr('Choose a plan in the TVBro panel.'),
+            style: _bodyStyle(text),
+          ),
+        if (pairing)
+          Text(
+            tr('Scan the code or enter it under Devices in the panel.'),
+            style: _bodyStyle(text),
+          ),
+        const SizedBox(height: 12),
+        FilledButton(
+          autofocus: true,
+          onPressed: _busy ? null : () => _openBrowser(link),
+          style: _buttonStyle(
+            fill: const Color(0xFFFF819F),
+            foreground: const Color(0xFF24121B),
+          ),
+          child: Text(tr('Open in browser')),
+        ),
+        if (_message != null) _feedback(text, _message!),
+        if (_offerAccount)
+          TextButton(
+            onPressed: _busy ? null : _showAccount,
+            child: Text(tr('Manage existing access')),
+          ),
+      ],
+    );
+    final qr = Column(
+      children: [
+        Text(
+          tr('Scan with your phone'),
+          textAlign: TextAlign.center,
+          style: text.titleMedium?.copyWith(color: const Color(0xFFFBF8FB)),
+        ),
+        const SizedBox(height: 8),
+        PairingQrView(
+          link: link.toString(),
+          showCaption: false,
+          semanticsLabel: pairing
+              ? null
+              : tr(
+                  account
+                      ? 'Open panel'
+                      : 'QR code for the TVBro Premium plans',
+                ),
+        ),
+        const SizedBox(height: 8),
+        SelectableText(
+          link.authority + (link.path == '/' ? '' : link.path),
+          textAlign: TextAlign.center,
+          style: text.titleSmall?.copyWith(color: const Color(0xFFFFB8CA)),
+        ),
+        if (pairing)
+          SelectableText(
+            link.queryParameters['code']!,
+            style: text.titleMedium?.copyWith(color: const Color(0xFFFBF8FB)),
+          ),
+      ],
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(right: 36),
+          padding: const EdgeInsetsDirectional.only(end: 24),
           child: Text(
-            'TVBro Supporter',
-            style: text.titleMedium?.copyWith(
-              color: const Color(0xFFFFB8CA),
-              fontWeight: FontWeight.w600,
+            tr(
+              account
+                  ? (pairing ? 'Pair this device' : 'Manage existing access')
+                  : 'Buy TVBro Premium',
             ),
+            style: _titleStyle(text),
           ),
         ),
-        const SizedBox(height: 16),
-        Text(
-          resumePrompt
-              ? tr('Resume from {position}', {
-                  'position': _formatPlaybackTime(position!),
-                })
-              : tr(_multiView ? 'Two live channels' : 'Supporter features'),
-          style: text.headlineSmall?.copyWith(
-            color: foreground,
-            fontSize: 32,
-            height: 1.08,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.8,
-          ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) => constraints.maxWidth < 480
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [browser, const SizedBox(height: 14), qr],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: browser),
+                    const SizedBox(width: 24),
+                    SizedBox(width: 222, child: qr),
+                  ],
+                ),
         ),
-        if (resumePrompt) ...[
-          const SizedBox(height: 6),
+        if (!account) ...[
+          const SizedBox(height: 10),
           Text(
-            tr('Continue watching “{title}”.', {'title': title!}),
-            style: text.bodyLarge?.copyWith(color: secondary, height: 1.45),
-          ),
-          if (duration != null && duration > Duration.zero) ...[
-            const SizedBox(height: 16),
-            _playbackProgress(context, position!, duration),
-          ],
-        ],
-        const SizedBox(height: 16),
-        if (_multiView)
-          Text(
-            tr('Add a second channel and choose which one to listen to.'),
-            style: text.bodyMedium?.copyWith(color: secondary, height: 1.45),
-          ),
-        if (_consumptionOnly)
-          Text(
-            tr(
-              'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.',
-            ),
-            style: text.bodyMedium?.copyWith(color: secondary, height: 1.45),
-          )
-        else if (resumePrompt)
-          Text(
-            tr(
-              'Supporter also includes profile and favorites sync and recurring recordings on supported devices.',
-            ),
-            style: text.bodyMedium?.copyWith(color: secondary, height: 1.45),
-          )
-        else if (!_multiView) ...[
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: const Color(0x33292136),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0x555B475D)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  tr('5 devices · PLN 24.99/year'),
-                  style: text.titleMedium?.copyWith(color: foreground),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  tr('Plus applicable tax'),
-                  style: text.bodySmall?.copyWith(color: secondary),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (favoritesRequireSupporter)
-            _benefit(
-              Icons.star_outline_rounded,
-              'Favorites',
-              SupporterFeature.favorites,
-            ),
-          _benefit(
-            Icons.event_repeat_rounded,
-            'Recurring recordings',
-            SupporterFeature.recurringRecordings,
-          ),
-          _benefit(
-            Icons.sync_rounded,
-            'Settings and favorites sync',
-            SupporterFeature.automaticFavorites,
-          ),
-          _benefit(
-            Icons.play_circle_outline_rounded,
-            'Movie and series resume',
-            SupporterFeature.vodResume,
-          ),
-        ],
-        if ((resumePrompt || _multiView) && !_consumptionOnly) ...[
-          const SizedBox(height: 12),
-          Container(height: 1, color: const Color(0xFF5B475D)),
-          const SizedBox(height: 12),
-          Text(
-            tr('5 devices · PLN 24.99/year'),
-            style: text.titleMedium?.copyWith(
-              color: foreground,
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            tr('Plus applicable tax'),
-            style: text.bodySmall?.copyWith(color: secondary),
-          ),
-        ],
-        if (!resumePrompt && !_multiView) ...[
-          const SizedBox(height: 12),
-          Text(
-            tr('Watching stays free.'),
-            style: text.bodySmall?.copyWith(color: secondary),
-          ),
-        ],
-        if (panel == null || _message != null) ...[
-          const SizedBox(height: 12),
-          _feedback(
-            colors,
-            text,
-            _message ??
-                tr(
-                  _consumptionOnly
-                      ? 'Account connection is not configured in this build.'
-                      : 'Subscriptions are not configured in this build.',
-                ),
+            tr('Already have access?'),
+            textAlign: TextAlign.center,
+            style: _bodyStyle(text),
           ),
         ],
       ],
     );
   }
 
-  Widget _accountContent(
-    BuildContext context,
-    ColorScheme colors,
-    TextTheme text,
-    Uri? panel,
-  ) {
-    final foreground = const Color(0xFFFBF8FB);
-    final secondary = const Color(0xFFE2D9E6);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 270),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 36),
-            child: Text(
-              'TVBro Supporter',
-              style: text.titleMedium?.copyWith(
-                color: const Color(0xFFFFB8CA),
-                fontWeight: FontWeight.w600,
-              ),
+  Widget _offerActions() {
+    final canBuy = _plans != null || _playPurchase;
+    final focusBuy = canBuy && (isTelevision || widget.freeActionLabel == null);
+    final mobileTrial =
+        _trialAvailable &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !isTelevision;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Divider(color: Color(0xFF786981)),
+        _responsiveActions([
+          if (canBuy) _purchaseButton(autofocus: focusBuy),
+          if (!mobileTrial)
+            _refreshButton(
+              autofocus: !canBuy && widget.freeActionLabel == null,
             ),
-          ),
-          const SizedBox(height: 22),
-          Text(
-            tr('Check Supporter access'),
-            style: text.headlineSmall?.copyWith(
-              color: foreground,
-              fontSize: 30,
-              height: 1.08,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.7,
-            ),
-          ),
+        ]),
+        if (mobileTrial) ...[
           const SizedBox(height: 8),
-          Text(
-            tr(
-              _multiView
-                  ? 'Check whether this device has an active Supporter place.'
-                  : 'If you activated Supporter on this device, check access and return to the movie.',
-            ),
-            style: text.bodyMedium?.copyWith(color: secondary, height: 1.45),
+          PremiumOfferSecondaryActions(
+            onRefresh: _busy ? null : _refresh,
+            onClose: () =>
+                Navigator.pop(context, SupporterGateResult.cancelled),
           ),
-          if (panel == null || _message != null) ...[
-            const SizedBox(height: 14),
-            _feedback(
-              colors,
-              text,
-              _message ??
-                  tr(
-                    _consumptionOnly
-                        ? 'Account connection is not configured in this build.'
-                        : 'Subscriptions are not configured in this build.',
-                  ),
-            ),
-          ],
         ],
-      ),
-    );
-  }
-
-  Widget _offerActions(
-    BuildContext context,
-    ColorScheme colors,
-    Uri? panel,
-    bool contextualOffer,
-  ) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      const SizedBox(height: 4),
-      if (contextualOffer) ...[
-        _resumeActions(context, panel),
-        const SizedBox(height: 4),
-        TextButton(
-          onPressed: _enterAccount,
-          style: _buttonStyle(foreground: const Color(0xFFEFDEED)),
-          child: Text(
-            tr('I already have Supporter'),
-            style: const TextStyle(decoration: TextDecoration.underline),
+        if (canBuy) ...[
+          const SizedBox(height: 5),
+          Text(
+            tr('Already have Supporter?'),
+            style: const TextStyle(color: Color(0xFFE2D9E6)),
           ),
-        ),
-      ] else
-        _standardActions(context, colors, panel),
-    ],
-  );
-
-  Widget _accountActions(BuildContext context, Uri? panel) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      _responsiveActions([
-        FilledButton.icon(
-          autofocus: true,
-          focusNode: _refreshFocus,
-          onPressed: _checking ? null : _refresh,
-          icon: _checking
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Color(0xFF24121B),
-                  ),
-                )
-              : const Icon(Icons.refresh_rounded, size: 20),
-          label: Text(tr(_checking ? 'Checking…' : 'Check access')),
-          style: _buttonStyle(
-            fill: const Color(0xFFFF819F),
-            foreground: const Color(0xFF24121B),
-          ),
-        ),
-        if (panel != null)
-          OutlinedButton(
-            onPressed: () => _openPanel(panel),
-            style: _buttonStyle(
-              fill: const Color(0xFF292636),
-              foreground: const Color(0xFFFBF8FB),
-              border: const Color(0xFF786981),
-            ),
+        ],
+        if ((_offerAccount || _consumptionOnly && !canBuy) &&
+            widget.access.isConfigured)
+          TextButton(
+            onPressed: _busy ? null : _showAccount,
             child: Text(tr('Manage existing access')),
           ),
-      ]),
-      const SizedBox(height: 8),
-      TextButton(
-        focusNode: _backFocus,
-        onPressed: _returnToOptions,
-        style: _buttonStyle(foreground: const Color(0xFFEFDEED)),
-        child: Text(
-          tr('Back to options'),
-          style: const TextStyle(decoration: TextDecoration.underline),
-        ),
+        if (widget.freeActionLabel case final label?)
+          TextButton(
+            autofocus: !focusBuy,
+            onPressed: () => Navigator.pop(context, SupporterGateResult.free),
+            style: _buttonStyle(foreground: const Color(0xFFEFDEED)),
+            child: Text(tr(label)),
+          ),
+      ],
+    );
+  }
+
+  Widget _wideOfferActions() => Column(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+      OverflowBar(
+        alignment: MainAxisAlignment.end,
+        spacing: 8,
+        overflowSpacing: 4,
+        children: [
+          OutlinedButton(
+            onPressed: () =>
+                Navigator.pop(context, SupporterGateResult.cancelled),
+            child: Text(tr('Not now')),
+          ),
+          _purchaseButton(
+            autofocus: isTelevision || widget.freeActionLabel == null,
+          ),
+        ],
       ),
+      if (widget.freeActionLabel case final label?)
+        TextButton(
+          onPressed: () => Navigator.pop(context, SupporterGateResult.free),
+          child: Text(tr(label)),
+        ),
     ],
   );
 
-  Widget _playbackProgress(
-    BuildContext context,
-    Duration position,
-    Duration duration,
-  ) {
-    final elapsed = _formatPlaybackTime(position);
-    final total = _formatPlaybackTime(duration);
-    final progress = (position.inMilliseconds / duration.inMilliseconds).clamp(
-      0.0,
-      1.0,
-    );
-    return Semantics(
-      label: tr('Saved position: {position} of {total}', {
-        'position': elapsed,
-        'total': total,
-      }),
-      child: ExcludeSemantics(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 7,
-                color: const Color(0xFFFF819F),
-                backgroundColor: const Color(0xFF574253),
-              ),
-            ),
-            const SizedBox(height: 7),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  elapsed,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFFFFB8CA),
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                Text(
-                  total,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFFE2D9E6),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+  Widget _purchaseButton({required bool autofocus}) => FilledButton(
+    autofocus: autofocus,
+    focusNode: _buyFocus,
+    onPressed: _busy ? null : _buy,
+    style: PremiumOfferDialog.primaryStyle,
+    child: Text(
+      tr(
+        _trialAvailable
+            ? 'Start free trial'
+            : _playPurchase
+            ? 'Buy with Google Play'
+            : _wideWebOffer
+            ? 'Try TVBro Premium'
+            : 'Buy',
       ),
-    );
-  }
+    ),
+  );
 
-  Widget _resumeActions(BuildContext context, Uri? panel) {
-    final foreground = const Color(0xFFFBF8FB);
-    final actions = <Widget>[
-      if (panel != null && !_consumptionOnly)
-        FilledButton(
-          onPressed: () => _openPanel(panel),
-          style: _buttonStyle(
-            fill: const Color(0xFFFF819F),
-            foreground: const Color(0xFF24121B),
-          ),
-          child: Text(tr('See offer')),
-        ),
-      if (widget.freeActionLabel case final label?)
-        OutlinedButton(
-          autofocus: true,
-          focusNode: _resumeFocus,
-          onPressed: () => Navigator.of(context).pop(SupporterGateResult.free),
-          style: _buttonStyle(
-            fill: const Color(0xFF292636),
-            foreground: foreground,
-            border: const Color(0xFF786981),
-          ),
-          child: Text(tr(label)),
-        ),
-    ];
-    return _responsiveActions(actions);
-  }
-
-  Widget _standardActions(
-    BuildContext context,
-    ColorScheme colors,
-    Uri? panel,
-  ) {
-    final actions = <Widget>[
-      TextButton(
-        autofocus: widget.freeActionLabel != null,
-        onPressed: () => Navigator.of(context).pop(SupporterGateResult.free),
-        style: _buttonStyle(foreground: const Color(0xFFEFDEED)),
-        child: Text(tr(widget.freeActionLabel ?? 'Not now')),
-      ),
-      if (panel != null)
-        OutlinedButton(
-          onPressed: () => _openPanel(panel),
-          style: _buttonStyle(
-            fill: const Color(0xFF292636),
-            foreground: const Color(0xFFFBF8FB),
-            border: const Color(0xFF786981),
-          ),
-          child: Text(
-            tr(_consumptionOnly ? 'Manage existing access' : 'Open panel'),
-          ),
-        ),
-      FilledButton.icon(
-        autofocus: widget.freeActionLabel == null,
-        focusNode: _refreshFocus,
-        onPressed: _checking ? null : _refresh,
-        icon: _checking
-            ? const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Color(0xFF24121B),
-                ),
-              )
-            : const Icon(Icons.refresh_rounded, size: 20),
-        label: Text(tr(_checking ? 'Checking…' : 'Refresh access')),
-        style: _buttonStyle(
-          fill: const Color(0xFFFF819F),
-          foreground: const Color(0xFF24121B),
-        ),
-      ),
-    ];
-    return _responsiveActions(actions);
-  }
+  Widget _refreshButton({required bool autofocus}) => OutlinedButton(
+    autofocus: autofocus,
+    focusNode: _refreshFocus,
+    onPressed: _busy ? null : _refresh,
+    style: _buttonStyle(
+      fill: const Color(0xFF292636),
+      foreground: const Color(0xFFFBF8FB),
+      border: const Color(0xFF786981),
+    ),
+    child: Text(
+      tr(_checking || _loadingAccount ? 'Checking…' : 'Refresh access'),
+    ),
+  );
 
   Widget _responsiveActions(List<Widget> actions) => LayoutBuilder(
     builder: (context, constraints) {
@@ -701,14 +724,13 @@ class _SupporterGateState extends State<_SupporterGate> {
     },
   );
 
-  Widget _feedback(ColorScheme colors, TextTheme text, String message) =>
-      Semantics(
-        liveRegion: true,
-        child: Text(
-          message,
-          style: text.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-        ),
-      );
+  Widget _feedback(TextTheme text, String message) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: Semantics(
+      liveRegion: true,
+      child: Text(tr(message), style: _bodyStyle(text)),
+    ),
+  );
 
   ButtonStyle _buttonStyle({
     Color? fill,
@@ -735,69 +757,4 @@ class _SupporterGateState extends State<_SupporterGate> {
       RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
   );
-
-  void _enterAccount() {
-    setState(() {
-      _showAccount = true;
-      _message = null;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refreshFocus.requestFocus();
-    });
-  }
-
-  void _returnToOptions() {
-    setState(() {
-      _showAccount = false;
-      _message = null;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (widget.freeActionLabel != null) {
-        _resumeFocus.requestFocus();
-      } else {
-        _refreshFocus.requestFocus();
-      }
-    });
-  }
-
-  Future<void> _openPanel(Uri panel) async {
-    await launchUrl(panel, mode: LaunchMode.externalApplication);
-  }
-
-  String _formatPlaybackTime(Duration duration) {
-    final hours = duration.inHours;
-    final minutes = duration.inMinutes.remainder(60);
-    final seconds = duration.inSeconds.remainder(60);
-    if (hours > 0) {
-      return '$hours:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-    }
-    return '${duration.inMinutes}:${seconds.toString().padLeft(2, '0')}';
-  }
-
-  Widget _benefit(IconData icon, String label, SupporterFeature feature) {
-    final colors = Theme.of(context).colorScheme;
-    final selected = widget.feature == feature;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          Icon(
-            icon,
-            size: 22,
-            color: selected ? colors.primary : colors.onSurfaceVariant,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              tr(label),
-              style: TextStyle(
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

@@ -27,7 +27,14 @@ String translate(
       : null;
   final message =
       polish ?? internationalMessages[language.code]?[english] ?? english;
-  return message.replaceAllMapped(RegExp(r'\{(\w+)\}'), (match) {
+  // Keep the existing translation keys and leave user-supplied values intact.
+  final branded = message.contains('Supporter') || message.contains('TVBro Pro')
+      ? message.replaceAllMapped(
+          RegExp(r'\b(?:(TVBro) (?:Pro|Supporter)|Supporter)\b'),
+          (match) => match[1] == null ? 'Premium' : 'TVBro Premium',
+        )
+      : message;
+  return branded.replaceAllMapped(RegExp(r'\{(\w+)\}'), (match) {
     final value = parameters[match[1]];
     return value?.toString() ?? match[0]!;
   });

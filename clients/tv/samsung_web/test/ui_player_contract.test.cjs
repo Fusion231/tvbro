@@ -69,6 +69,7 @@ function harness(count = 161) {
     query(action, args) {
       calls.push([action, args]);
       if (env.onQuery) env.onQuery(action, args);
+      if (action === 'media.episodes' && env.loadEpisodes) return env.loadEpisodes(args);
       if (action === 'playback.play') {
         if (env.failPlayback) return Promise.reject(new Error('failure'));
         if (env.openPlayback) return env.openPlayback(args);
@@ -259,6 +260,37 @@ test('keys arriving during an asynchronous seek serialize and retain the latest 
 test('seek intent is cancelled when its playback identity is replaced',async()=>{
   const kit=harness();realSeek(kit);kit.env.seek(10);kit.view.playbackRequest++;
   await kit.expire(120);assert.equal(kit.calls.filter(row=>row[0]==='absoluteSeek').length,0);
+});
+test('episode controls use the source opened for playback and keep the selected season', async () => {
+  const kit = harness(), parent = {kind:'season',id:'season-two'};
+  const episodes = ['first','second','third'].map(id => ({kind:'episode',id,parentId:parent.id}));
+  kit.view.episodes = {parent,sourceId:'series-source'};
+  let activeSource = 'source';
+  kit.env.openPlayback = async args => {
+    await Promise.resolve();
+    activeSource = args.sourceId;
+  };
+  kit.env.loadEpisodes = async args => {
+    if (args.sourceId !== activeSource || args.parent !== parent) return {};
+    const index = episodes.indexOf(args.item);
+    return {parent,previous:episodes[index - 1],next:episodes[index + 1]};
+  };
+
+  await kit.env.playContent({item:episodes[1],sourceId:'series-source'});
+  await kit.settle();
+  assert.equal(kit.nodes.get('previous-episode').disabled, false);
+  assert.equal(kit.nodes.get('next-episode').disabled, false);
+  kit.env.changeEpisode(1);
+  await kit.settle();
+  assert.equal(kit.plays().at(-1)[1].item.id, 'third');
+  assert.equal(kit.nodes.get('next-episode').disabled, true);
+  kit.env.changeEpisode(-1);
+  await kit.settle();
+  assert.equal(kit.plays().at(-1)[1].item.id, 'second');
+  kit.env.changeEpisode(-1);
+  await kit.settle();
+  assert.equal(kit.plays().at(-1)[1].item.id, 'first');
+  assert.equal(kit.nodes.get('previous-episode').disabled, true);
 });
 test('automatic episode advance consumes only one genuine completion for the current identity',()=>{
   const kit=harness(),item={kind:'episode',id:'second'},next={kind:'episode',id:'third'};

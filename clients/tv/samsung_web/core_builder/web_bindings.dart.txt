@@ -995,7 +995,7 @@ class _WebCatalogCache {
     for(final season in seasons)if(season.id==parent.id)return season;
     return null;
   }
-  Future<Map<String,dynamic>> playbackEpisodes(MediaItem current) async {
+  Future<Map<String,dynamic>> playbackEpisodes(MediaItem current,MediaItem? selectedParent) async {
     if(current.kind!=ContentKind.episode)return {'items':const []};
     final expectedGeneration=generation;
     final parents=<String,MediaItem>{}, siblings=<String,MediaItem>{};
@@ -1014,7 +1014,9 @@ class _WebCatalogCache {
         }
       }
     }
-    var parent=parents[current.parentId];
+    var parent=parents[current.parentId]??(
+      selectedParent!=null&&selectedParent.id==current.parentId&&
+        (selectedParent.kind==ContentKind.season||selectedParent.kind==ContentKind.series)?selectedParent:null);
     try {
       if(parent!=null)parent=await mediaParent(parent);
       if(parent!=null) {
@@ -2525,7 +2527,7 @@ JSObject createSourceBridge(JSString configText,JSFunction transport,[JSFunction
         case 'mediaItemsPage':return source.mediaItemsPage(kind,categoryId:args['categoryId'] as String?,parent:parent,page:args['page'] as int? ?? 1);
         case 'searchMedia':return source.searchMedia(kind,args['query'] as String? ?? '',categoryId:args['categoryId'] as String?);
         case 'mediaDetails':return catalog.providerDetails(item!);
-        case 'playbackEpisodes':return catalog.playbackEpisodes(item!);
+        case 'playbackEpisodes':return catalog.playbackEpisodes(item!,parent);
         case 'seriesProgress':return catalog.seriesProgress(item!,args['positions'] as List? ?? const [],prepareNext:args['prepareNext']!=false);
         case 'resolve':return source.resolve(channel!);
         case 'resolveMedia':return source.resolveMedia(item!);

@@ -13,7 +13,7 @@ const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.
 const names = ['openEntry','showDetails','detailsDuration','runtimeLabel','detailsCurrent','renderDetailsInformation','loadDetailsSeasons',
   'selectDetailsSeason','selectDetailsEpisode','toggleDetailsSeason','renderEpisodeWindow','updateEpisodeProgress','startDetailsPlayback','discardDetails',
   'restoreDetails','moveDetails','time','updateSeriesProgress','episodeNumberLabel','episodeSummaryLabel',
-  'favoriteError','supporterDialog','supporterQr','openSupporterQr','resumeSupporterDialog','chooseResume','dialogButton','showMedia'];
+  'favoriteError','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','resumeSupporterDialog','chooseResume','dialogButton','showMedia'];
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
 
@@ -115,6 +115,7 @@ function harness(options = {}) {
   const modal = new Node('div'); modal.hidden = true; nodes.set('modal-layer',modal);
   const body = new Node('body');
   env = {Promise,Math,Number,String,Object,view:{screen:'media',request:1,mediaRequest:0,source:{id:'source'},profile:{id:'profile'}},
+    renderPremiumPreview(record, initial) { record.initialBenefit = initial; },
     dialogs:[],suspendedDetails:null,detailsStart:null,document:{activeElement:null,body},
     contentArgs:item => ({item,sourceId:'source'}),
     contextFor:() => Promise.resolve(),
@@ -270,7 +271,8 @@ test('a saved movie opens its Supporter offer with free playback focused', async
   const details = kit.env.showDetails(item,'source');
   await kit.settle(); details.primary.click(); await kit.settle();
   const gate = kit.env.dialogs.at(-1), focused = kit.env.document.activeElement;
-  assert.match(gate.node.textContent,/Resume from 2:05/);
+  assert.match(gate.node.textContent,/TVBro Premium/);
+  assert.equal(gate.initialBenefit,'resume');
   assert.match(gate.body.textContent,/Continue watching “Movie”/);
   assert.equal(gate.body.querySelector('.resume-supporter-progress').value,125);
   assert.equal(focused.textContent,'Watch from beginning');
@@ -305,12 +307,12 @@ test('the resume offer shows the panel QR and rechecks access for this device be
   assert.equal(offer.body.querySelector('.supporter-qr').src,'data:image/svg+xml,qr');
   assert.match(offer.body.textContent,/https:\/\/panel\.fixture\/\?billing=1/);
   offer.actions.firstChild.click();
-  gate.actions.children.find(node => node.textContent === 'I already have Supporter').click();
+  gate.actions.children.find(node => node.textContent === 'I already have access').click();
   assert.equal(kit.env.document.activeElement.textContent,'Check access');
   const check = kit.env.dialogs.at(-1);
   const checkAccess = check.actions.firstChild;
   checkAccess.click(); await kit.settle();
-  assert.match(check.error.textContent,/Supporter is not active on this device yet/);
+  assert.match(check.error.textContent,/TVBro Premium is not active on this device yet/);
   assert.equal(kit.calls.some(([action]) => action === 'play'),false);
   allowed = true;
   checkAccess.click(); await kit.settle();
@@ -421,7 +423,7 @@ test('adding a movie without Supporter opens the offer and keeps the star empty'
   await kit.settle();
   const offer = kit.env.dialogs.at(-1);
   assert.notEqual(offer, record);
-  assert.match(offer.body.textContent, /Save and manage your favorite channels, movies and series/);
+  assert.equal(offer.initialBenefit, 'favorites');
   assert.equal(favorite.textContent, '♡ Favorites');
 });
 
@@ -434,6 +436,7 @@ test('opening Favorites without Supporter keeps Home visible and opens the offer
   await kit.env.showMedia('favorites');
   assert.equal(kit.env.view.screen, 'home');
   assert.equal(kit.env.dialogs.length, 1);
+  assert.equal(kit.env.dialogs[0].initialBenefit, 'favorites');
 });
 
 function seriesSummary(overrides = {}) {

@@ -90,6 +90,9 @@
       <section id="home-view" class="home-view" data-screen="home" hidden>
         <div class="home-content">
         <p id="home-source" class="eyebrow"></p><h1>What would you like to watch?</h1>
+        <button id="home-trial" class="button trial-tile" type="button" aria-haspopup="dialog" data-nav hidden>
+          <span class="trial-tile-icon" aria-hidden="true">✦</span><span>Try TVBro Premium</span><span class="trial-tile-arrow" aria-hidden="true">→</span>
+        </button>
         <div class="home-tiles">
           <button id="home-live" class="home-tile tile-live" data-nav type="button"><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="m9 2 3 3 3-3 1.4 1.4L13.8 6H20a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6.2L7.6 3.4 9 2zM4 8v12h16V8H4zm6 2 6 4-6 4v-8z"/></svg></span><span class="tile-title">TV</span><span class="tile-arrow" aria-hidden="true">→</span></button>
           <button id="home-movie" class="home-tile tile-movie" data-nav type="button"><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="M4 4h2l2 4h3L9 4h3l2 4h3l-2-4h3l2 4V4h2v16H2V4h2zm0 6v8h16v-8H4z"/></svg></span><span class="tile-title">Movies</span><span class="tile-arrow" aria-hidden="true">→</span></button>
@@ -226,6 +229,40 @@
     <div id="player-zap-status" class="player-zap-status" role="status" hidden></div>
   </section>
   <div id="modal-layer" class="modal-layer" hidden></div>
+  <div id="premium-preview-templates" hidden>
+    <span data-premium-label="cloud"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 17a4 4 0 1 1 1-7.9 5 5 0 0 1 9.5 1h.5a3.5 3.5 0 0 1 0 7H6m4-2 2 2 3-3"/></svg><span>Cloud sync</span></span>
+    <span data-premium-label="resume"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg><span>Resume movies and series</span></span>
+    <span data-premium-label="favorites"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></svg><span>Save favorite channels</span></span>
+    <span data-premium-label="support"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20 4.5 12.5a4.5 4.5 0 0 1 6.4-6.4L12 7.2l1.1-1.1a4.5 4.5 0 0 1 6.4 6.4z"/></svg><span>Support the project</span></span>
+    <section data-premium-example="cloud">
+      <h3>Your progress in the cloud</h3>
+      <div class="premium-demo premium-cloud">
+        <div class="premium-device"><span>Phone</span><div class="premium-device-screen"><strong>24:10</strong><div class="premium-progress"></div></div><span>Paused</span></div>
+        <div class="premium-transfer" aria-hidden="true">⇄<small>TVBro</small></div>
+        <div class="premium-device"><span>TV</span><div class="premium-device-screen"><strong>24:10</strong><div class="premium-progress"></div></div><span>Ready to resume</span></div>
+      </div>
+      <p>Your progress follows you to another device on the same profile.</p>
+    </section>
+    <section data-premium-example="resume">
+      <h3>Pick up where you left off</h3>
+      <div class="premium-demo premium-resume"><div class="premium-playback"><span data-premium-episode>Episode 3</span><strong data-premium-resume>Resume from 24:10</strong></div><div class="premium-progress"></div></div>
+      <p>Playback starts from your saved position.</p>
+    </section>
+    <section data-premium-example="favorites">
+      <h3>Keep favorite channels handy</h3>
+      <div class="premium-demo premium-favorites">
+        <strong>Favorites</strong>
+        <div class="premium-channel"><span class="premium-channel-image premium-channel-sport" aria-hidden="true"></span><span>Live sports</span><span class="premium-star" aria-hidden="true">★</span></div>
+        <div class="premium-channel"><span class="premium-channel-image" aria-hidden="true"></span><span>Movie night</span><span class="premium-star" aria-hidden="true">★</span></div>
+      </div>
+      <p>Star a channel to find it in Favorites.</p>
+    </section>
+    <section data-premium-example="support">
+      <h3>Support the project</h3>
+      <div class="premium-demo premium-support"><img src="assets/logo.png" alt="TVBro"><strong>New features and app updates</strong></div>
+      <p>Your subscription supports new features and updates.</p>
+    </section>
+  </div>
   </div>
   <script src="viewport.js"></script>
   <script src="$WEBAPIS/webapis/webapis.js"></script>

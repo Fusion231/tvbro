@@ -18,6 +18,7 @@
   var profileKey = 'cloud_profile_id';
   var sourceIdsKey = 'cloud_source_ids';
   var e2eeMarksKey = 'cloud_e2ee_marks';
+  var trialShownKey = 'samsung_supporter_trial_shown_v1';
   var sourceSecretKeys = {mac:1, username:1, password:1, playlistUrl:1, epgUrl:1, epgUrls:1, userAgent:1};
   var metadataSecretKeys = {tmdbApiKey:1, tvdbApiKey:1, tvdbPin:1, mdblistApiKey:1};
   var sessionLoaded = false;
@@ -647,7 +648,11 @@
         valid_until:typeof value.valid_until === 'string' ? value.valid_until : null,
         activated_devices:Array.isArray(value.activated_devices) ? value.activated_devices : [],
         selected_devices:Array.isArray(value.selected_devices) ? value.selected_devices : [],
-        billing_ready:value.billing_ready === true
+        billing_ready:value.billing_ready === true,
+        stripe_trial_available:value.stripe_trial_available === true,
+        stripe_trial_annual_net_minor:value.stripe_trial_currency === 'PLN' &&
+          Number.isSafeInteger(value.stripe_trial_annual_net_minor) && value.stripe_trial_annual_net_minor > 0
+          ? value.stripe_trial_annual_net_minor : null
       };
     }).catch(function (failure) {
       if (rpcMissing(failure)) return free;
@@ -662,11 +667,27 @@
     return entry.pending.then(function (value) { return JSON.parse(JSON.stringify(value)); });
   }
 
-  function panelPairingLink(code, language) {
+  function supporterTrial(language) {
+    var pending = supporterStatus(true), entry = supporterRead;
+    return pending.then(function (status) {
+      if (!entry || entry !== supporterRead) return { url:null };
+      var available = status.stripe_trial_available === true && !status.supported && !status.device_limit;
+      var destination = panelUrl.replace(/^https:\/\/tvbro\.online(?:\/panel)?\/?$/i, 'https://tvbro.online/panel/');
+      return {
+        url:available ? panelPairingLink('', language, destination + '?trial=1') : null,
+        active:!!core.supporterActive(JSON.stringify(status), new Date(clock()).toISOString()),
+        hasPlaces:status.device_limit > 0,
+        shown:userState.get(trialShownKey) === '1',
+        annualNetMinor:available ? status.stripe_trial_annual_net_minor : null
+      };
+    });
+  }
+
+  function panelPairingLink(code, language, destination) {
     if (!core || typeof core.pairingPanelLink !== 'function') {
       throw error('ConfigurationError', 'The canonical TVBro cloud-link helper is unavailable.');
     }
-    return core.pairingPanelLink(panelUrl, code, language || '');
+    return core.pairingPanelLink(destination || panelUrl, code, language || '');
   }
 
   function requestPairing(args) {
@@ -1329,6 +1350,8 @@
       if (action === 'pairing.start') return Promise.resolve(requestPairing(args));
       if (action === 'pairing.status') return Promise.resolve(pairingStatus(args && args.code));
       if (action === 'supporter.status') return Promise.resolve(supporterStatus(args && args.refresh === true));
+      if (action === 'supporter.trial') return supporterTrial(args && args.language);
+      if (action === 'supporter.trialSeen') return userState.set(trialShownKey, '1');
       if (action === 'profiles.list') return Promise.resolve(profilesList());
       if (action === 'profiles.select') return Promise.resolve(selectProfile(args && args.profileId));
       if (action === 'profiles.setPin') return Promise.resolve(setProfilePin(args && args.profileId, args && args.pin));
