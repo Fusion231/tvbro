@@ -53,7 +53,9 @@ void main() {
         await db.close();
         await directory.delete(recursive: true);
       });
-      final playlist = StringBuffer('#EXTM3U\r\n')
+      final playlist = StringBuffer(
+        '#EXTM3U x-tvg-url="http://127.0.0.1:${server.port}/guide"\r\n',
+      )
         ..writeln('#EXTINF:-1 group-title="Series",Żuraw S03E01')
         ..writeln('https://example.invalid/series/episode.mkv');
       for (var i = 0; i < 500; i++) {
@@ -65,7 +67,14 @@ void main() {
         ..writeln('https://example.invalid/series/episode.mkv');
       var invalid = false;
       var requests = 0;
+      var guideRequests = 0;
       server.listen((request) async {
+        if (request.uri.path == '/guide') {
+          guideRequests++;
+          request.response.write('<?xml version="1.0"?><tv></tv>');
+          await request.response.close();
+          return;
+        }
         requests++;
         final payload = gzip.encode(
           utf8.encode(
@@ -80,14 +89,21 @@ void main() {
       });
       final repository = LibraryRepository(source: source, db: db);
       final stages = <ImportProgressStage>[];
-      await trackImportProgress(repository.synchronizeCatalog, stages.add);
+      final entries = <int>[];
+      final tv = await trackImportProgress(
+        () => repository.load(forceRefresh: true, refreshGuide: false),
+        stages.add,
+        onPlaylistEntries: entries.add,
+      );
       expect(stages, [
         ImportProgressStage.waiting,
         ImportProgressStage.downloading,
         ImportProgressStage.processing,
         ImportProgressStage.saving,
       ]);
-      final tv = await repository.load();
+      expect(entries, [500, 502]);
+      expect(repository.pendingEpgRefresh, isNull);
+      expect(guideRequests, 0);
       expect(tv.channels.length, 500);
       expect(tv.channels.last.number, 500);
       final series = (await repository.loadMedia(ContentKind.series))
@@ -113,6 +129,9 @@ void main() {
         'https://example.invalid/series/episode.mkv',
       );
       expect(requests, 1);
+      await repository.refreshEpg(tv.channels);
+      await repository.pendingEpgRefresh;
+      expect(guideRequests, 1);
 
       invalid = true;
       final previousStamp = await db.lastCatalogSynced(

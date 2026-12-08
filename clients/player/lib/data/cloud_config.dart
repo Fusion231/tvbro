@@ -55,6 +55,9 @@ class CloudConfig {
 
   static bool get hasPanel => isConfiguredPanelUrl(panelUrl);
 
+  static bool get supportsLocalSetup =>
+      isConfigured && _nativeApiUrl.isNotEmpty;
+
   /// A custom build must configure both its backend and a usable panel.
   static bool get isConfigured =>
       enabled &&
@@ -145,21 +148,28 @@ bool isConfiguredPanelUrl(String value) {
 ///   the code beside it are the real instructions.
 /// - A blank [code] leaves the code absent while a supported [language] still
 ///   opens the panel in the language chosen during app onboarding.
-/// - Any existing query is preserved; only `code` and a supported `lang` change.
-String pairingPanelLink(String panelUrl, String code, {String? language}) {
+/// - Any existing query is preserved. Premium pairing adds `premium=1`,
+///   including on the short address for entering the code by hand.
+String pairingPanelLink(
+  String panelUrl,
+  String code, {
+  String? language,
+  bool premium = false,
+}) {
   final trimmed = code.trim();
   final uri = Uri.tryParse(panelUrl);
   if (uri == null || !uri.hasScheme) return panelUrl;
   final supportedLanguage = AppLanguage.values.any(
     (value) => value.code == language,
   );
-  if (trimmed.isEmpty && !supportedLanguage) return panelUrl;
+  if (trimmed.isEmpty && !supportedLanguage && !premium) return panelUrl;
   return uri
       .replace(
         queryParameters: {
           ...uri.queryParameters,
           if (trimmed.isNotEmpty) 'code': trimmed,
           if (supportedLanguage) 'lang': language!,
+          if (premium) 'premium': '1',
         },
       )
       .toString();

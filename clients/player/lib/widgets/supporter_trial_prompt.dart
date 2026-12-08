@@ -7,7 +7,10 @@ import '../l10n/app_localizations.dart';
 import '../theme.dart';
 import 'app_appearance.dart';
 
-typedef SupporterTrialAction = Future<bool> Function(BuildContext context);
+typedef SupporterTrialAction = Future<bool> Function(
+  BuildContext context, {
+  required bool manuallyRequested,
+});
 typedef SupporterHomeOffer = ({
   SupporterTrialAction open,
   bool showAutomatically,
@@ -80,13 +83,13 @@ class _SupporterTrialPromptState extends State<SupporterTrialPrompt>
     }
   }
 
-  Future<void> _open({bool recheck = false}) async {
+  Future<void> _open({bool manuallyRequested = false}) async {
     var offer = _offer;
     if (offer == null || _opening) return;
     _opening = true;
     var opened = false;
     try {
-      if (recheck) {
+      if (manuallyRequested) {
         try {
           offer = await widget.loadOffer();
         } catch (_) {
@@ -99,7 +102,7 @@ class _SupporterTrialPromptState extends State<SupporterTrialPrompt>
       final firstShow = !_shown;
       _shown = true;
       opened = true;
-      final result = offer.open(context);
+      final result = offer.open(context, manuallyRequested: manuallyRequested);
       if (firstShow) {
         try {
           await _storage.write(key: _shownKey, value: '1');
@@ -131,7 +134,7 @@ class _SupporterTrialPromptState extends State<SupporterTrialPrompt>
                   vertical: 8,
                 ),
               ),
-              onPressed: () => _open(recheck: true),
+              onPressed: () => _open(manuallyRequested: true),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

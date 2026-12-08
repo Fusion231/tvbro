@@ -46,6 +46,8 @@ class SupporterAccess {
 
   bool get isConfigured => _configured ?? CloudConfig.isConfigured;
 
+  CloudSync get cloudSync => _sync ?? CloudSync();
+
   Future<bool> allows(SupporterFeature feature) async =>
       (await status()).isActiveAt(_now());
 
@@ -55,7 +57,7 @@ class SupporterAccess {
 
   Future<SupporterStatus> status({bool reportErrors = false}) async {
     if (!isConfigured) return SupporterStatus.free;
-    final sync = _sync ?? CloudSync();
+    final sync = cloudSync;
     final device = sync.deviceId;
     if (!sync.hasSession || device == null) {
       _resetOnline(null);

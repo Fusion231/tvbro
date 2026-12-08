@@ -5,15 +5,14 @@ import '../widgets/app_appearance.dart';
 import '../l10n/app_localizations.dart';
 import '../app_brand.dart';
 import '../data/app_links.dart';
+import '../data/cloud_config.dart';
 import '../data/distribution_channel.dart';
+import '../data/local_setup.dart';
 import '../data/update_service.dart' show appVersion;
 import '../theme.dart';
 import '../widgets/focusable_card.dart';
 
-/// Help & about — reachable from the channel-list AppBar and the first-run
-/// empty state. Intentionally link-based (no in-app feedback form, no
-/// analytics): support and issue reporting live on the web / GitHub, in
-/// keeping with the app being open-source.
+/// Help & about — links to support and gives users control over QR statistics.
 class LegalScreen extends StatelessWidget {
   const LegalScreen({super.key});
 
@@ -118,6 +117,7 @@ class LegalScreen extends StatelessWidget {
                     ),
                     onTap: () => _open(context, deleteCloudAccount),
                   ),
+                if (CloudConfig.supportsLocalSetup) const _QrSetupStatsTile(),
                 const SizedBox(height: 20),
                 const _VersionLine(),
               ],
@@ -127,6 +127,63 @@ class LegalScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+class _QrSetupStatsTile extends StatefulWidget {
+  const _QrSetupStatsTile();
+
+  @override
+  State<_QrSetupStatsTile> createState() => _QrSetupStatsTileState();
+}
+
+class _QrSetupStatsTileState extends State<_QrSetupStatsTile> {
+  static const _stats = LocalSetupStats();
+  bool? _enabled;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _read();
+  }
+
+  Future<void> _read() async {
+    final id = await _stats.installationId();
+    if (mounted) setState(() => _enabled = id != null);
+  }
+
+  Future<void> _update(bool enabled) async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await _stats.setEnabled(enabled);
+      if (mounted) setState(() => _enabled = enabled);
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tr('Could not update QR setup statistics. Try again.'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      _saving = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    title: Text(tr('Share QR setup statistics')),
+    subtitle: Text(
+      tr(
+        'Send a random installation ID when starting QR setup to help count devices using it.',
+      ),
+    ),
+    value: _enabled ?? false,
+    onChanged: _enabled == null ? null : _update,
+  );
 }
 
 /// A single D-pad-navigable link row (FocusableCard so the OK-ring convention

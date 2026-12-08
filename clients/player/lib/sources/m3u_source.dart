@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import '../data/load_token.dart';
 import '../data/diagnostics_log.dart';
 import '../data/epg_download_cache.dart';
+import '../data/import_progress.dart';
 import '../data/net.dart';
 import '../data/secret_locator_vault.dart' show hasSealedLocator;
 import 'epg_guides.dart';
@@ -720,6 +721,7 @@ class M3uSource
 
     Stream<M3uParsed> batches(HttpClientResponse response) async* {
       var batchCharacters = 0;
+      var entries = 0;
       await for (final line in operation.readPlaylistLines(
         response,
         limitBodyBytes: limitBodyBytes,
@@ -729,12 +731,24 @@ class M3uSource
         batchCharacters += line.length;
         if (parser.batchLength == 500 ||
             (parser.batchLength > 0 && batchCharacters >= 1024 * 1024)) {
+          entries += parser.batchLength;
           yield parser.takeBatch();
+          reportImportProgress(
+            ImportProgressStage.processing,
+            playlistEntries: entries,
+          );
           batchCharacters = 0;
         }
       }
       parser.finish();
-      if (parser.batchLength != 0) yield parser.takeBatch();
+      if (parser.batchLength != 0) {
+        entries += parser.batchLength;
+        yield parser.takeBatch();
+        reportImportProgress(
+          ImportProgressStage.processing,
+          playlistEntries: entries,
+        );
+      }
     }
 
     Future<void>? reading;

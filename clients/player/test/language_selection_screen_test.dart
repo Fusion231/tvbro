@@ -15,6 +15,8 @@ import 'package:iptvs/l10n/app_localizations.dart';
 import 'package:iptvs/main.dart';
 import 'package:iptvs/screens/language_selection_screen.dart';
 import 'package:iptvs/screens/profile_setup_screen.dart';
+import 'package:iptvs/screens/sources_screen.dart';
+import 'package:iptvs/theme.dart';
 
 class _MemoryPkceStorage extends GotrueAsyncStorage {
   final _values = <String, String>{};
@@ -140,7 +142,7 @@ void main() {
     expect(find.text('Dalej'), findsNothing);
 
     expect(find.byType(LanguageSelectionScreen), findsNothing);
-    expect(find.text('Gdzie chcesz skonfigurować profil?'), findsOneWidget);
+    expect(find.text('Jak chcesz skonfigurować TVBro?'), findsOneWidget);
     await tester.tap(find.text('Pomiń'));
     await tester.pumpAndSettle();
     expect(find.text('Witaj w tvbro'), findsOneWidget);
@@ -150,8 +152,41 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(LanguageSelectionScreen), findsNothing);
-    expect(find.text('Gdzie chcesz skonfigurować profil?'), findsOneWidget);
+    expect(find.text('Jak chcesz skonfigurować TVBro?'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('first TV remote OK after choosing English opens local setup', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await controller.initialize(deviceLocales: const [Locale('pl')]);
+    final directory = Directory.systemTemp.createTempSync('tvbro_language');
+    final db = (await tester.runAsync(
+      () => AppDatabase.openAt('${directory.path}/iptv.db'),
+    ))!;
+    addTearDown(() async {
+      await db.close();
+      directory.deleteSync(recursive: true);
+    });
+    await tester.pumpWidget(IptvApp(db: db, store: SourceStore()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    final localCard = find.widgetWithText(OutlinedButton, 'On this TV');
+    expect(localCard, findsOneWidget);
+    expect(find.text('From a cloud account'), findsOneWidget);
+    final material = tester.widget<Material>(
+      find.descendant(of: localCard, matching: find.byType(Material)),
+    );
+    expect((material.shape as OutlinedBorder).side.color, AppColors.accent);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(EditSourceScreen), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

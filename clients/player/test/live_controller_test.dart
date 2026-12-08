@@ -29,7 +29,10 @@ class _GatedRepo extends LibraryRepository {
   bool throwSynchronously = false;
 
   @override
-  Future<LibrarySnapshot> load({bool forceRefresh = false}) {
+  Future<LibrarySnapshot> load({
+    bool forceRefresh = false,
+    bool refreshGuide = true,
+  }) {
     final completer = Completer<LibrarySnapshot>();
     loadCompleters.add(completer);
     return completer.future;
@@ -72,8 +75,10 @@ class _EpgRepo extends LibraryRepository {
   bool get lastEpgRefreshFailed => failed;
 
   @override
-  Future<LibrarySnapshot> load({bool forceRefresh = false}) async =>
-      _snapshot('loaded');
+  Future<LibrarySnapshot> load({
+    bool forceRefresh = false,
+    bool refreshGuide = true,
+  }) async => _snapshot('loaded');
 
   @override
   Future<({Map<String, Programme> now, Map<String, Programme> next})> nowNext({

@@ -28,22 +28,70 @@ enum _TransferDirection { download, upload }
 /// No login happens here: the device shows a short code, the user enters it in
 /// the panel (on a real keyboard), and this screen polls until it's claimed.
 class CloudSyncScreen extends StatefulWidget {
-  final SourceStore store;
-  final AppDatabase db;
+  final SourceStore? _store;
+  final AppDatabase? _db;
+  SourceStore get store => _store!;
+  AppDatabase get db => _db!;
   final bool onboarding;
   final String? reloadProfileId;
+  final bool _emailOnly;
+  final bool premium;
 
   /// Inject a fake in tests; defaults to the live Supabase-backed [CloudSync].
   final CloudSync? sync;
 
   const CloudSyncScreen({
     super.key,
-    required this.store,
-    required this.db,
+    required SourceStore store,
+    required AppDatabase db,
     this.sync,
     this.onboarding = false,
     this.reloadProfileId,
-  });
+  }) : // Preserve the required public parameters for transfer callers.
+       // ignore: prefer_initializing_formals
+       _store = store,
+       // ignore: prefer_initializing_formals
+       _db = db,
+       _emailOnly = false,
+       premium = false;
+
+  const CloudSyncScreen.connectEmail({
+    super.key,
+    required CloudSync sync,
+    this.premium = false,
+  }) : _store = null,
+      _db = null,
+      // ignore: prefer_initializing_formals
+      sync = sync,
+      onboarding = false,
+      reloadProfileId = null,
+      _emailOnly = true;
+
+  static Future<bool> ensureEmailConnected(
+    BuildContext context,
+    CloudSync sync,
+  ) async {
+    if (await sync.isPaired()) return true;
+    if (!context.mounted) return false;
+    return openEmailConnection(context, sync);
+  }
+
+  static Future<bool> openEmailConnection(
+    BuildContext context,
+    CloudSync sync, {
+    bool premium = false,
+  }) async {
+    if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
+      return false;
+    }
+    return await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) =>
+                CloudSyncScreen.connectEmail(sync: sync, premium: premium),
+          ),
+        ) ==
+        true;
+  }
 
   @override
   State<CloudSyncScreen> createState() => _CloudSyncScreenState();
@@ -122,6 +170,10 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   Future<void> _init() async {
     try {
+      if (widget._emailOnly) {
+        await _newCode();
+        return;
+      }
       await _sync.ensureAnonSession();
       if (await _sync.isPaired()) {
         if (mounted) setState(() => _paired = true);
@@ -376,6 +428,11 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     _pairingRequestPending = true;
     var failed = false;
     try {
+      if (widget._emailOnly && await _sync.isPaired()) {
+        _finishEmailConnection();
+        return;
+      }
+      if (!mounted) return;
       final code = await _sync.requestPairingCode();
       if (!mounted) return;
       setState(() {
@@ -421,6 +478,10 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       if (await _sync.pairingStatus(code.code)) {
         _poll?.cancel();
         if (!mounted) return;
+        if (widget._emailOnly) {
+          _finishEmailConnection();
+          return;
+        }
         setState(() {
           _paired = true;
           _error = null;
@@ -448,6 +509,16 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       _pairingRequestPending = false;
       _schedulePairingCheck(failed: failed);
     }
+  }
+
+  void _finishEmailConnection() {
+    if (!mounted) return;
+    setState(() => _paired = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop(true);
+      }
+    });
   }
 
   Future<bool> _unlockOnboardingProfile(CloudProfile profile) async {
@@ -740,14 +811,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     );
   }
 
+  String _pairingLink(String code) => pairingPanelLink(
+    CloudConfig.accountPanelUrl(),
+    code,
+    language: AppLanguageController.instance.language.code,
+    premium: widget.premium,
+  );
+
   Future<void> _openPanel() async {
-    final uri = Uri.tryParse(
-      pairingPanelLink(
-        CloudConfig.accountPanelUrl(),
-        _paired ? '' : _code?.code ?? '',
-        language: AppLanguageController.instance.language.code,
-      ),
-    );
+    final uri = Uri.tryParse(_pairingLink(_paired ? '' : _code?.code ?? ''));
     var ok = false;
     if (uri != null) {
       try {
@@ -1107,6 +1179,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   Widget _buildScreen(BuildContext context) {
     final accountScreen =
+        !widget._emailOnly &&
         !widget.onboarding &&
         widget.reloadProfileId == null &&
         (!_paired || !_isOnboarding);
@@ -1119,6 +1192,8 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
             tr(
               widget.reloadProfileId != null
                   ? 'Download again from panel'
+                  : widget._emailOnly
+                  ? 'Connect email account'
                   : accountScreen
                   ? 'TVBro account'
                   : 'Download from cloud',
@@ -1129,7 +1204,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         // system bar.
         body: SafeArea(
           top: false,
-          child: _loading
+          child: _loading && !widget.premium
               ? const Center(child: CircularProgressIndicator())
               // Capped and centred: this screen is mostly running prose and a
               // pairing code, and unconstrained it ran edge to edge on a
@@ -1156,7 +1231,9 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (widget.reloadProfileId != null)
+                              if (widget._emailOnly)
+                                ..._pairingBody(emailOnly: true)
+                              else if (widget.reloadProfileId != null)
                                 ..._reloadProfileBody()
                               else if (_paired)
                                 ...(_isOnboarding
@@ -1441,16 +1518,34 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     ),
   ];
 
-  List<Widget> _pairingBody() => [
-    Text(tr('Pair this device'), style: _accountCardTitle),
-    const SizedBox(height: 8),
+  List<Widget> _pairingBody({bool emailOnly = false}) => [
+    if (!emailOnly) ...[
+      Text(tr('Pair this device'), style: _accountCardTitle),
+      const SizedBox(height: 8),
+    ],
+    if (widget.premium) ...[
+      Text(
+        tr('To try TVBro Premium, first connect your email address.'),
+        style: _accountCardTitle,
+      ),
+      const SizedBox(height: 8),
+    ],
     Text(
       tr(
-        'Open the panel on your phone or computer, sign in, and enter this '
-        'code under Devices:',
+        widget.premium
+            ? 'Scan the code with your phone. Stripe will open after you confirm your email.'
+            : emailOnly
+            ? 'Scan with your phone and confirm the sign-in link in your email.'
+            : 'Open the panel on your phone or computer, sign in, and enter this '
+                  'code under Devices:',
       ),
       style: const TextStyle(color: AppColors.textLo),
     ),
+    if (widget.premium)
+      Text(
+        tr('On your phone, you can check whether you qualify for 7 days free.'),
+        style: const TextStyle(color: AppColors.textLo),
+      ),
     const SizedBox(height: 20),
     LayoutBuilder(
       builder: (context, constraints) {
@@ -1477,7 +1572,23 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     const SizedBox(height: 16),
     _pairingPanelLink(),
     const SizedBox(height: 24),
-    _newPairingCodeButton(),
+    if (emailOnly)
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          if (!widget.premium)
+            FilledButton.icon(
+              autofocus: true,
+              onPressed: _code == null ? null : () => _checkClaim(manual: true),
+              icon: const Icon(Icons.link),
+              label: Text(tr('Check connection')),
+            ),
+          _newPairingCodeButton(primary: false),
+        ],
+      )
+    else
+      _newPairingCodeButton(),
   ];
 
   Widget _pairingCode() => Column(
@@ -1538,11 +1649,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     if (code == null) return null;
     return PairingQrView(
       showCaption: showCaption,
-      link: pairingPanelLink(
-        CloudConfig.accountPanelUrl(),
-        code.code,
-        language: AppLanguageController.instance.language.code,
-      ),
+      link: _pairingLink(code.code),
     );
   }
 
@@ -1558,7 +1665,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   Widget _pairingPanelLink() => Center(
     child: InkWell(
-      onTap: _openPanel,
+      onTap: widget.premium && _code == null ? null : _openPanel,
       borderRadius: BorderRadius.circular(6),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1569,7 +1676,9 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                CloudConfig.accountPanelUrl(),
+                widget.premium
+                    ? _pairingLink('')
+                    : CloudConfig.accountPanelUrl(),
                 softWrap: true,
                 style: const TextStyle(
                   color: AppColors.accent,
@@ -1590,7 +1699,12 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     const icon = Icon(Icons.refresh);
     return primary
         ? FilledButton.icon(onPressed: onPressed, icon: icon, label: label)
-        : OutlinedButton.icon(onPressed: onPressed, icon: icon, label: label);
+        : OutlinedButton.icon(
+            autofocus: widget.premium,
+            onPressed: onPressed,
+            icon: icon,
+            label: label,
+          );
   }
 
   List<Widget> _reloadProfileBody() => [

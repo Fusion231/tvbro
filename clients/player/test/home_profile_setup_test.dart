@@ -13,6 +13,7 @@ import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/home_shell.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
 import 'package:iptvs/sources/source_config.dart';
+import 'package:iptvs/widgets/local_setup_panel.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
 
 void main() {
@@ -175,7 +176,7 @@ void main() {
   }, variant: welcomeSizes);
 
   testWidgets(
-    'canceled setup resumes in Home and Demo is saved only to that profile',
+    'Android canceled setup resumes with QR and keeps Demo in that profile',
     (tester) async {
       final (existing, pending) = await seedCanceledSetup();
       await showHome(tester);
@@ -186,7 +187,10 @@ void main() {
       // Canceling the first-source editor must leave the profile incomplete so
       // Home can offer the choice again.
       await tester.tap(find.text('Add an IPTV source'));
-      await pumpUntil(tester, find.text('Add source'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LocalSetupPanel).hitTestable(), findsOneWidget);
+      expect(find.text('QR code').hitTestable(), findsOneWidget);
+      expect(find.byType(TvTextField), findsNothing);
       await tester.pageBack();
       await pumpUntil(tester, find.text('Set up Kids'));
       // The prompt becomes visible underneath the editor during its reverse
@@ -235,10 +239,11 @@ void main() {
       expect(epgStopped, isTrue);
       await stopEpg;
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets(
-    'first M3U source from resumed setup is snapshotted to the pending profile',
+    'Windows resumed local setup offers QR and saves its first M3U',
     (tester) async {
       final (existing, pending) = await seedCanceledSetup();
       final server = await tester.runAsync(() async {
@@ -267,26 +272,23 @@ void main() {
       }
       addTearDown(closeServer);
 
+      await showHome(tester);
+      await tester.tap(find.text('Add an IPTV source'));
+      await tester.pumpAndSettle();
+      expect(find.text('QR code'), findsOneWidget);
+
+      await tester.tap(find.text('Add manually'));
+      await tester.pump();
+
       await HttpOverrides.runWithHttpOverrides(() async {
-        await showHome(tester);
-        await tester.tap(find.text('Add an IPTV source'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('Add source'), findsOneWidget);
-
-        await tester.tap(find.byType(DropdownButtonFormField<SourceKind>));
-        await tester.pump();
-        await tester.tap(find.text('M3U').last);
-        await tester.pump();
-
         final playlistUrl = 'http://127.0.0.1:${server.port}/list.m3u';
         final playlistField = find.byWidgetPredicate(
-          (widget) => widget is TvTextField && widget.label == 'Playlist URL',
+          (widget) => widget is TvTextField && widget.label == 'Playlist address',
         );
         tester.widget<TvTextField>(playlistField).controller.text =
             playlistUrl;
         await tester.pump();
-        await tester.tap(find.text('Save source'));
+        await tester.tap(find.text('Add playlist'));
 
         await pumpUntil(tester, find.byKey(const ValueKey('home-live')));
         await tester.ensureVisible(find.byKey(const ValueKey('home-live')));
@@ -321,10 +323,22 @@ void main() {
         );
 
         await tester.pumpWidget(const SizedBox());
-        await tester.runAsync(() => db.epgIngest.cancelAndWait());
+        var epgStopped = false;
+        final stopEpg = db.epgIngest.cancelAndWait().whenComplete(
+          () => epgStopped = true,
+        );
+        for (var frame = 0; !epgStopped && frame < 100; frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        expect(epgStopped, isTrue);
+        await stopEpg;
         await closeServer();
       }, _RealHttpOverrides());
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }
 

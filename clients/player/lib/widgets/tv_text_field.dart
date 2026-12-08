@@ -39,6 +39,10 @@ class TvTextField extends StatefulWidget {
   final TextInputType? keyboardType;
   final double? height;
   final FocusNode? cellFocusNode;
+  final String Function(String)? idleText;
+
+  /// Wrap a single-line value visually without inserting any line breaks.
+  final bool wrapLines;
 
   /// Optional persistent label rendered above the field. Preferred over a
   /// floating label for credential forms (it stays visible once text is entered).
@@ -75,6 +79,8 @@ class TvTextField extends StatefulWidget {
     this.height,
     this.label,
     this.cellFocusNode,
+    this.idleText,
+    this.wrapLines = false,
     this.onClear,
     this.showClear = false,
     this.errorText,
@@ -260,6 +266,9 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
 
   Widget _buildCell(bool highlighted) {
     final refreshed = AppAppearance.isApplied(context);
+    final showPreview = !_editing && widget.idleText != null;
+    final cellHeight = widget.height ?? kTvTextFieldHeight;
+    final flexibleHeight = showPreview || widget.wrapLines;
     // While editing, swallow Back to leave edit mode instead of popping the route.
     // PopScope (not BackButtonListener) is the Navigator-compatible mechanism —
     // this app uses Navigator, not a Router, so BackButtonListener would throw.
@@ -269,8 +278,11 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
         if (!didPop && _editing) _exitEdit();
       },
       child: Container(
-        height: widget.height ?? kTvTextFieldHeight,
-        // Vertically centers the Row within a fixed-height cell.
+        height: flexibleHeight ? null : cellHeight,
+        constraints: flexibleHeight
+            ? BoxConstraints(minHeight: cellHeight)
+            : null,
+        // Keep the text centered and let a wrapped preview grow below its label.
         alignment: Alignment.centerLeft,
         decoration: BoxDecoration(
           color: refreshed
@@ -382,53 +394,89 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
                   ),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: TextField(
-                      controller: widget.controller,
-                      focusNode: _fieldFocus,
-                      obscureText: _obscured,
-                      onChanged: widget.onChanged,
-                      textInputAction: widget.textInputAction,
-                      keyboardType: widget.keyboardType,
-                      autocorrect: widget.keyboardType != TextInputType.url,
-                      enableSuggestions:
-                          widget.keyboardType != TextInputType.url,
-                      textDirection: widget.keyboardType == TextInputType.url
-                          ? TextDirection.ltr
-                          : null,
-                      onSubmitted: (value) {
-                        _exitEdit();
-                        widget.onSubmitted?.call(value);
-                      },
-                      // A *collapsed* decoration removes the InputDecorator's
-                      // layout entirely (no fill, borders, or padding — the
-                      // cell supplies all of that), so the field is exactly
-                      // the text line and the Row's centering is
-                      // platform-independent. Any non-collapsed decoration
-                      // re-engages the decorator's own vertical placement,
-                      // which differs between Android and Windows — the
-                      // recurring hint-misalignment bug.
-                      //
-                      // Every border slot must be InputBorder.none
-                      // explicitly: applyDefaults fills any null slot from
-                      // the app theme's OutlineInputBorders, and the
-                      // decorator prefers enabled/focusedBorder over
-                      // `border` — which painted a second rounded box
-                      // inside the cell.
-                      decoration: InputDecoration(
-                        isCollapsed: true,
-                        contentPadding: EdgeInsets.zero,
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        errorBorder: InputBorder.none,
-                        focusedErrorBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                        hintText: widget.hintText,
-                        hintStyle: const TextStyle(color: AppColors.textLo),
-                      ),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: widget.wrapLines ? 8 : 0,
                     ),
+                    child: !_editing && widget.idleText != null
+                        ? ValueListenableBuilder(
+                            valueListenable: widget.controller,
+                            builder: (context, value, _) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Text(
+                                value.text.isEmpty
+                                    ? widget.hintText
+                                    : widget.idleText!(value.text),
+                                semanticsLabel: value.text.isEmpty
+                                    ? widget.hintText
+                                    : value.text,
+                                textDirection: TextDirection.ltr,
+                                style: TextStyle(
+                                  color: value.text.isEmpty
+                                      ? AppColors.textLo
+                                      : AppColors.textHi,
+                                ),
+                              ),
+                            ),
+                          )
+                        : TextField(
+                            controller: widget.controller,
+                            focusNode: _fieldFocus,
+                            obscureText: _obscured,
+                            minLines: widget.wrapLines ? 1 : null,
+                            maxLines: widget.wrapLines ? 5 : 1,
+                            inputFormatters: widget.wrapLines
+                                ? [
+                                    FilteringTextInputFormatter
+                                        .singleLineFormatter,
+                                  ]
+                                : null,
+                            onChanged: widget.onChanged,
+                            textInputAction: widget.textInputAction,
+                            keyboardType: widget.keyboardType,
+                            autocorrect:
+                                widget.keyboardType != TextInputType.url,
+                            enableSuggestions:
+                                widget.keyboardType != TextInputType.url,
+                            textDirection:
+                                widget.keyboardType == TextInputType.url
+                                ? TextDirection.ltr
+                                : null,
+                            onSubmitted: (value) {
+                              _exitEdit();
+                              widget.onSubmitted?.call(value);
+                            },
+                            // A *collapsed* decoration removes the InputDecorator's
+                            // layout entirely (no fill, borders, or padding — the
+                            // cell supplies all of that), so the field is exactly
+                            // the text line and the Row's centering is
+                            // platform-independent. Any non-collapsed decoration
+                            // re-engages the decorator's own vertical placement,
+                            // which differs between Android and Windows — the
+                            // recurring hint-misalignment bug.
+                            //
+                            // Every border slot must be InputBorder.none
+                            // explicitly: applyDefaults fills any null slot from
+                            // the app theme's OutlineInputBorders, and the
+                            // decorator prefers enabled/focusedBorder over
+                            // `border` — which painted a second rounded box
+                            // inside the cell.
+                            decoration: InputDecoration(
+                              isCollapsed: true,
+                              contentPadding: EdgeInsets.zero,
+                              filled: false,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              errorBorder: InputBorder.none,
+                              focusedErrorBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                              hintText: widget.hintText,
+                              hintStyle: const TextStyle(
+                                color: AppColors.textLo,
+                              ),
+                            ),
+                          ),
                   ),
                 ),
               ],

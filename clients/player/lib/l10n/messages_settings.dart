@@ -67,6 +67,11 @@ const Map<String, String> polishSettingsMessages = {
   'Metadata': 'Metadane',
   'Posters, ratings and descriptions': 'Plakaty, oceny i opisy',
   'Privacy & support': 'Prywatność i pomoc',
+  'Share QR setup statistics': 'Udostępniaj statystyki konfiguracji przez QR',
+  'Send a random installation ID when starting QR setup to help count devices using it.':
+      'Przy rozpoczęciu konfiguracji przez QR aplikacja wysyła losowy identyfikator instalacji, aby pomóc policzyć urządzenia korzystające z tej funkcji.',
+  'Could not update QR setup statistics. Try again.':
+      'Nie udało się zmienić ustawienia statystyk konfiguracji przez QR. Spróbuj ponownie.',
   'Add source': 'Dodaj źródło',
   'No sources yet — add one': 'Brak źródeł — dodaj pierwsze',
   'Demo streams': 'Strumienie demonstracyjne',

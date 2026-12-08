@@ -495,7 +495,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
     }
   }
 
-  void _goHome() {
+  void _goHome({String? setupWarning}) {
     if (!mounted) return;
     _leaving = true;
     _refreshGeneration++;
@@ -505,7 +505,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
     }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => HomeShell(db: widget.db, store: widget.store),
+        builder: (_) => HomeShell(db: widget.db, store: widget.store, setupWarning: setupWarning),
       ),
     );
   }
@@ -737,7 +737,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
     }
   }
 
-  Future<void> _createLocalProfile({ProfileSetupChoice? initialChoice}) async {
+  Future<void> _createLocalProfile() async {
     _refreshGeneration++;
     if (!await authorizeParentalSettings(context) || !mounted) return;
     final name = await showDialog<String>(
@@ -782,20 +782,14 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       });
 
       var complete = false;
-      var nextChoice = initialChoice;
+      String? setupWarning;
       final navigator = Navigator.of(context);
       while (mounted && !complete) {
-        final choice =
-            nextChoice ??
-            await navigator.push<ProfileSetupChoice>(
-              MaterialPageRoute(
-                builder: (_) => ProfileSetupScreen(
-                  profileName: profile.name,
-                  cloudAvailable: _sync != null,
-                ),
-              ),
-            );
-        nextChoice = null;
+        final choice = await navigator.push<ProfileSetupChoice>(
+          MaterialPageRoute(
+            builder: (_) => ProfileSetupScreen(cloudAvailable: _sync != null),
+          ),
+        );
         if (!mounted || choice == null) break;
         if (choice == ProfileSetupChoice.cloud) {
           complete =
@@ -816,24 +810,18 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
             if (mounted) _goHome();
             return;
           }
-        } else if (choice == ProfileSetupChoice.demo) {
-          await widget.store.save(
-            const SourceConfig(
-              id: 'demo',
-              kind: SourceKind.demo,
-              label: 'Demo',
-              fields: {},
-            ),
-          );
-          await widget.store.setActive('demo');
-          complete = true;
-        } else {
+        } else if (choice == ProfileSetupChoice.addSource) {
           // Reuse the existing provider editor. A canceled form returns to the
           // choice screen; only its successful save completes onboarding.
           complete =
               await navigator.push<bool>(
                 MaterialPageRoute(
-                  builder: (_) => EditSourceScreen(store: widget.store),
+                  builder: (_) => EditSourceScreen(
+                    store: widget.store,
+                    onboarding: true,
+                    setupDatabase: widget.db,
+                    onSetupWarning: (warning) => setupWarning = warning,
+                  ),
                 ),
               ) ==
               true;
@@ -843,7 +831,7 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       if (!mounted) return;
       if (complete) {
         await _snapshotCurrent();
-        if (mounted) _goHome();
+        if (mounted) _goHome(setupWarning: setupWarning);
       } else {
         setState(() => _busy = false);
       }
@@ -1076,18 +1064,73 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
     unawaited(_reload());
   }
 
+  Future<void> _saveDemoSource() async {
+    await widget.store.save(
+      const SourceConfig(
+        id: 'demo',
+        kind: SourceKind.demo,
+        label: 'Demo',
+        fields: {},
+      ),
+    );
+    await widget.store.setActive('demo');
+  }
+
   Future<void> _chooseFirstProfileSetup(ProfileSetupChoice choice) async {
     if (_openingSetup || _leaving) return;
     _openingSetup = true;
     try {
       if (choice == ProfileSetupChoice.cloud) {
         await _goToCloudSync();
-      } else {
-        await _createLocalProfile(initialChoice: choice);
+        return;
       }
+
+      _refreshGeneration++;
+      if (!await authorizeParentalSettings(context) || !mounted) return;
+      String? setupWarning;
+      if (choice == ProfileSetupChoice.demo) {
+        await _saveDemoSource();
+        await _saveFirstLocalProfile();
+      } else {
+        final saved = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => EditSourceScreen(
+              store: widget.store,
+              onboarding: true,
+              setupDatabase: widget.db,
+              onSetupWarning: (warning) => setupWarning = warning,
+              onSetupSaved: _saveFirstLocalProfile,
+            ),
+          ),
+        );
+        if (saved != true || !mounted) return;
+      }
+
+      if (mounted) _goHome(setupWarning: setupWarning);
+    } catch (e) {
+      if (mounted) setState(() => _error = tr(friendlyCloudError(e)));
     } finally {
       _openingSetup = false;
     }
+  }
+
+  Future<void> _saveFirstLocalProfile() async {
+    final snapshot = await _captureCurrentSnapshot();
+    final existing = (await _localStore.loadAll())
+        .where(
+          (profile) =>
+              profile.snapshot.activeSourceId == snapshot.activeSourceId,
+        )
+        .firstOrNull;
+    final profile =
+        existing ??
+        await _localStore.createProfile(
+          tr('Default profile'),
+          0,
+          snapshot: snapshot,
+        );
+    await _localStore.setActive(profile.id);
+    await _localStore.setOwnerless(false);
   }
 
   @override
@@ -1483,7 +1526,10 @@ class _ProfileCircleState extends State<_ProfileCircle> {
                           decoration: BoxDecoration(
                             color: AppAppearance.surface,
                             shape: BoxShape.circle,
-                            border: Border.all(color: AppAppearance.line, width: 1),
+                            border: Border.all(
+                              color: AppAppearance.line,
+                              width: 1,
+                            ),
                           ),
                           child: const Icon(
                             Icons.more_horiz_rounded,
@@ -1505,7 +1551,10 @@ class _ProfileCircleState extends State<_ProfileCircle> {
                           decoration: BoxDecoration(
                             color: AppAppearance.surface,
                             shape: BoxShape.circle,
-                            border: Border.all(color: AppAppearance.line, width: 1),
+                            border: Border.all(
+                              color: AppAppearance.line,
+                              width: 1,
+                            ),
                           ),
                           child: const Icon(
                             Icons.lock_rounded,
@@ -1543,7 +1592,10 @@ class _ProfileCircleState extends State<_ProfileCircle> {
                         decoration: BoxDecoration(
                           color: AppAppearance.surface,
                           shape: BoxShape.circle,
-                          border: Border.all(color: AppAppearance.line, width: 1),
+                          border: Border.all(
+                            color: AppAppearance.line,
+                            width: 1,
+                          ),
                         ),
                         child: Icon(
                           widget.entry.isCloud

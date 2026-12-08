@@ -11,6 +11,7 @@ import '../data/device_class.dart';
 import '../data/distribution_channel.dart';
 import '../data/supporter_access.dart';
 import '../l10n/app_localizations.dart';
+import '../screens/cloud_sync_screen.dart';
 import 'google_play_supporter.dart';
 import 'pairing_qr.dart';
 import 'premium_offer.dart';
@@ -148,7 +149,7 @@ class _SupporterGateState extends State<_SupporterGate> {
 
   Future<void> _loadTrial() async {
     try {
-      final sync = CloudSync();
+      final sync = widget.access.cloudSync;
       final device = sync.deviceId;
       if (!sync.hasSession || device == null) return;
       final status = await sync.supporterStatus().timeout(
@@ -217,7 +218,45 @@ class _SupporterGateState extends State<_SupporterGate> {
   }
 
   Future<void> _buy() async {
-    final stripeLink = _stripeTrial != null || _wideWebOffer
+    if (_busy) return;
+    setState(() {
+      _checking = true;
+      _message = null;
+    });
+    late final SupporterStatus status;
+    late final bool alreadyPaired;
+    late final CloudSync sync;
+    try {
+      sync = widget.access.cloudSync;
+      alreadyPaired = await sync.isPaired();
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      if (!alreadyPaired &&
+          !await CloudSyncScreen.ensureEmailConnected(context, sync)) {
+        return;
+      }
+      status = await sync.supporterStatus().timeout(const Duration(seconds: 8));
+    } catch (_) {
+      _message = 'Could not check access. Check your connection and try again.';
+      return;
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    if (status.isActiveAt(DateTime.now())) {
+      await _refresh();
+      return;
+    }
+    if (status.deviceLimit > 0) {
+      setState(() {
+        _offerAccount = true;
+        _message = 'Assign an existing Supporter place to this device in the panel, then refresh access.';
+      });
+      return;
+    }
+    final stripeTrial = !_playPurchase && status.stripeTrialAvailable
+        ? status
+        : null;
+    final stripeLink = stripeTrial != null || _wideWebOffer
         ? stripeSupporterTrialLink(
             CloudConfig.supporterPanelUrl,
             DistributionConfig.channel,
@@ -242,13 +281,13 @@ class _SupporterGateState extends State<_SupporterGate> {
         context,
         link: link,
         showSplitScreen: _showSplitScreen,
-        annualNetMinor: _stripeTrial?.stripeTrialAnnualNetMinor,
-        currency: _stripeTrial?.stripeTrialCurrency,
+        annualNetMinor: stripeTrial?.stripeTrialAnnualNetMinor,
+        currency: stripeTrial?.stripeTrialCurrency,
         refreshAccess: () => widget.access.refresh(widget.feature),
         initialBenefit: _initialBenefit,
         resume: _resume,
-        startAtCheckout: true,
-        showTrial: _stripeTrial != null,
+        startAtCheckout: alreadyPaired,
+        showTrial: stripeTrial != null,
       );
       if (purchased && mounted && ModalRoute.isCurrentOf(context) == true) {
         Navigator.of(context).pop(SupporterGateResult.allowed);
@@ -258,7 +297,8 @@ class _SupporterGateState extends State<_SupporterGate> {
     if (_playPurchase) {
       final purchased = await showGooglePlaySupporter(
         context,
-        onPairAccount: _showAccount,
+        onPairAccount: () =>
+            CloudSyncScreen.ensureEmailConnected(context, sync),
       );
       if (purchased && mounted) await _refresh();
     }
@@ -276,7 +316,7 @@ class _SupporterGateState extends State<_SupporterGate> {
     String? code;
     String? message;
     try {
-      final sync = CloudSync();
+      final sync = widget.access.cloudSync;
       if (!await sync.isPaired()) {
         code = (await sync.requestPairingCode()).code;
       }

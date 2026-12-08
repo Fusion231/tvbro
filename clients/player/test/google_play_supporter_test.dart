@@ -259,6 +259,7 @@ void main() {
                         ),
                       ),
                     );
+                    return false;
                   },
                 );
               },
@@ -274,7 +275,7 @@ void main() {
     expect(find.text('Buy with Google Play'), findsNothing);
     expect(find.text('Finish account setup'), findsNothing);
 
-    final pair = find.text('Pair this device');
+    final pair = find.text('Connect email account');
     expect(pair, findsOneWidget);
     final pairButton = find.ancestor(
       of: pair,
@@ -307,6 +308,34 @@ void main() {
       expect(billingCalls, isEmpty);
     },
   );
+
+  testWidgets('a verified email resumes the purchase options without buying', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showGooglePlaySupporter(
+                context,
+                onPairAccount: () async => true,
+              ),
+              child: const Text('Open purchase options'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open purchase options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connect email account'));
+    await tester.pumpAndSettle();
+    expect(find.text('TVBro Premium in Google Play'), findsOneWidget);
+    expect(find.text('Connect email account'), findsNothing);
+    expect(requests, isNot(contains('prepare')));
+    expect(billingCalls, isEmpty);
+  });
 
   test(
     'only valid eligible Play trial plans are displayed in device order',

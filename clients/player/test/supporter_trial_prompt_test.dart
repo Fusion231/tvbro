@@ -47,7 +47,7 @@ void main() {
     Future<SupporterHomeOffer?> loadOffer() async => eligible || manualOffer
         ? (
             showAutomatically: eligible,
-            open: (context) async {
+            open: (context, {required manuallyRequested}) async {
               opened++;
               await showDialog<void>(
                 context: context,
@@ -144,7 +144,7 @@ void main() {
             body: SupporterTrialPrompt(
               loadOffer: () async => (
                 showAutomatically: true,
-                open: (_) async {
+                open: (_, {required manuallyRequested}) async {
                   opened++;
                   return false;
                 },
@@ -188,7 +188,7 @@ void main() {
             header: SupporterTrialPrompt(
               loadOffer: () async => (
                 showAutomatically: false,
-                open: (_) async {
+                open: (_, {required manuallyRequested}) async {
                   opened++;
                   return false;
                 },

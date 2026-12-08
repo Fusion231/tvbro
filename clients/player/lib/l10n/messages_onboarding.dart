@@ -1,18 +1,14 @@
 const polishOnboardingMessages = <String, String>{
   'Start with the TV': 'Uruchamiaj razem z telewizorem',
-  'Open TVBro automatically after your TV or box boots.':
-      'Automatycznie otwieraj TVBro po uruchomieniu telewizora lub przystawki TV.',
+  'Open TVBro automatically after your TV or box boots.': 'Automatycznie otwieraj TVBro po uruchomieniu telewizora lub przystawki TV.',
   'Allow autostart': 'Zezwól na autostart',
   'Allow TVBro to start automatically': 'Zezwól na automatyczny start TVBro',
-  'Permission required: allow TVBro to display over other apps so autostart can work.':
-      'Wymagana zgoda: zezwól TVBro na wyświetlanie nad innymi aplikacjami, aby autostart mógł działać.',
-  'Android needs your permission to open TVBro when your TV or box starts. In system settings, choose TVBro and turn on "Display over other apps", then return here. TVBro uses this permission for autostart.':
-      'Android potrzebuje Twojej zgody, aby otwierać TVBro po uruchomieniu telewizora lub przystawki TV. W ustawieniach systemowych wybierz TVBro i włącz „Wyświetlanie nad innymi aplikacjami”, a następnie wróć tutaj. TVBro korzysta z tej zgody do autostartu.',
+  'Permission required: allow TVBro to display over other apps so autostart can work.': 'Wymagana zgoda: zezwól TVBro na wyświetlanie nad innymi aplikacjami, aby autostart mógł działać.',
+  'Android needs your permission to open TVBro when your TV or box starts. In system settings, choose TVBro and turn on "Display over other apps", then return here. TVBro uses this permission for autostart.': 'Android potrzebuje Twojej zgody, aby otwierać TVBro po uruchomieniu telewizora lub przystawki TV. W ustawieniach systemowych wybierz TVBro i włącz „Wyświetlanie nad innymi aplikacjami”, a następnie wróć tutaj. TVBro korzysta z tej zgody do autostartu.',
   'Open Android settings': 'Otwórz ustawienia Androida',
   'Not now': 'Nie teraz',
   'Autostart is ready.': 'Autostart jest gotowy.',
-  'Open Android settings, then Apps > Special app access > Display over other apps, and allow TVBro.':
-      'Otwórz ustawienia Androida, następnie Aplikacje > Specjalny dostęp > Wyświetlanie nad innymi aplikacjami i zezwól TVBro.',
+  'Open Android settings, then Apps > Special app access > Display over other apps, and allow TVBro.': 'Otwórz ustawienia Androida, następnie Aplikacje > Specjalny dostęp > Wyświetlanie nad innymi aplikacjami i zezwól TVBro.',
   'Could not load autostart settings. Try again.':
       'Nie udało się wczytać ustawień autostartu. Spróbuj ponownie.',
   'Could not save autostart settings. Try again.':
@@ -28,7 +24,69 @@ const polishOnboardingMessages = <String, String>{
   'Where do you want to set up your profile?':
       'Gdzie chcesz skonfigurować profil?',
   'On this TV': 'Na tym telewizorze',
+  'How do you want to set up TVBro?': 'Jak chcesz skonfigurować TVBro?',
+  'From a cloud account': 'Z konta w chmurze',
+  'Sign in by email to set up or restore a profile.':
+      'Zaloguj się e-mailem, aby skonfigurować lub przywrócić profil.',
+  'Add a playlist with the remote or your phone. No sign-in needed.':
+      'Dodaj playlistę pilotem lub telefonem. Bez logowania.',
+  'Add a playlist on this device. No sign-in needed.':
+      'Dodaj playlistę na tym urządzeniu. Bez logowania.',
+  'Add your first playlist': 'Dodaj pierwszą playlistę',
+  'Edit playlist': 'Popraw playlistę',
+  'Add playlist': 'Dodaj playlistę',
+  'Playlist type': 'Typ playlisty',
+  'Playlist address': 'Adres playlisty',
+  'Add by phone': 'Dodaj telefonem',
+  'QR code': 'Kod QR',
+  'Add manually': 'Dodaj ręcznie',
+  'Paste': 'Wklej',
+  'Enter with your remote': 'Wpisz pilotem',
+  'Enter on this device': 'Wpisz na tym urządzeniu',
+  'Options': 'Opcje dodatkowe',
+  'Show and edit address': 'Pokaż i edytuj adres',
+  'Preparing connection…': 'Przygotowujemy połączenie…',
+  'Waiting for a connection': 'Oczekiwanie na połączenie',
+  'Browser connected': 'Połączono z przeglądarką',
+  'The code expired': 'Kod wygasł',
+  'Browser setup is unavailable':
+      'Konfiguracja przez przeglądarkę jest niedostępna',
+  'Show connection code': 'Pokaż kod połączenia',
+  'QR code for playlist setup': 'Kod QR do konfiguracji playlisty',
+  'Scan the QR code or go to': 'Zeskanuj QR lub wejdź na',
+  'Scan with another device or go to':
+      'Zeskanuj innym urządzeniem lub wejdź na',
+  'Code valid for 10 minutes': 'Kod ważny 10 minut',
+  'Playlist received': 'Playlista odebrana',
+  'Loading your library…': 'Ładujemy bibliotekę…',
+  'Could not save the playlist': 'Nie udało się zapisać playlisty',
+  'Could not load the playlist. Check the address.':
+      'Nie udało się wczytać playlisty. Sprawdź adres.',
+  'This profile is local': 'Ten profil jest lokalny',
+  'Edit playlist in browser': 'Edytuj playlistę w przeglądarce',
+  'Disconnect browser': 'Odłącz przeglądarkę',
+  'Could not disconnect the browser.': 'Nie udało się odłączyć przeglądarki.',
+  'Connect a phone or computer without email.':
+      'Połącz telefon lub komputer bez e-maila.',
+  'Connect email account': 'Połącz konto e-mail',
+  'Sign in to TVBro to use cloud and Premium.':
+      'Zaloguj się do TVBro, aby korzystać z chmury i Premium.',
+  'Email account connected': 'Konto e-mail połączone',
+  'Cloud profile transfers': 'Przenoszenie profili w chmurze',
+  'Choose a playlist': 'Wybierz playlistę',
+  'Unnamed source': 'Źródło bez nazwy',
+  'No playlist to edit': 'Brak playlisty do edycji',
+  'This playlist changed. Reopen the editor and try again.':
+      'Playlista się zmieniła. Otwórz edytor ponownie i spróbuj jeszcze raz.',
+  'Scan with your phone and confirm the sign-in link in your email.': 'Zeskanuj kod telefonem i potwierdź link do logowania w wiadomości e-mail.',
+  'To try TVBro Premium, first connect your email address.':
+      'Aby wypróbować TVBro Premium, najpierw połącz adres e-mail.',
+  'Scan the code with your phone. Stripe will open after you confirm your email.':
+      'Zeskanuj kod telefonem. Po potwierdzeniu e-maila otworzy się Stripe.',
+  'On your phone, you can check whether you qualify for 7 days free.':
+      'Na telefonie sprawdzisz, czy przysługuje Ci 7 dni za darmo.',
   'On this device': 'Na tym urządzeniu',
+  'Default profile': 'Profil domyślny',
   'Add a profile and playlist using your remote.':
       'Dodaj profil i playlistę pilotem.',
   'Add a profile and playlist on this device.':
@@ -100,11 +158,14 @@ const polishOnboardingMessages = <String, String>{
   'Number of devices': 'Liczba urządzeń',
   '{count} devices': '{count} urządzeń',
   'Support the project': 'Wspieraj tworzenie projektu',
-  'The free trial is currently unavailable.': 'Okres próbny jest obecnie niedostępny.',
+  'The free trial is currently unavailable.':
+      'Okres próbny jest obecnie niedostępny.',
   'After 7 days, {price}/year. Renews automatically. Cancel in Google Play before the trial ends to avoid being charged.': 'Po 7 dniach {price} rocznie. Subskrypcja odnawia się automatycznie. Anuluj ją w Google Play przed końcem okresu próbnego, aby uniknąć opłaty.',
-  'After 7 days, from {price} net per year for 5 devices.': 'Po 7 dniach od {price} netto rocznie za 5 urządzeń.',
+  'After 7 days, from {price} net per year for 5 devices.':
+      'Po 7 dniach od {price} netto rocznie za 5 urządzeń.',
   'Card required. The subscription renews automatically after the trial. Cancel before it ends to avoid being charged.': 'Wymagana jest karta. Po okresie próbnym subskrypcja odnawia się automatycznie. Anuluj przed jego końcem, aby uniknąć opłaty.',
-  'Stripe shows the total including applicable tax before you confirm.': 'Przed potwierdzeniem Stripe wyświetli kwotę z należnym podatkiem.',
+  'Stripe shows the total including applicable tax before you confirm.':
+      'Przed potwierdzeniem Stripe wyświetli kwotę z należnym podatkiem.',
   'Watch two channels at once': 'Oglądaj dwa kanały naraz',
   'Save favorite channels': 'Zapisuj ulubione kanały',
   'Resume movies and series': 'Wznawiaj filmy i seriale',
@@ -114,13 +175,13 @@ const polishOnboardingMessages = <String, String>{
   'Buy': 'Kup',
   'Buy TVBro Pro': 'Kup TVBro Premium',
   'Buy TVBro Premium': 'Kup TVBro Premium',
-  'Choose a plan in the TVBro panel.': 'Przejdź do wyboru planu w panelu TVBro.',
+  'Choose a plan in the TVBro panel.':
+      'Przejdź do wyboru planu w panelu TVBro.',
   'Scan with your phone': 'Zeskanuj telefonem',
   'Already have access?': 'Masz już dostęp?',
   'TVBro Pro is required to resume.': 'Wznowienie wymaga TVBro Premium.',
   'TVBro Premium is required to resume.': 'Wznowienie wymaga TVBro Premium.',
-  'Could not open the browser. Scan the code or enter the address on your phone.':
-      'Nie udało się otworzyć przeglądarki. Zeskanuj kod lub wpisz adres na telefonie.',
+  'Could not open the browser. Scan the code or enter the address on your phone.': 'Nie udało się otworzyć przeglądarki. Zeskanuj kod lub wpisz adres na telefonie.',
   'QR code for the TVBro Pro plans': 'Kod QR do planów TVBro Premium',
   'QR code for the TVBro Premium plans': 'Kod QR do planów TVBro Premium',
   'Supporter active': 'Premium aktywne',
@@ -172,37 +233,29 @@ const polishOnboardingMessages = <String, String>{
       'Google Play ma już zapisany zakup. Wybierz „Przywróć zakup”.',
   'Google Play could not start the purchase. Try again.':
       'Nie udało się rozpocząć zakupu w Google Play. Spróbuj ponownie.',
-  'Google Play could not finish the purchase. Restore it if you were charged.':
-      'Google Play nie dokończył zakupu. Jeśli pobrano opłatę, wybierz „Przywróć zakup”.',
-  'Google Play could not confirm the purchase. Restore it to try again.':
-      'Nie udało się potwierdzić zakupu w Google Play. Wybierz „Przywróć zakup”, aby spróbować ponownie.',
-  'Google Play is waiting for payment. Access will update after confirmation.':
-      'Google Play oczekuje na płatność. Dostęp zaktualizuje się po jej potwierdzeniu.',
+  'Google Play could not finish the purchase. Restore it if you were charged.': 'Google Play nie dokończył zakupu. Jeśli pobrano opłatę, wybierz „Przywróć zakup”.',
+  'Google Play could not confirm the purchase. Restore it to try again.': 'Nie udało się potwierdzić zakupu w Google Play. Wybierz „Przywróć zakup”, aby spróbować ponownie.',
+  'Google Play is waiting for payment. Access will update after confirmation.': 'Google Play oczekuje na płatność. Dostęp zaktualizuje się po jej potwierdzeniu.',
   'Supporter is active on this device.':
       'TVBro Premium jest aktywne na tym urządzeniu.',
   'TVBro Pro is active on this device.':
       'TVBro Premium jest aktywne na tym urządzeniu.',
   'TVBro Premium is active on this device.':
       'TVBro Premium jest aktywne na tym urządzeniu.',
-  'The purchase is linked to your account. Assign this device a place in the panel.':
-      'Zakup jest połączony z Twoim kontem. Przypisz miejsce temu urządzeniu w panelu.',
+  'The purchase is linked to your account. Assign this device a place in the panel.': 'Zakup jest połączony z Twoim kontem. Przypisz miejsce temu urządzeniu w panelu.',
   'There is no active Google Play subscription for this purchase.':
       'Ten zakup nie ma aktywnego abonamentu Google Play.',
   'No Google Play purchase was found on this account.':
       'Na tym koncie Google Play nie znaleziono zakupu.',
   'TVBro source code and license': 'Kod źródłowy i licencja TVBro',
-  'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.':
-      'Ta funkcja wymaga dostępu Premium. Połącz konto i przypisz posiadane miejsce do tego urządzenia, a następnie odśwież dostęp.',
-  'Assign an existing Supporter place to this device in the panel, then refresh access.':
-      'Przypisz posiadane miejsce Premium do tego urządzenia w panelu, a następnie odśwież dostęp.',
+  'This feature requires existing Supporter access. Pair your account and assign an existing place to this device, then refresh access.': 'Ta funkcja wymaga dostępu Premium. Połącz konto i przypisz posiadane miejsce do tego urządzenia, a następnie odśwież dostęp.',
+  'Assign an existing Supporter place to this device in the panel, then refresh access.': 'Przypisz posiadane miejsce Premium do tego urządzenia w panelu, a następnie odśwież dostęp.',
   'Account connection is not configured in this build.':
       'Połączenie z kontem nie jest skonfigurowane w tej wersji aplikacji.',
   '5 devices · PLN 24.99/year': '5 urządzeń · 24,99 zł/rok',
   'Plus applicable tax': 'Plus ewentualny podatek',
-  'Continue watching “{title}”.':
-      'Kontynuuj oglądanie „{title}”.',
-  'Supporter also includes profile and favorites sync and recurring recordings on supported devices.':
-      'TVBro Premium obejmuje również synchronizację profilu i ulubionych oraz nagrania cykliczne na obsługiwanych urządzeniach.',
+  'Continue watching “{title}”.': 'Kontynuuj oglądanie „{title}”.',
+  'Supporter also includes profile and favorites sync and recurring recordings on supported devices.': 'TVBro Premium obejmuje również synchronizację profilu i ulubionych oraz nagrania cykliczne na obsługiwanych urządzeniach.',
   'See offer': 'Zobacz ofertę',
   'Two live channels': 'Dwa kanały na żywo',
   'Add a second channel and choose which one to listen to.':
@@ -212,8 +265,7 @@ const polishOnboardingMessages = <String, String>{
       'Sprawdź, czy temu urządzeniu przypisano aktywny dostęp Premium.',
   'I already have Supporter': 'Mam już Premium',
   'Check Supporter access': 'Sprawdź dostęp Premium',
-  'If you activated Supporter on this device, check access and return to the movie.':
-      'Jeśli aktywowano Premium na tym urządzeniu, sprawdź dostęp i wróć do filmu.',
+  'If you activated Supporter on this device, check access and return to the movie.': 'Jeśli aktywowano Premium na tym urządzeniu, sprawdź dostęp i wróć do filmu.',
   'Check access': 'Sprawdź dostęp',
   'Back to options': 'Wróć do opcji',
   'Close': 'Zamknij',
@@ -230,8 +282,7 @@ const polishOnboardingMessages = <String, String>{
   'Checking…': 'Sprawdzanie…',
   'Watch from beginning': 'Oglądaj od początku',
   'Recurring recordings require an active supporter place. The schedule was kept; renew access and schedule it again.': 'Nagrania cykliczne wymagają aktywnego miejsca wspierającego. Harmonogram został zachowany; odnów dostęp i zaplanuj nagranie ponownie.',
-  'Recurring recordings require an active supporter place. The schedule was kept; refresh access and schedule it again.':
-      'Nagrania cykliczne wymagają aktywnego miejsca wspierającego. Harmonogram został zachowany; odśwież dostęp i zaplanuj nagranie ponownie.',
+  'Recurring recordings require an active supporter place. The schedule was kept; refresh access and schedule it again.': 'Nagrania cykliczne wymagają aktywnego miejsca wspierającego. Harmonogram został zachowany; odśwież dostęp i zaplanuj nagranie ponownie.',
   'Supporter conveniences: recurring weekday recordings, automatic settings and favorites sync, and saved-position movie and series resume.': 'Udogodnienia wspierającego: nagrania cykliczne, automatyczna synchronizacja ustawień i ulubionych oraz wznawianie filmów i seriali od zapisanej pozycji.',
   'Basic playback stays free. Support helps develop the player.': 'Podstawowe odtwarzanie pozostaje darmowe. Wsparcie pomaga rozwijać odtwarzacz.',
   'Choose how to get started': 'Wybierz, jak zacząć',
@@ -249,6 +300,9 @@ const polishOnboardingMessages = <String, String>{
   'Waiting for the source…': 'Oczekiwanie na odpowiedź źródła…',
   'Downloading data…': 'Pobieranie danych…',
   'Processing data…': 'Przetwarzanie danych…',
+  'Loading the playlist…': 'Wczytujemy playlistę…',
+  'Playlist entries processed: {count}':
+      'Przetworzone pozycje playlisty: {count}',
   'Saving the library…': 'Zapisywanie biblioteki…',
   'Finished {done} of {total}': 'Ukończono {done} z {total}',
   'M3U playlist': 'Playlista M3U',
@@ -269,8 +323,7 @@ const polishOnboardingMessages = <String, String>{
       'Nie udało się pobrać programu TV. {message}',
   'Check your connection and EPG settings.':
       'Sprawdź połączenie i ustawienia EPG.',
-  'The source returned no current program information. Check EPG settings or try again later.':
-      'Źródło nie zwróciło aktualnego programu TV. Sprawdź ustawienia EPG lub spróbuj ponownie później.',
+  'The source returned no current program information. Check EPG settings or try again later.': 'Źródło nie zwróciło aktualnego programu TV. Sprawdź ustawienia EPG lub spróbuj ponownie później.',
   'Continue while EPG downloads': 'Przejdź dalej — EPG pobiera się w tle',
   'Could not load. Retry after setup.':
       'Nie udało się pobrać. Spróbuj ponownie po konfiguracji.',
@@ -322,7 +375,7 @@ const polishOnboardingMessages = <String, String>{
   "Who's watching?": 'Kto ogląda?',
   'Select a profile to continue': 'Wybierz profil, aby kontynuować',
   'Link to cloud account': 'Połącz z kontem w chmurze',
-  'TVBro account': 'Konto TV Bro',
+  'TVBro account': 'Konto TVBro',
   'Connect this device to your account': 'Połącz urządzenie z kontem',
   'Take your profile to other devices.':
       'Przenieś swój profil na inne urządzenia.',
@@ -336,11 +389,10 @@ const polishOnboardingMessages = <String, String>{
   'Profile settings': 'Ustawienia profilu',
   'Choose which way to transfer your profile data.':
       'Wybierz, w którą stronę chcesz przenieść dane profilu.',
-  'Transfers require confirmation.': 'Przeniesienie danych wymaga potwierdzenia.',
-  'Choose a saved profile and download its playlists, favorites and settings to this device.':
-      'Wybierz zapisany profil i pobierz jego playlisty, ulubione i ustawienia na to urządzenie.',
-  'Save playlists, favorites and settings from this device to a profile in your TVBro account.':
-      'Zapisz playlisty, ulubione i ustawienia z tego urządzenia w profilu na koncie TV Bro.',
+  'Transfers require confirmation.':
+      'Przeniesienie danych wymaga potwierdzenia.',
+  'Choose a saved profile and download its playlists, favorites and settings to this device.': 'Wybierz zapisany profil i pobierz jego playlisty, ulubione i ustawienia na to urządzenie.',
+  'Save playlists, favorites and settings from this device to a profile in your TVBro account.': 'Zapisz playlisty, ulubione i ustawienia z tego urządzenia w profilu na koncie TV Bro.',
   'Choose what you want to do. Nothing is transferred until you confirm.':
       'Co chcesz zrobić? Dane przeniesiemy dopiero po Twoim potwierdzeniu.',
   'Download from panel': 'Pobierz z panelu',
@@ -384,10 +436,8 @@ const polishOnboardingMessages = <String, String>{
       'Przeniesiemy też ustawienia profilu i ulubione.',
   'Your current profile will be saved on this device before switching.':
       'Przed przełączeniem zachowamy bieżący profil na tym urządzeniu.',
-  'Sources: {added} only in the selected profile, {removed} only in the current profile, {retained} in both.':
-      'Źródła: tylko w wybranym profilu — {added}, tylko w bieżącym — {removed}, w obu — {retained}.',
-  'Switching activates the selected setup. Your current profile stays saved on this device.':
-      'Przełączenie włączy wybraną konfigurację. Bieżący profil pozostanie zapisany na tym urządzeniu.',
+  'Sources: {added} only in the selected profile, {removed} only in the current profile, {retained} in both.': 'Źródła: tylko w wybranym profilu — {added}, tylko w bieżącym — {removed}, w obu — {retained}.',
+  'Switching activates the selected setup. Your current profile stays saved on this device.': 'Przełączenie włączy wybraną konfigurację. Bieżący profil pozostanie zapisany na tym urządzeniu.',
   'The selected panel profile will be replaced. Your local profile remains saved on this device.': 'Wybrany profil w panelu zostanie zastąpiony. Profil lokalny pozostanie zapisany na urządzeniu.',
   'Choose the destination profile in your account.':
       'Wybierz profil docelowy na swoim koncie.',

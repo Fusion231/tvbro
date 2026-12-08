@@ -122,6 +122,24 @@ class SourceStore {
 
   Future<void> save(SourceConfig config) => _serialize(() => _save(config));
 
+  Future<bool> saveIfUnchanged(
+    SourceConfig expected,
+    SourceConfig updated, {
+    Future<bool> Function()? stillCurrent,
+  }) => _serialize(() async {
+    if (expected.id != updated.id) return false;
+    final current = (await list())
+        .where((source) => source.id == expected.id)
+        .firstOrNull;
+    if (current == null ||
+        jsonEncode(current.toJson()) != jsonEncode(expected.toJson())) {
+      return false;
+    }
+    if (stillCurrent != null && !await stillCurrent()) return false;
+    await _save(updated);
+    return true;
+  });
+
   Future<void> _save(SourceConfig config) async {
     final all = List<SourceConfig>.of(await list());
     final i = all.indexWhere((c) => c.id == config.id);

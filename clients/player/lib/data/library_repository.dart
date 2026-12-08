@@ -470,7 +470,10 @@ class LibraryRepository {
   /// superseding this one) can never leak into a call already under way.
   LoadToken? loadToken;
 
-  Future<LibrarySnapshot> load({bool forceRefresh = false}) async {
+  Future<LibrarySnapshot> load({
+    bool forceRefresh = false,
+    bool refreshGuide = true,
+  }) async {
     final token = loadToken;
     final LibrarySnapshot snapshot;
     if (forceRefresh) {
@@ -524,7 +527,7 @@ class LibraryRepository {
     // fetched rather than the one now cached. Nothing is lost by skipping:
     // `epg_synced_at` is only advanced by a refresh that actually landed, so
     // the next load still finds the guide stale and re-runs it.
-    if (!(token?.isCancelled ?? false)) {
+    if (refreshGuide && !(token?.isCancelled ?? false)) {
       await refreshEpg(snapshot.channels, forceRefresh: forceRefresh);
     } else {
       _pendingEpgRefresh = null;

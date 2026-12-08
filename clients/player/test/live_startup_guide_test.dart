@@ -83,7 +83,10 @@ class _StartupRepository extends LibraryRepository {
   final pendingStreams = <String, Completer<StreamInfo>>{};
 
   @override
-  Future<LibrarySnapshot> load({bool forceRefresh = false}) async =>
+  Future<LibrarySnapshot> load({
+    bool forceRefresh = false,
+    bool refreshGuide = true,
+  }) async =>
       pendingCatalog?.future ??
       LibrarySnapshot(
         categories: const [],

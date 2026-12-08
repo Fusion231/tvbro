@@ -10,6 +10,7 @@ import 'app_appearance.dart';
 class LibraryPreloadProgress extends StatelessWidget {
   final Map<ContentKind, bool?> stages;
   final ImportProgressStage? work;
+  final int? playlistEntries;
   final bool connecting;
   final bool sharedPlaylist;
   final bool includeEpg;
@@ -24,6 +25,7 @@ class LibraryPreloadProgress extends StatelessWidget {
     super.key,
     required this.stages,
     this.work,
+    this.playlistEntries,
     this.connecting = false,
     this.sharedPlaylist = false,
     this.includeEpg = false,
@@ -49,6 +51,9 @@ class LibraryPreloadProgress extends StatelessWidget {
         (includeEpg && epgReady != null ? 1 : 0);
     final total = kinds.length + (includeEpg ? 1 : 0);
     final finished = completed == total;
+    final loadingPlaylist = sharedPlaylist && stages[ContentKind.live] == null;
+    final showIndeterminate =
+        loadingPlaylist && !MediaQuery.disableAnimationsOf(context);
     final failed =
         kinds.any((kind) => stages[kind] == false) ||
         (includeEpg && epgReady == false);
@@ -136,6 +141,12 @@ class LibraryPreloadProgress extends StatelessWidget {
                                 ? 'Could not finish loading the library'
                                 : 'Could not connect to the source',
                           )
+                        : loadingPlaylist
+                        ? playlistEntries == null
+                              ? tr('Loading the playlist…')
+                              : tr('Playlist entries processed: {count}', {
+                                  'count': playlistEntries!,
+                                })
                         : tr('Finished {done} of {total}', {
                             'done': completed,
                             'total': total,
@@ -153,7 +164,7 @@ class LibraryPreloadProgress extends StatelessWidget {
                       const Duration(milliseconds: 300),
                     ),
                     builder: (context, value, child) => LinearProgressIndicator(
-                      value: value,
+                      value: showIndeterminate ? null : value,
                       minHeight: 6,
                       borderRadius: BorderRadius.circular(3),
                       color: AppColors.accent,

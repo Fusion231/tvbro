@@ -117,14 +117,20 @@ Future<Map<String, dynamic>> _request(
 
 Future<bool> showGooglePlaySupporter(
   BuildContext context, {
-  Future<void> Function()? onPairAccount,
+  Future<bool> Function()? onPairAccount,
 }) async {
-  final result = await showDialog<_GooglePlaySupporterResult>(
-    context: context,
-    builder: (_) => _GooglePlaySupporter(canPair: onPairAccount != null),
-  );
-  if (result == _GooglePlaySupporterResult.pairAccount && context.mounted) {
-    await onPairAccount?.call();
+  Future<_GooglePlaySupporterResult?> options({required bool canPair}) =>
+      showDialog<_GooglePlaySupporterResult>(
+        context: context,
+        builder: (_) => _GooglePlaySupporter(canPair: canPair),
+      );
+
+  var result = await options(canPair: onPairAccount != null);
+  if (result == _GooglePlaySupporterResult.pairAccount &&
+      context.mounted &&
+      await onPairAccount!.call() &&
+      context.mounted) {
+    result = await options(canPair: false);
   }
   return result == _GooglePlaySupporterResult.accessRefreshed;
 }
@@ -623,7 +629,7 @@ class _GooglePlaySupporterState extends State<_GooglePlaySupporter>
                       Navigator.of(context)
                           .pop(_GooglePlaySupporterResult.pairAccount),
                   icon: const Icon(Icons.link_outlined),
-                  label: Text(tr('Pair this device')),
+                  label: Text(tr('Connect email account')),
                 ),
               if (_playManaged && product != null) ...[
                 OutlinedButton.icon(

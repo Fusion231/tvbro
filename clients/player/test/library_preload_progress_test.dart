@@ -63,6 +63,34 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
+    'a single playlist shows activity and parsed entries before completion',
+    (tester) async {
+      await show(
+        tester,
+        const LibraryPreloadProgress(
+          stages: pending,
+          sharedPlaylist: true,
+          work: ImportProgressStage.processing,
+          playlistEntries: 1500,
+        ),
+      );
+
+      expect(find.text('Processing data…'), findsOneWidget);
+      expect(find.text('Playlist entries processed: 1500'), findsOneWidget);
+      expect(find.text('Finished 0 of 1'), findsNothing);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        isNull,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
     'progress reflects completed stages and respects reduced motion',
     (tester) async {
       await show(

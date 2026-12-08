@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_links.dart';
 import 'package:iptvs/data/cloud_config.dart';
@@ -7,6 +10,50 @@ import 'package:iptvs/screens/legal_screen.dart';
 import 'package:iptvs/widgets/focusable_card.dart';
 
 void main() {
+  testWidgets(
+    'QR setup statistics require opt-in and delete the ID on opt-out',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      tester.view.physicalSize = const Size(960, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const storage = FlutterSecureStorage();
+      final title = find.text('Share QR setup statistics');
+      final setting = find.widgetWithText(
+        SwitchListTile,
+        'Share QR setup statistics',
+      );
+
+      await tester.pumpWidget(const MaterialApp(home: LegalScreen()));
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+      await tester.ensureVisible(title);
+      expect(tester.widget<SwitchListTile>(setting).value, isFalse);
+      expect(await storage.readAll(), isEmpty);
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      final saved = (await storage.readAll()).values.single;
+      expect(saved, matches(r'^[A-Za-z0-9_-]{43}$'));
+      expect(base64Url.decode(base64Url.normalize(saved)), hasLength(32));
+      expect(tester.widget<SwitchListTile>(setting).value, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const MaterialApp(home: LegalScreen()));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(title);
+      expect(tester.widget<SwitchListTile>(setting).value, isTrue);
+      expect((await storage.readAll()).values.single, saved);
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(setting).value, isFalse);
+      expect(await storage.readAll(), isEmpty);
+    },
+    skip: !CloudConfig.supportsLocalSetup,
+  );
+
   testWidgets('exposes TVBro help and only configured panel pages', (
     tester,
   ) async {

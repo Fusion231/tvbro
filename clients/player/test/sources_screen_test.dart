@@ -666,6 +666,40 @@ void main() {
   });
 
   group('credential fields', () {
+    testWidgets('Windows setup wraps the complete playlist URL', (
+      tester,
+    ) async {
+      final token = List.filled(180, 'x').join();
+      final url = 'https://example.test:8443/path/playlist.m3u?token=$token&name=a%2Bb';
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EditSourceScreen(
+            store: SourceStore(),
+            onboarding: true,
+            existing: SourceConfig(
+              id: 'm3u',
+              kind: SourceKind.m3u,
+              label: 'Long playlist',
+              fields: {'playlistUrl': url},
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final preview = find.byWidgetPredicate(
+        (widget) => widget is Text && widget.data?.replaceAll('\u200b', '') == url,
+      );
+      expect(preview, findsOneWidget);
+      expect(tester.widget<Text>(preview).overflow, isNot(TextOverflow.ellipsis));
+      expect(tester.getSize(preview).height, greaterThan(kTvTextFieldHeight));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
     testWidgets('editing an existing host uses URL input and retains the caret', (
       tester,
     ) async {

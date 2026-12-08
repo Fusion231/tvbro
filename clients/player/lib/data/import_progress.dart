@@ -9,18 +9,22 @@ bool get isTrackingImportProgress => Zone.current[_importProgressKey] != null;
 /// Reports work within this import and ignores work that outlives it.
 Future<T> trackImportProgress<T>(
   Future<T> Function() run,
-  void Function(ImportProgressStage) onStage,
-) async {
+  void Function(ImportProgressStage) onStage, {
+  void Function(int)? onPlaylistEntries,
+}) async {
   void Function(ImportProgressStage)? listener = onStage;
   ImportProgressStage? last;
   try {
     return await runZoned(
       run,
       zoneValues: {
-        _importProgressKey: (ImportProgressStage stage) {
-          if (stage == last) return;
-          last = stage;
-          listener?.call(stage);
+        _importProgressKey: (ImportProgressStage stage, int? playlistEntries) {
+          if (listener == null) return;
+          if (stage != last) {
+            last = stage;
+            listener?.call(stage);
+          }
+          if (playlistEntries != null) onPlaylistEntries?.call(playlistEntries);
         },
       },
     );
@@ -29,8 +33,9 @@ Future<T> trackImportProgress<T>(
   }
 }
 
-void reportImportProgress(ImportProgressStage stage) {
+void reportImportProgress(ImportProgressStage stage, {int? playlistEntries}) {
   final listener =
-      Zone.current[_importProgressKey] as void Function(ImportProgressStage)?;
-  listener?.call(stage);
+      Zone.current[_importProgressKey]
+          as void Function(ImportProgressStage, int?)?;
+  listener?.call(stage, playlistEntries);
 }

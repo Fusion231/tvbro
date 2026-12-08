@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/services.dart';
 
 import 'diagnostics_log.dart';
@@ -13,6 +14,12 @@ import 'diagnostics_log.dart';
 /// the life of the process: a TV does not become a phone.
 bool get isTelevision => _isTelevision;
 bool _isTelevision = false;
+
+/// An Android or iOS phone or tablet, with Android TV excluded.
+bool get isMobileDevice =>
+    !isTelevision &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
 
 /// Overrides the detected value for tests. Restore it in a `tearDown` — this is
 /// process-global by design, so a leaked `true` makes every later widget test

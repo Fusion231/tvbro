@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/cloud_config.dart';
+import 'package:iptvs/data/cloud_sync.dart';
 import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/distribution_channel.dart';
 import 'package:iptvs/data/supporter_access.dart';
@@ -12,6 +13,7 @@ import 'package:iptvs/l10n/app_language.dart';
 import 'package:iptvs/theme.dart';
 import 'package:iptvs/widgets/pairing_qr.dart';
 import 'package:iptvs/widgets/supporter_gate.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   final consumptionOnly = DistributionConfig.channel.isConsumptionOnly;
@@ -224,6 +226,38 @@ void main() {
       await tester.tap(find.text('Refresh access').hitTestable());
       await tester.pumpAndSettle();
       expect(result, SupporterGateResult.allowed);
+    });
+
+    testWidgets('web purchase returns to the offer after email verification', (
+      tester,
+    ) async {
+      final access = _GateAccess(false, configured: true)
+        ..account.paired = false;
+      await open(tester, access, (_) {}, freeActionLabel: null);
+      await tester.tap(find.text('Buy'));
+      await tester.pumpAndSettle();
+      expect(find.text('Connect email account'), findsOneWidget);
+      expect(find.text('Complete in Stripe'), findsNothing);
+      access.account.paired = true;
+      await tester.tap(find.text('Check connection'));
+      await tester.pumpAndSettle();
+      expect(find.text('Try TVBro Premium'), findsOneWidget);
+      expect(find.text('Complete in Stripe'), findsNothing);
+      expect(access.account.codes, 1);
+    });
+
+    testWidgets('a subscribed account offers device assignment before buying', (
+      tester,
+    ) async {
+      final access = _GateAccess(false, configured: true)
+        ..account.supporter = const SupporterStatus(deviceLimit: 5);
+      await open(tester, access, (_) {}, freeActionLabel: null);
+      await tester.tap(find.text('Buy'));
+      await tester.pumpAndSettle();
+      expect(find.text('Manage existing access'), findsOneWidget);
+      expect(find.text('Complete in Stripe'), findsNothing);
+      expect(find.text('Connect email account'), findsNothing);
+      expect(access.account.codes, 0);
     });
   }
 
@@ -443,10 +477,14 @@ void main() {
 class _GateAccess extends SupporterAccess {
   _GateAccess(this.active, {bool configured = false})
     : super(configured: configured);
+  final account = _GateSync();
   bool active;
   Object? error;
   int refreshes = 0;
   Completer<bool>? pending;
+
+  @override
+  CloudSync get cloudSync => account;
   @override
   Future<bool> allows(SupporterFeature feature) async => active;
 
@@ -456,4 +494,43 @@ class _GateAccess extends SupporterAccess {
     if (error case final error?) throw error;
     return pending == null ? active : await pending!.future;
   }
+}
+
+class _GateSync extends CloudSync {
+  _GateSync()
+    : super(
+        client: SupabaseClient(
+          'https://example.test',
+          'key',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+        ),
+      );
+
+  var paired = true;
+  var codes = 0;
+  var supporter = SupporterStatus.free;
+
+  @override
+  bool get hasSession => paired;
+
+  @override
+  String? get deviceId => paired ? 'device' : null;
+
+  @override
+  Future<bool> isPaired() async => paired;
+
+  @override
+  Future<SupporterStatus> supporterStatus() async => supporter;
+
+  @override
+  Future<PairingCode> requestPairingCode({String? label}) async {
+    codes++;
+    return PairingCode(
+      'ABCD2345',
+      DateTime.now().add(const Duration(minutes: 5)),
+    );
+  }
+
+  @override
+  Future<bool> pairingStatus(String code) async => paired;
 }

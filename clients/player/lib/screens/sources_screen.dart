@@ -21,12 +21,15 @@ import '../sources/source_config.dart';
 import '../sources/source.dart';
 import '../theme.dart';
 import '../widgets/app_bar_action.dart';
+import '../widgets/app_logo.dart';
 import '../widgets/boot_autostart_setting.dart';
 import '../widgets/focusable_card.dart';
+import '../widgets/local_setup_panel.dart';
 import '../widgets/parental_gate.dart';
 import '../widgets/tv_text_field.dart';
 import 'backup_screen.dart';
 import 'cloud_sync_screen.dart';
+import 'home_shell.dart';
 import 'diagnostics_screen.dart';
 import 'language_selection_screen.dart';
 import 'legal_screen.dart';
@@ -1186,11 +1189,19 @@ class EditSourceScreen extends StatefulWidget {
   final SourceStore store;
   final SourceConfig? existing;
   final bool focusProviderAddress;
+  final bool onboarding;
+  final Future<void> Function()? onSetupSaved;
+  final AppDatabase? setupDatabase;
+  final ValueChanged<String?>? onSetupWarning;
   const EditSourceScreen({
     super.key,
     required this.store,
     this.existing,
     this.focusProviderAddress = false,
+    this.onboarding = false,
+    this.onSetupSaved,
+    this.setupDatabase,
+    this.onSetupWarning,
   });
 
   @override
@@ -1209,16 +1220,29 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
 
   /// Prevent duplicate writes while the source is being saved.
   bool _saving = false;
+  bool _extra = false;
+  bool _showQr = true;
+  late String _draftId = widget.existing?.id ?? newSourceId();
+  final _saveFocus = FocusNode(debugLabel: 'Save source');
+
+  bool get _tabbedSetup =>
+      widget.onboarding &&
+      widget.existing == null &&
+      CloudConfig.supportsLocalSetup &&
+      (isMobileDevice || defaultTargetPlatform == TargetPlatform.windows);
 
   @override
   void initState() {
     super.initState();
-    _kind = widget.existing?.kind ?? SourceKind.stalker;
+    _kind =
+        widget.existing?.kind ??
+        (widget.onboarding ? SourceKind.m3u : SourceKind.stalker);
     _label = TextEditingController(text: widget.existing?.label ?? '');
   }
 
   @override
   void dispose() {
+    _saveFocus.dispose();
     _label.dispose();
     for (final c in _fields.values) {
       c.dispose();
@@ -1299,7 +1323,14 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
     final specs = _specs(_kind);
     final errors = _validate(specs);
     if (errors.isNotEmpty) {
-      setState(() => _fieldErrors = errors);
+      setState(() {
+        _fieldErrors = errors;
+        if (specs.any(
+          (field) => !field.required && errors.containsKey(field.key),
+        )) {
+          _extra = true;
+        }
+      });
       return;
     }
     setState(() {
@@ -1327,13 +1358,17 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
         if (widget.existing?.kind == _kind)
           for (final entry in widget.existing!.fields.entries)
             if (!specKeys.contains(entry.key)) entry.key: entry.value,
-        for (final s in specs) s.key: _controller(s.key).text.trim(),
+        for (final s in specs)
+          if (!widget.onboarding ||
+              s.required ||
+              _controller(s.key).text.trim().isNotEmpty)
+            s.key: _controller(s.key).text.trim(),
       };
       final label = _label.text.trim().isEmpty
           ? _kind.name
           : _label.text.trim();
       final config = SourceConfig(
-        id: widget.existing?.id ?? newSourceId(),
+        id: _draftId,
         kind: _kind,
         label: label,
         fields: fields,
@@ -1350,8 +1385,55 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
             ? (widget.existing?.settings ?? const {})
             : const {},
       );
-      await widget.store.save(config);
-      if (mounted) Navigator.of(context).pop(true);
+      final saved = await _saveLocal(config);
+      if (saved && mounted) Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<bool> _saveLocal(SourceConfig config) async {
+    final db = widget.setupDatabase;
+    String? warning;
+    if (db != null && config.kind != SourceKind.demo) {
+      final result = await Navigator.of(context).push<({String? warning})>(
+        MaterialPageRoute(
+          builder: (_) => HomeShell(db: db, store: widget.store, setupSource: config),
+        ),
+      );
+      if (!mounted) return false;
+      if (result == null) {
+        final field = _specs(config.kind).firstWhere((spec) => _urlFieldKeys.contains(spec.key));
+        setState(() {
+          _fieldErrors = {
+            field.key: tr('Could not load the playlist. Check the address.'),
+          };
+          if (_tabbedSetup) _showQr = false;
+        });
+        return false;
+      }
+      warning = result.warning;
+    }
+    await widget.store.save(config);
+    await widget.onSetupSaved?.call();
+    widget.onSetupWarning?.call(warning);
+    return true;
+  }
+
+  Future<bool> _saveFromBrowser(SourceConfig config) async {
+    if (_saving) throw StateError('A source is being saved');
+    setState(() {
+      _saving = true;
+      _kind = config.kind;
+      _draftId = config.id;
+      _label.text = config.label;
+      _fieldErrors = const {};
+      for (final field in _specs(config.kind)) {
+        _controller(field.key).text = config.fields[field.key] ?? '';
+      }
+    });
+    try {
+      return await _saveLocal(config);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1367,127 +1449,385 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
     // cycle Type, then come back down past Label again. Recovery from a failed
     // connection starts at the provider address.
     final isNew = widget.existing == null;
-    return Scaffold(
-      appBar: AppBar(title: Text(isNew ? tr('Add source') : tr('Edit source'))),
-      // Edge-to-edge (targetSdk 35+): keep the form — and especially the Save
-      // button at its end — clear of the system bar.
-      body: SafeArea(
-        top: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: kSettingsMaxContentWidth,
-            ),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // Label above the field, exactly like every `TvTextField`
-                // below it. It used to be an `InputDecoration.labelText`, but
-                // that decoration is also `isCollapsed`, which removes the
-                // vertical space a floating label needs — so "Type" was drawn
-                // *on top of* the kind icon and its value. Matching the
-                // surrounding fields fixes the overlap and the inconsistency in
-                // one move: this was the only field in the form with a floating
-                // label at all.
-                Padding(
-                  padding: EdgeInsets.only(left: 4, bottom: 6),
-                  child: Text(
-                    tr('Type'),
-                    style: TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
+    final specs = _specs(_kind);
+    final form = <Widget>[
+      // Label above the field, exactly like every `TvTextField`
+      // below it. It used to be an `InputDecoration.labelText`, but
+      // that decoration is also `isCollapsed`, which removes the
+      // vertical space a floating label needs — so "Type" was drawn
+      // *on top of* the kind icon and its value. Matching the
+      // surrounding fields fixes the overlap and the inconsistency in
+      // one move: this was the only field in the form with a floating
+      // label at all.
+      Padding(
+        padding: EdgeInsets.only(left: 4, bottom: 6),
+        child: Text(
+          tr(widget.onboarding ? 'Playlist type' : 'Type'),
+          style: TextStyle(
+            color: AppColors.textLo,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      _SourceKindFieldFrame(
+        builder: (focusNode) => DropdownButtonFormField<SourceKind>(
+          key: ValueKey(_kind),
+          focusNode: focusNode,
+          autofocus: isNew && !_tabbedSetup,
+          initialValue: _kind,
+          isDense: true,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            // No `labelText`: see the Text above.
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            filled: false,
+            isCollapsed: true,
+          ),
+          dropdownColor: AppAppearance.raised,
+          borderRadius: BorderRadius.circular(AppAppearance.radius),
+          items: SourceKind.values
+              .map(
+                (k) => DropdownMenuItem(
+                  value: k,
+                  child: Row(
+                    children: [
+                      Icon(_kindIcon(k), size: 18, color: AppColors.textLo),
+                      const SizedBox(width: 10),
+                      Text(k.name.toUpperCase()),
+                    ],
                   ),
                 ),
-                _SourceKindFieldFrame(
-                  builder: (focusNode) => DropdownButtonFormField<SourceKind>(
-                    focusNode: focusNode,
-                    autofocus: isNew,
-                    initialValue: _kind,
-                    isDense: true,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      // No `labelText`: see the Text above.
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      filled: false,
-                      isCollapsed: true,
-                    ),
-                    dropdownColor: AppAppearance.raised,
-                    borderRadius: BorderRadius.circular(AppAppearance.radius),
-                    items: SourceKind.values
-                        .map(
-                          (k) => DropdownMenuItem(
-                            value: k,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  _kindIcon(k),
-                                  size: 18,
-                                  color: AppColors.textLo,
-                                ),
-                                const SizedBox(width: 10),
-                                Text(k.name.toUpperCase()),
-                              ],
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (k) => setState(() => _kind = k ?? _kind),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TvTextField(
-                  controller: _label,
-                  label: tr('Label (optional)'),
-                  hintText: tr('e.g. Living room IPTV'),
-                  textInputAction: TextInputAction.next,
-                ),
-                for (final s in _specs(_kind)) ...[
-                  const SizedBox(height: 16),
-                  TvTextField(
-                    controller: _controller(s.key),
-                    label: s.label,
-                    hintText: s.hint ?? '',
-                    obscureText: s.obscure,
-                    textInputAction: TextInputAction.next,
-                    keyboardType: _urlFieldKeys.contains(s.key)
-                        ? TextInputType.url
-                        : null,
-                    autofocus: widget.focusProviderAddress &&
-                        _urlFieldKeys.contains(s.key),
-                    errorText: _fieldErrors[s.key],
-                    onChanged: _fieldErrors.containsKey(s.key)
-                        ? (_) => setState(
-                            () =>
-                                _fieldErrors = {..._fieldErrors}..remove(s.key),
-                          )
-                        : null,
-                  ),
-                ],
-                const SizedBox(height: 28),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: FilledButton.icon(
-                    onPressed: _saving ? null : _save,
-                    icon: _saving
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.save_outlined),
-                    label: Text(_saving ? tr('Saving') : tr('Save source')),
-                  ),
-                ),
-              ],
+              )
+              .toList(),
+          onChanged: (k) => setState(() => _kind = k ?? _kind),
+        ),
+      ),
+      if (!widget.onboarding) ...[
+        const SizedBox(height: 16),
+        TvTextField(
+          controller: _label,
+          label: tr('Label (optional)'),
+          hintText: tr('e.g. Living room IPTV'),
+          textInputAction: TextInputAction.next,
+        ),
+      ],
+      for (final spec in specs)
+        if (!widget.onboarding || spec.required)
+          _buildField(spec, showPaste: _tabbedSetup && spec.key == 'playlistUrl'),
+      if (widget.onboarding && specs.any((spec) => !spec.required)) ...[
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _extra = !_extra),
+          icon: Icon(_extra ? Icons.expand_less : Icons.expand_more),
+          label: Text(tr('Options')),
+        ),
+        if (_extra)
+          for (final spec in specs)
+            if (!spec.required) _buildField(spec),
+      ],
+      const SizedBox(height: 28),
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: FilledButton.icon(
+          focusNode: _saveFocus,
+          onPressed: _saving ? null : _save,
+          icon: _saving
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_outlined),
+          label: Text(
+            tr(
+              _saving
+                  ? 'Saving'
+                  : widget.onboarding && isNew
+                  ? 'Add playlist'
+                  : 'Save source',
             ),
           ),
         ),
       ),
+    ];
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          tr(
+            widget.onboarding
+                ? isNew
+                      ? 'Add your first playlist'
+                      : 'Edit playlist'
+                : isNew
+                ? 'Add source'
+                : 'Edit source',
+          ),
+        ),
+        actions: widget.onboarding
+            ? const [
+                Padding(
+                  padding: EdgeInsetsDirectional.only(end: 18),
+                  child: AppLogo(height: 24),
+                ),
+              ]
+            : null,
+      ),
+      body: SafeArea(
+        top: false,
+        child: widget.onboarding && CloudConfig.supportsLocalSetup
+            ? _setupLayout(form)
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: kSettingsMaxContentWidth,
+                  ),
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: form,
+                  ),
+                ),
+              ),
+      ),
     );
   }
+
+  Widget _buildField(_FieldSpec field, {bool showPaste = false}) {
+    final isAddress = _urlFieldKeys.contains(field.key);
+    final controller = _controller(field.key);
+    final showAddressPreview = widget.onboarding && field.key == 'playlistUrl';
+    final wrapAddress = showAddressPreview && isMobileDevice;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TvTextField(
+            controller: controller,
+            label: showAddressPreview ? tr('Playlist address') : field.label,
+            hintText: showAddressPreview ? 'https://…' : (field.hint ?? ''),
+            obscureText: field.obscure,
+            idleText: showAddressPreview && !wrapAddress
+                ? _wrapPlaylistAddress
+                : null,
+            wrapLines: wrapAddress,
+            textInputAction: showAddressPreview
+                ? TextInputAction.done
+                : TextInputAction.next,
+            keyboardType: isAddress ? TextInputType.url : null,
+            autofocus: widget.focusProviderAddress && isAddress,
+            onSubmitted: showAddressPreview
+                ? (_) {
+                    if (_validate(_specs(_kind)).isEmpty) {
+                      _saveFocus.requestFocus();
+                    }
+                  }
+                : null,
+            errorText: _fieldErrors[field.key],
+            onChanged: _fieldErrors.containsKey(field.key)
+                ? (_) => setState(
+                    () => _fieldErrors = {..._fieldErrors}..remove(field.key),
+                  )
+                : null,
+          ),
+          if (showPaste)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        final data = await Clipboard.getData(
+                          Clipboard.kTextPlain,
+                        );
+                        final address = data?.text?.trim();
+                        if (!mounted || address == null || address.isEmpty) {
+                          return;
+                        }
+                        controller.text = address;
+                        if (_fieldErrors.containsKey(field.key)) {
+                          setState(
+                            () =>
+                                _fieldErrors = {..._fieldErrors}
+                                  ..remove(field.key),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.content_paste),
+                label: Text(tr('Paste')),
+              ),
+            ),
+          if (showAddressPreview)
+            ValueListenableBuilder(
+              valueListenable: controller,
+              builder: (context, value, _) => value.text.isEmpty
+                  ? const SizedBox.shrink()
+                  : TextButton(
+                      onPressed: () => _previewAddress(controller),
+                      child: Text(tr('Show and edit address')),
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _wrapPlaylistAddress(String address) {
+    final characters = address.runes.toList();
+    // Give long paths and query strings break points without editing the URL.
+    return [
+      for (var index = 0; index < characters.length; index += 12)
+        String.fromCharCodes(characters.skip(index).take(12)),
+    ].join('\u200b');
+  }
+
+  Future<void> _previewAddress(TextEditingController controller) =>
+      showDialog<void>(
+        context: context,
+        builder: (context) => Dialog.fullscreen(
+          child: SafeArea(
+            child: Scaffold(
+              appBar: AppBar(title: Text(tr('Playlist URL'))),
+              body: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TvTextField(
+                      controller: controller,
+                      hintText: 'https://…',
+                      keyboardType: TextInputType.url,
+                      autofocus: true,
+                      textInputAction: TextInputAction.done,
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: Scrollbar(
+                        child: SingleChildScrollView(
+                          child: ValueListenableBuilder(
+                            valueListenable: controller,
+                            builder: (context, value, _) => Text(
+                              _wrapPlaylistAddress(value.text),
+                              semanticsLabel: value.text,
+                              textDirection: TextDirection.ltr,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(tr('Done')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  Widget _setupLayout(List<Widget> form) =>
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final manual = LocalSetupCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!_tabbedSetup) ...[
+                  Text(
+                    tr(
+                      isTelevision
+                          ? 'Enter with your remote'
+                          : 'Enter on this device',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                ...form,
+              ],
+            ),
+          );
+          final remote = LocalSetupCard(
+            child: LocalSetupPanel(
+              existing: widget.existing,
+              store: widget.store,
+              renewCode: !_tabbedSetup || _showQr,
+              createsLocalProfile: widget.onSetupSaved != null,
+              phoneLayout:
+                  _tabbedSetup && MediaQuery.sizeOf(context).shortestSide < 600,
+              onSave: _saveFromBrowser,
+              onSaved: () => Navigator.of(context).pop(true),
+            ),
+          );
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: _tabbedSetup
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          backgroundColor: AppAppearance.surface,
+                          foregroundColor: AppColors.textLo,
+                          selectedBackgroundColor: AppAppearance.focusFill,
+                          selectedForegroundColor: AppColors.textHi,
+                          side: const BorderSide(color: AppAppearance.line),
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: BorderRadius.all(
+                              Radius.circular(AppAppearance.radius),
+                            ),
+                          ),
+                        ),
+                        segments: [
+                          ButtonSegment(
+                            value: true,
+                            icon: const Icon(Icons.qr_code),
+                            label: Text(tr('QR code')),
+                          ),
+                          ButtonSegment(
+                            value: false,
+                            icon: const Icon(Icons.edit_outlined),
+                            label: Text(tr('Add manually')),
+                          ),
+                        ],
+                        selected: {_showQr},
+                        onSelectionChanged: _saving
+                            ? null
+                            : (selection) =>
+                                  setState(() => _showQr = selection.single),
+                      ),
+                      const SizedBox(height: 16),
+                      Visibility(
+                        visible: _showQr,
+                        maintainState: true,
+                        child: remote,
+                      ),
+                      if (!_showQr) manual,
+                    ],
+                  )
+                : constraints.maxWidth >= 740
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: manual),
+                      const SizedBox(width: 16),
+                      Expanded(child: remote),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [manual, const SizedBox(height: 16), remote],
+                  ),
+          );
+        },
+      );
 }
 
 class MetadataSettingsScreen extends StatefulWidget {
