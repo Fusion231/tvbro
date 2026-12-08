@@ -288,7 +288,7 @@ void main() {
                     kind: ContentKind.series,
                   ),
                   favorite: false,
-                  onToggleFavorite: () {},
+                  onToggleFavorite: () async => false,
                   onPlay: null,
                   onPlayEpisode: (_) =>
                       throw StateError('Playback is outside this workload.'),
@@ -470,9 +470,15 @@ class _ObservedRepository extends LibraryRepository {
   int nowNextCalls = 0;
   int maximumWindowIds = 0;
   @override
-  Future<LibrarySnapshot> load({bool forceRefresh = false}) async {
+  Future<LibrarySnapshot> load({
+    bool forceRefresh = false,
+    bool refreshGuide = true,
+  }) async {
     try {
-      final snapshot = await super.load(forceRefresh: forceRefresh);
+      final snapshot = await super.load(
+        forceRefresh: forceRefresh,
+        refreshGuide: refreshGuide,
+      );
       if (!firstLoad.isCompleted) firstLoad.complete();
       return snapshot;
     } catch (error, stack) {
