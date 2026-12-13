@@ -151,6 +151,32 @@ test('live startup uses the supported four-second gate before prepare without sh
   await adapter.stop();
 });
 
+test('advancing VOD clears a stale buffer event while a single or repeated position does not', async t => {
+  const mock = createAvplayDouble(), clock = createClock();
+  const adapter = create({avplay:mock.avplay,environment:clock,now:clock.now});
+  t.after(() => adapter.stop());
+  const opening = adapter.open('http://fixture.test/movie.mp4', {isLive:false});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  await opening;
+  const reported = [];
+  adapter.onState(state => reported.push(state.buffering));
+  mock.listener().onbufferingstart();
+  await clock.advance(500);
+  mock.listener().oncurrentplaytime(4000);
+  await clock.advance(500);
+  mock.listener().oncurrentplaytime(4000);
+  assert.equal(adapter.getState().buffering,true);
+  await clock.advance(500);
+  mock.listener().oncurrentplaytime(4500);
+  assert.equal(adapter.getState().buffering,false);
+  assert.equal(reported.at(-1),false);
+  mock.listener().onbufferingstart();
+  await clock.advance(500);
+  mock.listener().oncurrentplaytime(4500);
+  assert.equal(adapter.getState().buffering,true);
+});
+
 test('unsupported startup tuning keeps the native buffering policy and still starts', async () => {
   const mock = createAvplayDouble();
   mock.avplay.setBufferingParam = () => { const error=Error('Unsupported');error.name='NotSupportedError';throw error; };
@@ -862,4 +888,166 @@ test('late HTTP detail after generic AVPlay error still pauses the provider once
   listener.onerrormsg('PLAYER_ERROR_CONNECTION_FAILED', 'HTTP error 429');
   await rejected;
   assert.deepEqual(refusals, [['https://refusal.test/late.ts',429]]);
+});
+
+test('uses native bitrate limits at IDLE and reports URL-free startup timings', async t => {
+  const mock = createAvplayDouble();
+  const baseSetStreamingProperty = mock.avplay.setStreamingProperty;
+  let time = 10, prepareSuccess = null;
+  mock.avplay.getStreamingProperty = type => type === 'AVAILABLE_BITRATE' ? '800|1500|5000' : '';
+  mock.avplay.setStreamingProperty = (type, value) => {
+    if (type === 'ADAPTIVE_INFO') assert.equal(mock.avplay.getState(), 'IDLE');
+    baseSetStreamingProperty(type, value);
+  };
+  mock.avplay.prepareAsync = success => {
+    mock.calls.push(['prepareAsync']);
+    prepareSuccess = success;
+  };
+  const adapter = create({avplay:mock.avplay, now:() => time});
+  t.after(() => adapter.stop().catch(() => {}));
+  const opening = adapter.open('https://example.test/quality.m3u8', {isLive:true, quality:1500});
+  opening.catch(() => {});
+  await flushNativeStart();
+  assert.deepEqual(mock.calls.filter(call => call[0] === 'setStreamingProperty'), [
+    ['setStreamingProperty','ADAPTIVE_INFO','BITRATES=1500']
+  ]);
+  time = 35;
+  prepareSuccess();
+  mock.listener().onbufferingcomplete();
+  await opening;
+  time = 55;
+  mock.listener().oncurrentplaytime(4000);
+
+  assert.equal(adapter.getCapabilities().qualitySelection, true);
+  assert.deepEqual(adapter.getQualityOptions(), [
+    {value:'auto',label:'Auto'},
+    {value:800,label:'0.8 Mbps'},
+    {value:1500,label:'1.5 Mbps'},
+    {value:5000,label:'5 Mbps'}
+  ]);
+  assert.deepEqual(adapter.getDiagnostics(), {prepareMs:25, firstProgressMs:45});
+  assert.equal(JSON.stringify(adapter.getDiagnostics()).includes('example.test'), false);
+  await adapter.stop();
+});
+
+test('an unsupported ADAPTIVE_INFO setting falls back to native automatic quality', async t => {
+  const mock = createAvplayDouble();
+  const baseSetStreamingProperty = mock.avplay.setStreamingProperty;
+  mock.avplay.getStreamingProperty = type => type === 'AVAILABLE_BITRATE' ? '1000|3000' : '';
+  mock.avplay.setStreamingProperty = (type, value) => {
+    if (type === 'ADAPTIVE_INFO') throw Object.assign(new Error('unsupported property'), {name:'NotSupportedError'});
+    baseSetStreamingProperty(type, value);
+  };
+  const adapter = create({avplay:mock.avplay});
+  t.after(() => adapter.stop().catch(() => {}));
+  const opening = adapter.open('https://example.test/fallback.m3u8', {quality:3000});
+  opening.catch(() => {});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  const state = await opening;
+  assert.equal(state.playing, true);
+  assert.equal(state.quality, 'auto');
+  assert.equal(state.qualityFallback, true);
+  assert.equal(mock.calls.some(call => call[0] === 'prepareAsync'), true);
+  await adapter.stop();
+});
+
+test('quality changes restart AVPlay while restoring VOD position and playback preferences', async t => {
+  const mock = createAvplayDouble();
+  mock.avplay.getStreamingProperty = type => type === 'AVAILABLE_BITRATE' ? '1000|3000' : '';
+  const adapter = create({avplay:mock.avplay});
+  t.after(() => adapter.stop().catch(() => {}));
+  const opening = adapter.open('https://example.test/movie.m3u8');
+  opening.catch(() => {});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  await opening;
+  await adapter.selectTrack('AUDIO',3);
+  await adapter.setSubtitlesEnabled(false);
+  await adapter.setSpeed(2);
+  await adapter.playPause();
+  mock.currentTimeMs(30000);
+
+  const changing = adapter.setQuality(3000);
+  changing.catch(() => {});
+  await flushNativeStart();
+  assert.equal(mock.calls.filter(call => call[0] === 'open').length,2);
+  mock.listener().onbufferingcomplete();
+  await flushNativeStart();
+  assert.deepEqual(mock.calls.filter(call => call[0] === 'seekTo').at(-1), ['seekTo',30000]);
+  mock.pendingSeek().success();
+  const state = await changing;
+  assert.equal(state.position,30);
+  assert.equal(state.playing,false);
+  assert.equal(state.nativeState,'PAUSED');
+  assert.equal(state.quality,3000);
+  assert.equal(state.speed,2);
+  assert.equal(state.subtitlesEnabled,false);
+  assert.equal(mock.calls.filter(call => call[0] === 'setSelectTrack' && call[1] === 'AUDIO' && call[2] === 3).length,2);
+  assert.equal(mock.calls.filter(call => call[0] === 'setSpeed' && call[1] === 2).length,2);
+  assert.equal(mock.calls.filter(call => call[0] === 'setSilentSubtitle' && call[1] === true).length,2);
+});
+
+test('a provider cooldown prevents quality changes from reopening a stream', async t => {
+  const mock = createAvplayDouble();
+  mock.avplay.getStreamingProperty = type => type === 'AVAILABLE_BITRATE' ? '1500|3000' : '';
+  const adapter = create({avplay:mock.avplay,beforeReconnect:() => Promise.reject(new Error('HTTP 429'))});
+  t.after(() => adapter.stop().catch(() => {}));
+  const opening = adapter.open('https://example.test/live.m3u8', {isLive:true});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  await opening;
+  await assert.rejects(adapter.setQuality(3000), /429/);
+  assert.equal(mock.calls.filter(call => call[0] === 'open').length,1);
+  assert.equal(adapter.getState().playing,true);
+});
+
+test('live HLS timeshift range is parsed from AVPlay and seeks reject out-of-window targets', async t => {
+  const mock = createAvplayDouble();
+  mock.avplay.getStreamingProperty = type => type === 'GET_LIVE_DURATION' ? '10000|60000' : '';
+  const adapter = create({avplay:mock.avplay});
+  t.after(() => adapter.stop().catch(() => {}));
+  const opening = adapter.open('https://example.test/live.m3u8', {isLive:true});
+  opening.catch(() => {});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  await opening;
+
+  assert.equal(adapter.getCapabilities().timeshift, true);
+  assert.deepEqual(adapter.getTimeshiftRange(), {start:10,end:60});
+  await assert.rejects(adapter.seek(9), {name:'RangeError'});
+  await assert.rejects(adapter.seek(61), {name:'RangeError'});
+  assert.equal(mock.calls.some(call => call[0] === 'seekTo'), false);
+  const seeking = adapter.seek(30);
+  assert.deepEqual(mock.calls.find(call => call[0] === 'seekTo'), ['seekTo',30000]);
+  mock.pendingSeek().success();
+  assert.equal((await seeking).position,30);
+  await adapter.stop();
+});
+
+test('recording opens are constrained to the private DVR directory and skip provider refusal handling', async t => {
+  const mock = createAvplayDouble(), refusals = [];
+  const adapter = create({avplay:mock.avplay,onProviderRejected:(url,status) => refusals.push([url,status])});
+  t.after(() => adapter.stop().catch(() => {}));
+  const directory = 'file:///opt/usr/home/owner/apps_rw/test-app/data/tvbro_dvr_v1/';
+  const uri = directory + 'rec-1730000000000-5400000.ts';
+  await assert.rejects(adapter.open(uri), {name:'TypeError'});
+  for (const invalid of [
+    'https://example.test/rec-1730000000000-5400000.ts',
+    directory + '../rec-1730000000000-5400000.ts',
+    directory + 'rec-1730000000000-5400000.ts?token=x',
+    directory + 'other.ts'
+  ]) {
+    await assert.rejects(adapter.openRecording(invalid,directory), {name:'NotSupportedError'});
+  }
+  assert.equal(mock.calls.length,0);
+
+  const opening = adapter.openRecording(uri,directory);
+  opening.catch(() => {});
+  await flushNativeStart();
+  mock.listener().onbufferingcomplete();
+  await opening;
+  assert.deepEqual(mock.calls.find(call => call[0] === 'open'), ['open',uri]);
+  mock.listener().onerrormsg('PLAYER_ERROR_CONNECTION_FAILED','HTTP error 403');
+  assert.deepEqual(refusals,[]);
 });

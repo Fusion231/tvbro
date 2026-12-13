@@ -50,7 +50,6 @@ Future<void> main() async {
     runApp(const ColoredBox(color: AppColors.ink));
     await binding.waitUntilFirstFrameRasterized;
   }
-  configureProviderImages();
   PlaybackBackend.initialize();
   final store = SourceStore();
   // Cloud init, opening the database and reading startup preferences are
@@ -73,6 +72,8 @@ Future<void> main() async {
     _initialiseParentalControls(),
     _initialiseProviderProtection(),
   ).wait;
+  // The image service captures the Android memory class at construction.
+  configureProviderImages();
   await migrateAllSourceIdentities(db, sources);
   DvrScheduler.instance.configureResolver(
     (schedule) => resolveScheduledRecording(schedule, db: db, store: store),

@@ -531,6 +531,7 @@ class XtreamSource
     );
     final tvgIds = buildTvgIdIndex(channels);
     final primaryNames = buildPrimaryEpgNameIndex(channels);
+    final variants = providerVariants(channels, tvgIds);
     final names = epgNameIndexFor(channels, extraCount: urls.length - 1);
     return [
       for (var i = 0; i < urls.length && i < kMaxEpgGuides; i++)
@@ -540,6 +541,7 @@ class XtreamSource
               _downloadToFile(uri, file, token: token),
           tvgIdToChannelIds: tvgIds,
           nameToChannelIds: i == 0 ? primaryNames : names,
+          variants: i == 0 ? variants : const {},
           token: token,
           guideId: epgGuideId(id, urls[i]),
           guideLabel: i == 0 ? 'Provider guide' : 'XMLTV guide ${i + 1}',

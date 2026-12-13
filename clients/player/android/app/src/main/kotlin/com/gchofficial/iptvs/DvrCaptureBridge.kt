@@ -45,6 +45,14 @@ internal object DvrCaptureBridge {
         methodChannel.setMethodCallHandler { call, result ->
             val args = call.arguments as? Map<*, *>
             when (call.method) {
+                "availableBytes" -> {
+                    val context = appContext
+                    if (context == null) {
+                        result.error("dvr_storage_unavailable", "DVR storage is unavailable.", null)
+                    } else {
+                        result.success(context.filesDir.usableSpace)
+                    }
+                }
                 "start" -> {
                     val id = args?.get("id") as? String
                     if (id.isNullOrBlank()) {

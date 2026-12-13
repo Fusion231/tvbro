@@ -732,9 +732,8 @@ class _SourceSettingsScreenState extends State<SourceSettingsScreen> {
                               padding: EdgeInsets.fromLTRB(6, 0, 6, 10),
                               child: Text(
                                 tr(
-                                  'Extra XMLTV guides, used in order to fill in '
-                                  'channels the guide above them does not cover. '
-                                  'A channel is only ever served by one guide.',
+                                  'Extra XMLTV guides fill in missing channels '
+                                  'and extend schedules in the order shown.',
                                 ),
                                 style: TextStyle(
                                   color: AppColors.textLo,

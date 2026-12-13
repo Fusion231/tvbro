@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../l10n/app_localizations.dart';
 import '../sources/source.dart';
 import '../theme.dart';
+import 'live_controller.dart';
 import '../widgets/tv_text_field.dart';
 import 'live_tab_view.dart';
 
@@ -381,6 +382,7 @@ class MultiViewChannelPicker extends StatefulWidget {
     required this.categoryChannelIds,
     required this.playingChannelIds,
     required this.bottomSheet,
+    this.guide,
     this.initialCategoryId,
     this.initialChannelId,
     this.initialFavoritesOnly = false,
@@ -395,6 +397,7 @@ class MultiViewChannelPicker extends StatefulWidget {
   final List<Channel> channels;
   final List<Category> categories;
   final Set<String> favoriteIds;
+  final LiveController? guide;
   final Map<String, Programme> now;
   final Map<String, Programme> next;
   final Map<String, Set<String>> categoryChannelIds;
@@ -518,7 +521,7 @@ class _MultiViewChannelPickerState extends State<MultiViewChannelPicker> {
     var guideCount = 0;
     _guideRowsBefore = [0];
     for (final channel in _visibleChannels) {
-      if (widget.now.containsKey(channel.id)) guideCount++;
+      if (widget.guide != null || widget.now.containsKey(channel.id)) guideCount++;
       _guideRowsBefore.add(guideCount);
     }
     _selectedIndex = preferredId == null
@@ -886,6 +889,22 @@ class _MultiViewChannelPickerState extends State<MultiViewChannelPicker> {
     onFocusAbove: _categoryToggleFocus.requestFocus,
   );
 
+  final _guideRows = <String>{};
+
+  void _requestGuide(LiveController guide, String id) {
+    if (_guideRows.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final ids = _guideRows.toList();
+        _guideRows.clear();
+        if (await guide.ensureEpgForChannels(ids) && mounted) {
+          setState(() {});
+        }
+      });
+    }
+    _guideRows.add(id);
+  }
+
   Widget _channelList(LiveLayoutMetrics metrics) {
     if (widget.catalogLoading) {
       return Center(
@@ -907,15 +926,18 @@ class _MultiViewChannelPickerState extends State<MultiViewChannelPicker> {
       itemBuilder: (context, index) {
         final channel = channels[index];
         final playing = widget.playingChannelIds.contains(channel.id);
-        final current = widget.now[channel.id];
+        final guide = widget.guide;
+        if (guide != null) _requestGuide(guide, channel.id);
+        final epg = guide?.epgForChannel(channel.id);
+        final current = epg?.now ?? widget.now[channel.id];
         return KeyedSubtree(
           key: ValueKey('multiview-channel-${channel.id}'),
           child: SizedBox(
-            height: metrics.channelRowExtent(current != null),
+            height: metrics.channelRowExtent(guide != null || current != null),
             child: LiveChannelRow(
               channel: channel,
               now: current,
-              next: widget.next[channel.id],
+              next: epg?.next ?? widget.next[channel.id],
               favorite: widget.favoriteIds.contains(channel.id),
               enabled: !playing,
               position: index + 1,

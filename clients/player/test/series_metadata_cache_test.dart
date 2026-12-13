@@ -286,12 +286,14 @@ class _CountingDatabase extends Fake implements AppDatabase {
     String? categoryId,
     String? parentId,
     int? limit,
+    int offset = 0,
   }) => delegate.readMediaItems(
     sourceId,
     kind,
     categoryId: categoryId,
     parentId: parentId,
     limit: limit,
+    offset: offset,
   );
 
   @override

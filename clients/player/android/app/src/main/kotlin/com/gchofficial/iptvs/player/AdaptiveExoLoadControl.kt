@@ -21,7 +21,10 @@ import androidx.media3.exoplayer.upstream.Allocator
 class AdaptiveExoLoadControl(
     initialPreset: BufferPreset,
     adaptive: Boolean,
+    lowRam: Boolean = false,
 ) : LoadControl {
+    val byteLimit = if (lowRam) 32 * 1024 * 1024 else ExoBufferPolicy.MAX_PRESET_TARGET_BUFFER_BYTES
+
     private val delegate = DefaultLoadControl.Builder()
         // The delegate supplies the same allocator and its memory-pressure
         // behavior; the gates below narrow this ceiling to the selected preset.
@@ -31,8 +34,8 @@ class AdaptiveExoLoadControl(
             ExoBufferPolicy.forPreset(BufferPreset.NORMAL).forPlaybackMs,
             ExoBufferPolicy.forPreset(BufferPreset.NORMAL).afterRebufferMs,
         )
-        .setTargetBufferBytes(C.LENGTH_UNSET)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setTargetBufferBytes(byteLimit)
+        .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
     @Volatile
@@ -94,10 +97,7 @@ class AdaptiveExoLoadControl(
         val bufferedUs = parameters.bufferedDurationUs
         val minBufferUs = maxOf(500_000L, policy.minBufferMs * 1_000L)
         val maxBufferUs = policy.maxBufferMs * 1_000L
-        val byteCapApplies = automatic || preset == BufferPreset.MAX
-        val byteCapReached = byteCapApplies &&
-            getAllocator(parameters.playerId).totalBytesAllocated >=
-            ExoBufferPolicy.MAX_PRESET_TARGET_BUFFER_BYTES
+        val byteCapReached = getAllocator(parameters.playerId).totalBytesAllocated >= byteLimit
 
         when {
             byteCapReached || bufferedUs >= maxBufferUs || !delegateAllows -> loading = false
@@ -132,10 +132,7 @@ class AdaptiveExoLoadControl(
         } else {
             parameters.bufferedDurationUs
         }
-        val byteCapApplies = automatic || preset == BufferPreset.MAX
-        val byteCapReached = byteCapApplies &&
-            getAllocator(parameters.playerId).totalBytesAllocated >=
-            ExoBufferPolicy.MAX_PRESET_TARGET_BUFFER_BYTES
+        val byteCapReached = getAllocator(parameters.playerId).totalBytesAllocated >= byteLimit
         return thresholdUs <= 0 || playoutBufferUs >= thresholdUs || byteCapReached
     }
 

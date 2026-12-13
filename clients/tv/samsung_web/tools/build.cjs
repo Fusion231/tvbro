@@ -152,8 +152,12 @@ if (fs.existsSync(configurationFile)) inputs[path.relative(repoRoot, configurati
 emit('publisher-config.js', 'window.TVBroSamsungConfig=' + JSON.stringify(configuration) + ';');
 
 copy(path.join(project, 'ui/index.html'), 'index.html');
-if (options.transformHtml) {
-  fs.writeFileSync(path.join(payload, 'index.html'), options.transformHtml(fs.readFileSync(path.join(payload, 'index.html'), 'utf8')));
+if (options.transformHtml || options.platformModules) {
+  const indexFile = path.join(payload, 'index.html');
+  let html = fs.readFileSync(indexFile, 'utf8');
+  if (options.platformModules) html = html.replace(/^\s*<script src="platform\/(?:dvr(?:_files)?|web_vod)\.js"><\/script>\r?\n/gm, '');
+  if (options.transformHtml) html = options.transformHtml(html);
+  fs.writeFileSync(indexFile, html);
   outputs['index.html'] = hashFile(path.join(payload, 'index.html'));
 }
 const style = fs.readFileSync(path.join(project, 'ui/styles.css'), 'utf8');
@@ -182,10 +186,13 @@ for (const item of options.platformModules || ['platform/avplay.js', 'platform/s
   const relative = typeof item === 'string' ? item : item.relative;
   transform(typeof item === 'string' ? path.join(project, relative) : item.source, relative);
 }
+if (!options.platformModules) {
+  for (const relative of ['platform/dvr.js', 'platform/dvr_files.js', 'platform/web_vod.js']) transform(path.join(project, relative), relative);
+}
 if (fs.existsSync(path.join(project, 'platform/cloud.js'))) transform(path.join(project, 'platform/cloud.js'), 'platform/cloud.js');
 transform(path.join(project, 'ui/viewport.js'), 'viewport.js');
 transform(path.join(project, 'ui/app.js'), 'app.js');
-copy(path.join(playerRoot, 'assets/brand/tvbro-logo.png'), 'assets/logo.png');
+copy(options.platformModules ? path.join(playerRoot, 'assets/brand/tvbro-logo.png') : path.join(project, 'ui/tvbro-logo.png'), 'assets/logo.png');
 copy(path.join(playerRoot, 'assets/brand/tvbro-icon.png'), 'icon.png');
 for (const tile of ['live', 'movie', 'series', 'favorites']) {
   const relative = 'assets/home/' + tile + '.jpg';

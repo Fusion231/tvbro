@@ -94,6 +94,8 @@ class _GatedRepo extends LibraryRepository {
     ContentKind kind,
     String query, {
     String? categoryId,
+    int? limit,
+    int offset = 0,
   }) {
     return _next(_searchGates, query).future;
   }
@@ -112,8 +114,7 @@ class _GatedCatalogRead implements AppDatabase {
   _GatedCatalogRead(this.db);
 
   final AppDatabase db;
-  final started = Completer<void>();
-  final release = Completer<void>();
+  final reads = <(int?, int)>[];
 
   @override
   Future<bool> migrateSourceCacheIdentity(
@@ -155,17 +156,16 @@ class _GatedCatalogRead implements AppDatabase {
     String? categoryId,
     String? parentId,
     int? limit,
+    int offset = 0,
   }) async {
-    if (limit == null) {
-      started.complete();
-      await release.future;
-    }
+    reads.add((limit, offset));
     return db.readMediaItems(
       sourceId,
       kind,
       categoryId: categoryId,
       parentId: parentId,
       limit: limit,
+      offset: offset,
     );
   }
 
@@ -216,7 +216,7 @@ void main() {
   });
 
   test(
-    'a large saved catalogue shows its first titles while the full read waits',
+    'a saved catalogue reads another page only on demand',
     () async {
       FlutterSecureStorage.setMockInitialValues({});
       final source = DemoSource();
@@ -239,21 +239,18 @@ void main() {
           sourceCacheIdentity: cacheIdentity,
         ),
       );
-      final load = browsing.load();
-      try {
-        await Future.any([
-          gatedDb.started.future,
-          load.then((_) => fail('Full read did not start: ${browsing.error}')),
-        ]);
-        expect(browsing.loading, isTrue);
-        expect(browsing.snapshot?.items.first.id, 'movie-0');
-        expect(browsing.snapshot?.items.length, lessThan(100));
-      } finally {
-        gatedDb.release.complete();
-        await load;
-        browsing.dispose();
-      }
+      addTearDown(browsing.dispose);
+      await browsing.load();
+      expect(browsing.error, isNull);
+      expect(gatedDb.reads, [(65, 0)]);
+      expect(browsing.snapshot?.items.first.id, 'movie-0');
+      expect(browsing.snapshot?.items, hasLength(64));
+      expect(browsing.snapshot?.hasMore, isTrue);
+      await browsing.loadMore();
+      expect(gatedDb.reads, [(65, 0), (65, 64)]);
       expect(browsing.snapshot?.items, hasLength(100));
+      expect(browsing.snapshot?.items.last.id, 'movie-99');
+      expect(browsing.snapshot?.hasMore, isFalse);
       expect(browsing.loading, isFalse);
     },
   );

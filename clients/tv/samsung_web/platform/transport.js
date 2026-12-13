@@ -126,7 +126,9 @@
       return Promise.resolve(result('hosted-http-blocked', hostedHttpMessage));
     }
     var playlistBlob = binaryResponse && request.workload === 'playlist';
-    var streamPlaylist = playlistBlob && request.streamPlaylist === true;
+    var arrayBufferResponse = request.workload === 'epg' || binaryResponse && request.workload === 'recording';
+    var streamPlaylist = playlistBlob && request.streamPlaylist === true ||
+      request.workload === 'recording' && request.streamBody === true;
     if (streamPlaylist && canStreamPlaylist()) return fetchPlaylist(request, entry);
     return new Promise(function (resolve) {
       var xhr = new environment.XMLHttpRequest();
@@ -147,7 +149,7 @@
         xhr.open(headersOnlyMethod || request.method || 'GET', request.url, true);
         // XMLTV may be a gzip file without HTTP Content-Encoding. responseText
         // irreversibly replaces binary bytes before the canonical gzip parser.
-        if (request.workload === 'epg' && !headersOnlyMethod) xhr.responseType = 'arraybuffer';
+        if (arrayBufferResponse && !headersOnlyMethod) xhr.responseType = 'arraybuffer';
         if (playlistBlob) xhr.responseType = 'blob';
         xhr.timeout = streamPlaylist ? 0 : Math.max(1, request.totalTimeoutMs || 60000);
         Object.keys(request.headers || {}).forEach(function (name) {
@@ -195,7 +197,7 @@
       };
       xhr.onload = function () {
         if (finished) return;
-        var bytes = request.workload === 'epg' ? new Uint8Array(xhr.response || new ArrayBuffer(0)) : null;
+        var bytes = arrayBufferResponse ? new Uint8Array(xhr.response || new ArrayBuffer(0)) : null;
         var blob = playlistBlob ? xhr.response : null;
         var body = bytes || playlistBlob ? null : xhr.responseText || '';
         var size = playlistBlob ? blob && blob.size || 0 : bytes ? bytes.length : environment.Blob ? new environment.Blob([body]).size : body.length;
@@ -250,12 +252,15 @@
     if (diskMode && (!hasDiskGuides() || typeof input.epgDiskKey !== 'string' || !/^[a-f0-9]{64}$/.test(input.epgDiskKey))) {
       return Promise.resolve(result('capability', 'Dysk programu TV jest niedostępny.'));
     }
-    var binaryResponse = !!(responseOptions && responseOptions.binaryResponse && (input.workload === 'epg' || input.workload === 'playlist'));
+    var binaryResponse = !!(responseOptions && responseOptions.binaryResponse &&
+      (input.workload === 'epg' || input.workload === 'playlist' || input.workload === 'recording'));
+    var streamRecording = input.workload === 'recording' && input.streamBody === true;
+    if (streamRecording && !canStreamPlaylist()) return Promise.resolve(result('capability', 'Streaming recording is unavailable.'));
     var expected = generation, timeoutMs = Number(input.totalTimeoutMs);
     if (!isFinite(timeoutMs)) timeoutMs = 60000;
     var deadline = Date.now() + timeoutMs, resolveResult;
     var response = new Promise(function (resolve) { resolveResult = resolve; });
-    var streamPlaylist = binaryResponse && input.workload === 'playlist' && input.streamPlaylist === true;
+    var streamPlaylist = binaryResponse && input.workload === 'playlist' && input.streamPlaylist === true || streamRecording;
     var entry = { done: false, xhr: null, timer: null, cancel: null, deliver: resolveResult };
     var cancellation = new Promise(function (resolve) { entry.cancel = resolve; });
     function isCurrent() { return !entry.done && expected === generation && (entry.transferring || Date.now() < deadline); }
@@ -385,13 +390,18 @@
       return gated(function (descriptor) {
         reportDownload(entry, inspected.status);
         if (!isCurrent()) return inactive();
+        var knownLength = inspected.headers && inspected.headers['content-length'];
+        if (typeof knownLength === 'string' && /^\d+$/.test(knownLength.trim())) descriptor.knownBodyBytes = Number(knownLength);
         return epgFiles.download(descriptor, entry, input.epgDiskKey).then(function (file) {
           return JSON.stringify({status:200,headers:inspected.headers || {},url:inspected.url || input.url,decoded:true,bodyFile:file});
         }, function (failure) {
           if (failure && [401,403,429].indexOf(failure.status) >= 0) {
             var refusal = {status:failure.status,headers:failure.retryAfter ? {'retry-after':failure.retryAfter} : {},url:input.url}; recordResponse(input, refusal); return JSON.stringify(refusal);
           }
-          return result(failure && failure.name === 'QuotaExceededError' ? 'limit' : failure && failure.name === 'AbortError' ? 'cancelled' : 'network', 'Pobieranie programu TV na dysk nie powiodło się.');
+          return result(failure && failure.epgStorageFull === true ? 'storage_full' :
+            failure && failure.name === 'QuotaExceededError' ? 'limit' :
+            failure && failure.name === 'AbortError' ? 'cancelled' : 'network',
+            'Pobieranie programu TV na dysk nie powiodło się.');
         });
       });
     });

@@ -33,7 +33,7 @@ async (page) => {
     await page.setViewportSize({width:1280,height:720});
     await page.goto(origin);
     await page.locator('#language-view').waitFor({state:'visible'});
-    await activate(page.locator('#language-list').getByRole('button',{name:'English',exact:true}));
+    await activate(page.locator('#language-list').getByRole('button',{name:/^English/}));
     await activate('#profile-location-local');
     const input = page.locator('.dialog:not([hidden]) input').first();
     await activate(input); await input.fill('Series performance'); await input.press('Escape');
@@ -53,6 +53,12 @@ async (page) => {
       window.__seriesPerf.dom.observe(grid,{childList:true});
       window.__seriesPerf.tasks = new PerformanceObserver(list => list.getEntries().forEach(entry => window.__seriesPerf.longTasks.push(entry.duration)));
       window.__seriesPerf.tasks.observe({entryTypes:['longtask']});
+      const platform = window.TVBroSamsungPlatform, query = platform.query;
+      window.__seriesPerf.enrichCalls = 0;
+      platform.query = function (action,args) {
+        if (action === 'media.enrich') window.__seriesPerf.enrichCalls++;
+        return query.apply(platform,arguments);
+      };
     });
     const started = Date.now();
     phase = 'deep scroll';
@@ -78,9 +84,15 @@ async (page) => {
     const last = page.locator('#media-items .media-card[data-series-index="1999"]');
     await last.waitFor(); await last.focus();
     const before = await panel.evaluate(node => node.scrollTop);
+    const enrichmentsAtDetailsStart = await page.evaluate(() => window.__seriesPerf.enrichCalls);
+    const detailsStarted = Date.now();
     phase = 'details';
     await activate(last); const close = page.locator('.dialog.media-details:not([hidden]) .details-close');
-    await close.waitFor(); await activate(close);
+    await close.waitFor({timeout:25000}); const detailsOpenMs = Date.now()-detailsStarted;
+    const enrichmentsAtDetailsReady = await page.evaluate(() => window.__seriesPerf.enrichCalls);
+    if (detailsOpenMs > 12500) throw Error('Details stayed blocked by background enrichment for '+detailsOpenMs+' ms');
+    if (enrichmentsAtDetailsReady-enrichmentsAtDetailsStart > 1) throw Error('Background enrichment kept running while details opened');
+    await activate(close);
     if (await page.locator(':focus').getAttribute('data-series-index') !== '1999') throw Error('Details Back lost the series focus');
     if (Math.abs(await panel.evaluate(node => node.scrollTop)-before)>2) throw Error('Details Back moved the scroll position');
     // Moving back over evicted windows must preserve logical keyboard order.
@@ -100,12 +112,14 @@ async (page) => {
     if (await page.locator(':focus').getAttribute('data-series-index') !== '1') throw Error('Top navigation did not recover');
     const metrics = await page.evaluate(() => {
       const data = window.__seriesPerf; data.dom.disconnect(); data.tasks.disconnect();
-      return {maxMounted:data.maximum,longTasks:data.longTasks,remainingMounted:document.querySelectorAll('#media-items .media-card').length};
+      return {maxMounted:data.maximum,longTasks:data.longTasks,enrichCalls:data.enrichCalls,
+        remainingMounted:document.querySelectorAll('#media-items .media-card').length};
     });
     if (!baseline && metrics.maxMounted > 80) throw Error('Series DOM exceeded its bounded window: '+JSON.stringify(metrics));
     if (errors.length) throw Error(errors.join('; '));
     await page.evaluate(() => window.TVBroSamsungPlatform.query('sources.cancel'));
-    return {status:'passed',baseline,totalSeries:count,cpuThrottle:6,elapsedMs:Date.now()-started,...metrics,
+    return {status:'passed',baseline,totalSeries:count,cpuThrottle:6,elapsedMs:Date.now()-started,detailsOpenMs,
+      metadataEnrichCalls:metrics.enrichCalls,backgroundEnrichCallsDuringDetails:enrichmentsAtDetailsReady-enrichmentsAtDetailsStart,...metrics,
       deepDetailsBack:true,reverseNavigation:true,topRestored:true,browserErrors:errors,
       scope:'Actual LG payload and canonical source, desktop Chrome 6x CPU; no physical TV qualification.'};
   } catch (error) {

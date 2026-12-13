@@ -170,7 +170,17 @@ void main() {
 
   Future<void> unmountBrowser(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.runAsync(() => db.epgIngest.cancelAndWait());
+    var stopped = false;
+    final stop = db.epgIngest.cancelAndWait().whenComplete(() => stopped = true);
+    // Let SQLite finish in real time and the ingest's widget-test zone settle.
+    for (var i = 0; i < 80 && !stopped; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(stopped, isTrue, reason: 'EPG ingest must stop before closing SQLite');
+    await stop;
     await tester.pump(const Duration(seconds: 11));
   }
 
@@ -253,6 +263,9 @@ void main() {
     addTearDown(() => debugIsTelevision = false);
     try {
       await openFromBrowser(tester, const Size(1280, 720));
+      final route = ModalRoute.of(tester.element(find.byType(MediaDetailsSheet)))!;
+      expect(route.transitionDuration, Duration.zero);
+      expect(route.reverseTransitionDuration, Duration.zero);
       final panel = tester.getRect(find.byKey(const ValueKey('media.details.panel')));
       final blur = find.byKey(const ValueKey('media.details.backdropBlur'));
       expect(tester.widget<ImageFiltered>(blur).enabled, isTrue);

@@ -107,7 +107,9 @@ class LocalSetupPlaylists {
       ],
     };
     // Leave space for the optional management key inside the relay's 128 KiB limit.
-    if (utf8.encode(jsonEncode(snapshot)).length > 128 * 1024 - 100) return null;
+    if (utf8.encode(jsonEncode(snapshot)).length > 128 * 1024 - 100) {
+      return null;
+    }
     return LocalSetupPlaylists._(byRef, snapshot);
   }
 

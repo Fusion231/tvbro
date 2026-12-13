@@ -10,9 +10,19 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+
+internal class InitialVideoSurfaceGate(waitForSurface: Boolean) {
+    var allowsFallbackOutput: Boolean = !waitForSurface
+        private set
+
+    fun onCodecInitialized() {
+        allowsFallbackOutput = true
+    }
+}
 
 /**
  * A [DefaultRenderersFactory] whose video renderer reports the *decoder's* view of
@@ -35,6 +45,7 @@ class HdrRenderersFactory(
     context: Context,
     private val onDynamicRange: (String) -> Unit,
     private val onCodecName: (String) -> Unit = {},
+    private val waitForInitialVideoSurface: Boolean = false,
 ) : DefaultRenderersFactory(context) {
 
     /**
@@ -71,6 +82,7 @@ class HdrRenderersFactory(
             MAX_DROPPED_FRAMES_TO_NOTIFY,
             onDynamicRange,
             onCodecName,
+            waitForInitialVideoSurface,
         )
         videoRenderer = renderer
         out.add(renderer)
@@ -94,6 +106,7 @@ class HdrMediaCodecVideoRenderer(
     maxDroppedFramesToNotify: Int,
     private val onDynamicRange: (String) -> Unit,
     private val onCodecName: (String) -> Unit = {},
+    waitForInitialVideoSurface: Boolean = false,
 ) : MediaCodecVideoRenderer(
     context,
     codecAdapterFactory,
@@ -106,6 +119,14 @@ class HdrMediaCodecVideoRenderer(
 ) {
 
     private var lastReported: String? = null
+    private val initialVideoSurface = InitialVideoSurfaceGate(waitForInitialVideoSurface)
+
+    // Let Media3 wait for a valid display surface while the stream prepares normally.
+    override fun shouldUseDetachedSurface(codecInfo: MediaCodecInfo): Boolean =
+        initialVideoSurface.allowsFallbackOutput && super.shouldUseDetachedSurface(codecInfo)
+
+    override fun shouldUsePlaceholderSurface(codecInfo: MediaCodecInfo): Boolean =
+        initialVideoSurface.allowsFallbackOutput && super.shouldUsePlaceholderSurface(codecInfo)
 
     /**
      * Adds one message type to the renderer's vocabulary:
@@ -163,6 +184,7 @@ class HdrMediaCodecVideoRenderer(
             initializedTimestampMs,
             initializationDurationMs,
         )
+        initialVideoSurface.onCodecInitialized()
         onCodecName(name)
     }
 

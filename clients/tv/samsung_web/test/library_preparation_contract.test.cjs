@@ -582,6 +582,26 @@ test('a warm complete catalog opens before background EPG or refresh attempts fi
   await load;
 });
 
+test('a deferred warm catalog stays provider-free until the home view requests a background refresh', async t => {
+  const timer=virtualTimer(),kit=harness({timer,epgState:{nextRefreshAt:syncedAt+21600000,retryAt:null}});
+  t.after(()=>kit.api.dispose());
+  await kit.seedSource();
+  kinds.forEach(kind=>{kit.prepared.kinds[kind]={complete:true,count:1,syncedAt};});
+
+  const loaded=await kit.api.query('sources.load',{id:'fixture-source',deferBackgroundRefresh:true});
+  assert.equal(loaded.channels.length,1);
+  assert.deepEqual(timer.delays(),[],'a restored cache can be painted before any background work starts');
+  assert.equal(kit.calls.some(call=>call.method==='prepareCatalog'||call.method==='epg'),false);
+
+  assert.deepEqual(await kit.api.query('sources.refresh',{sourceId:'fixture-source'}),{started:true});
+  assert.deepEqual(timer.delays(),[0]);
+  assert.equal(timer.run(0),1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(kit.calls.some(call=>call.method==='prepareCatalog'||call.method==='epg'),false,
+    'fresh catalog and guide deadlines schedule no duplicate provider requests');
+  assert.deepEqual(await kit.api.query('sources.refresh',{sourceId:'fixture-source'}),{started:false});
+});
+
 test('a legacy live-only cache opens first and schedules missing roots in the background', async t => {
   const catalogStore = legacyBatchStore('legacy-live');
   const kit = harness({catalogStore});

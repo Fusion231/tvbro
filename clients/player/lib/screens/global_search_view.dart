@@ -56,6 +56,9 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
   final _results = <ContentKind, List<MediaItem>>{};
   final _visibleResults = <ContentKind, List<MediaItem>>{};
   final _errors = <ContentKind, String>{};
+  static const _pageSize = 64;
+  bool _hasMore = false;
+  bool _loadingMore = false;
   Timer? _debounce;
   int _generation = 0;
   int _programmeRequest = 0;
@@ -119,6 +122,8 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
     _debounce?.cancel();
     final generation = ++_generation;
     _results.clear();
+    _hasMore = false;
+    _loadingMore = false;
     _visibleResults.clear();
     _errors.clear();
     _programmes = null;
@@ -128,7 +133,8 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
       _programmes = const [];
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 800), () {
+    final delay = widget.kind == ContentKind.live ? 800 : 300;
+    _debounce = Timer(Duration(milliseconds: delay), () {
       if (widget.kind == ContentKind.movie ||
           widget.kind == ContentKind.series) {
         unawaited(_search(widget.kind, generation));
@@ -171,15 +177,26 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
 
   Future<void> _search(ContentKind kind, int generation) async {
     try {
-      final items = await widget.repo.searchMedia(kind, widget.query.trim());
+      final previous = _results[kind] ?? const <MediaItem>[];
+      final items = await widget.repo.searchMedia(
+        kind,
+        widget.query.trim(),
+        limit: _pageSize + 1,
+        offset: previous.length,
+      );
       if (!mounted || generation != _generation) return;
       setState(() {
-        _results[kind] = items;
+        _loadingMore = false;
+        _hasMore = items.length > _pageSize;
+        _results[kind] = [...previous, ...items.take(_pageSize)];
         _visibleResults.remove(kind);
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
-      setState(() => _errors[kind] = sourceLoadErrorMessage(error));
+      setState(() {
+        _loadingMore = false;
+        _errors[kind] = sourceLoadErrorMessage(error);
+      });
     }
   }
 
@@ -328,7 +345,10 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
                 Text(error, style: const TextStyle(color: AppColors.textLo)),
                 TextButton(
                   onPressed: () {
-                    setState(() => _errors.remove(kind));
+                    setState(() {
+                      _errors.remove(kind);
+                      _loadingMore = _hasMore;
+                    });
                     unawaited(_search(kind, _generation));
                   },
                   child: Text(tr('Retry')),
@@ -337,7 +357,7 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
             ),
           ),
         )
-      else if (!loading && items.isEmpty)
+      else if (!loading && items.isEmpty && !_hasMore)
         _message(
           kind == ContentKind.movie
               ? tr('No movies found')
@@ -368,6 +388,20 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
           sliver: SliverList.builder(
             itemCount: items.length,
             itemBuilder: (context, index) => mediaCard(index),
+          ),
+        ),
+      if (_hasMore && error == null)
+        SliverToBoxAdapter(
+          child: Center(
+            child: FilledButton(
+              onPressed: _loadingMore
+                  ? null
+                  : () {
+                      setState(() => _loadingMore = true);
+                      unawaited(_search(kind, _generation));
+                    },
+              child: Text(_loadingMore ? tr('Loading') : tr('Load more')),
+            ),
           ),
         ),
     ];

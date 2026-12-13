@@ -99,6 +99,27 @@ void main() {
     },
   );
 
+  test('bulk EPG writes preserve partial batches, nulls and quotes', () async {
+    await db.replaceLibrary('s', 'Source', const [], const [
+      Channel(id: 'a', name: 'A'),
+    ]);
+    final rows = List.generate(1207, (i) => Programme(
+      channelId: 'a',
+      start: DateTime(2026).add(Duration(minutes: i)),
+      stop: DateTime(2026).add(Duration(minutes: i + 1)),
+      title: "Today's show $i",
+      description: i.isEven ? null : 'Opis $i',
+    ));
+    await db.replaceEpgStream('s', Stream.fromIterable([
+      rows.sublist(0, 17), rows.sublist(17),
+    ]));
+    final saved = await db.programmesForChannel(
+      's', 'a', from: DateTime(2026), to: DateTime(2027),
+    );
+    expect(saved.map((p) => (p.title, p.description)),
+        rows.map((p) => (p.title, p.description)));
+  });
+
   test(
     'cancelled EPG write rolls back committed batches and closes its feed',
     () async {

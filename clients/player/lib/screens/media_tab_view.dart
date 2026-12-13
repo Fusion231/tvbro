@@ -26,6 +26,7 @@ import '../widgets/image_utils.dart';
 import '../widgets/routed_focus_node.dart';
 import '../widgets/source_error_view.dart';
 import '../data/app_database.dart' show PlaybackPosition;
+import 'library_home_view.dart' show HomeRefreshBadge;
 import 'media_tab_controller.dart' show ContinueWatchingEntry;
 
 /// `1:23:45` / `12:34` style label for a resume position.
@@ -194,8 +195,15 @@ class _MediaFocusScopeNode extends FocusScopeNode {
 class _MediaFocusScope extends StatefulWidget {
   final Widget child;
   final FocusOnKeyEventCallback onKeyEvent;
+  final bool showsContinueWatching;
+  final String? lastPlayedId;
 
-  const _MediaFocusScope({required this.child, required this.onKeyEvent});
+  const _MediaFocusScope({
+    required this.child,
+    required this.onKeyEvent,
+    required this.showsContinueWatching,
+    required this.lastPlayedId,
+  });
 
   @override
   State<_MediaFocusScope> createState() => _MediaFocusScopeState();
@@ -206,6 +214,55 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
   final _policy = ReadingOrderTraversalPolicy(
     requestFocusCallback: _requestFocus,
   );
+  Animation<double>? _coveredByRoute;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animation = ModalRoute.of(context)?.secondaryAnimation;
+    if (identical(animation, _coveredByRoute)) return;
+    _coveredByRoute?.removeStatusListener(_onCoverStatus);
+    _coveredByRoute = animation;
+    animation?.addStatusListener(_onCoverStatus);
+  }
+
+  void _onCoverStatus(AnimationStatus status) {
+    // Focus can return before the covering player's reverse transition ends.
+    if (status == AnimationStatus.dismissed) _revealFocusedPoster();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MediaFocusScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.showsContinueWatching != oldWidget.showsContinueWatching ||
+        widget.lastPlayedId != oldWidget.lastPlayedId) {
+      _revealFocusedPoster();
+    }
+  }
+
+  void _revealFocusedPoster() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final focus = FocusManager.instance.primaryFocus;
+      final target = focus?.context;
+      if (!mounted ||
+          focus == null ||
+          target == null ||
+          !target.mounted ||
+          !focus.ancestors.contains(_node)) {
+        return;
+      }
+      final position = Scrollable.maybeOf(target, axis: Axis.vertical)?.position;
+      final render = target.findRenderObject();
+      if (position == null || render == null) return;
+      for (final policy in [
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      ]) {
+        position.ensureVisible(render, alignmentPolicy: policy);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   static void _requestFocus(
     FocusNode node, {
@@ -233,6 +290,7 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
 
   @override
   void dispose() {
+    _coveredByRoute?.removeStatusListener(_onCoverStatus);
     _node.dispose();
     super.dispose();
   }
@@ -357,8 +415,13 @@ class MediaTabView extends StatelessWidget {
     return previews;
   }
 
+  bool get _showsContinueWatching =>
+      !showingSearch && !categoryFilterActive && continueWatching.isNotEmpty;
+
   @override
   Widget build(BuildContext context) => _MediaFocusScope(
+    showsContinueWatching: _showsContinueWatching,
+    lastPlayedId: lastPlayedId,
     onKeyEvent: (_, event) {
       final direction = switch (event.logicalKey) {
         LogicalKeyboardKey.arrowUp => TraversalDirection.up,
@@ -392,8 +455,7 @@ class MediaTabView extends StatelessWidget {
     // that case, which broke the rail's own horizontal drag along with it.
     // As a sliver it just contributes to the (already scrollable) content
     // and never forces an overflow.
-    final showRail =
-        !showingSearch && !categoryFilterActive && continueWatching.isNotEmpty;
+    final showRail = _showsContinueWatching;
     final focusContinue =
         showRail &&
         !categoryFilterActive &&
@@ -645,6 +707,14 @@ class MediaTabView extends StatelessWidget {
           'error': error!,
         }),
         onRetry: onRetry,
+      );
+    }
+    if (!showingSearch && snapshot?.hasMore == true) {
+      return _MediaLoadMoreTile(
+        snapshot: snapshot,
+        loading: loadingMore,
+        onPressed: onLoadMore,
+        onFocusTabs: onFocusTabs,
       );
     }
     final label = kind == ContentKind.movie ? tr('movies') : tr('series');
@@ -2228,10 +2298,12 @@ class M3uSeriesBackfillBanner extends StatefulWidget {
     super.key,
     required this.repo,
     required this.onRetryCompleted,
+    this.compact = false,
   });
 
   final LibraryRepository repo;
   final VoidCallback onRetryCompleted;
+  final bool compact;
 
   @override
   State<M3uSeriesBackfillBanner> createState() => _M3uSeriesBackfillBannerState();
@@ -2271,6 +2343,25 @@ class _M3uSeriesBackfillBannerState extends State<M3uSeriesBackfillBanner> {
         final loading = status == M3uSeriesBackfillStatus.loading;
         final failed = status == M3uSeriesBackfillStatus.failed;
         if (!loading && !failed && !_retrying) return const SizedBox.shrink();
+        if (widget.compact && !failed && !_retrying) {
+          return HomeRefreshBadge(tr('Loading episodes from the playlist…'));
+        }
+        if (widget.compact) {
+          return Tooltip(
+            message: tr('Could not fill in episodes. Saved content is still available.'),
+            child: OutlinedButton.icon(
+              key: const ValueKey('media.m3u.backfill.retry'),
+              focusNode: _retryFocus,
+              onPressed: _retry,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: Text(
+                tr('Retry episode download'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          );
+        }
         return Semantics(
           liveRegion: true,
           child: Padding(
@@ -3277,22 +3368,15 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                             key: const ValueKey('media.details.synopsis'),
                             routeKey: 'media.details.synopsis',
                             padding: referencePanel ? EdgeInsets.zero : null,
-                            child: Builder(
-                              builder: (context) => Text(
-                                synopsis,
-                                maxLines:
-                                    referencePanel &&
-                                        !Focus.of(context).hasFocus
-                                    ? (series ? 1 : 2)
-                                    : null,
-                                overflow: referencePanel
-                                    ? TextOverflow.ellipsis
-                                    : null,
-                                style: TextStyle(
-                                  color: const Color(0xFFCED2DA),
-                                  fontSize: referencePanel ? 13 : 15,
-                                  height: 1.35,
-                                ),
+                            previewLines: referencePanel
+                                ? (series ? 1 : 2)
+                                : null,
+                            child: Text(
+                              synopsis,
+                              style: TextStyle(
+                                color: const Color(0xFFCED2DA),
+                                fontSize: referencePanel ? 13 : 15,
+                                height: 1.35,
                               ),
                             ),
                           ),
@@ -3733,12 +3817,14 @@ class _MediaInformationEntry extends StatefulWidget {
   final String routeKey;
   final Widget child;
   final EdgeInsets? padding;
+  final int? previewLines;
 
   const _MediaInformationEntry({
     super.key,
     required this.routeKey,
     required this.child,
     this.padding,
+    this.previewLines,
   });
 
   @override
@@ -3748,6 +3834,7 @@ class _MediaInformationEntry extends StatefulWidget {
 class _MediaInformationEntryState extends State<_MediaInformationEntry> {
   late final _focusNode = RoutedFocusNode(widget.routeKey);
   bool _focused = false;
+  bool _expanded = false;
 
   @override
   void dispose() {
@@ -3756,18 +3843,62 @@ class _MediaInformationEntryState extends State<_MediaInformationEntry> {
   }
 
   void _focusChanged(bool focused) {
-    setState(() => _focused = focused);
-    if (!focused) return;
+    setState(() {
+      _focused = focused;
+      if (!focused) _expanded = false;
+    });
+    if (focused) _revealAfterLayout();
+  }
+
+  void _togglePreview() {
+    _focusNode.requestFocus();
+    setState(() => _expanded = !_expanded);
+    _revealAfterLayout();
+  }
+
+  void _revealAfterLayout() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_focusNode.hasFocus) return;
-      _revealDetailsRow(context);
+      if (_expanded &&
+          context.size!.height > Scrollable.of(context).position.viewportDimension) {
+        Scrollable.ensureVisible(context);
+      } else {
+        _revealDetailsRow(context);
+      }
     });
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (event is KeyDownEvent) _togglePreview();
+      return KeyEventResult.handled;
+    }
+    final down = key == LogicalKeyboardKey.arrowDown;
+    if (!_expanded || (!down && key != LogicalKeyboardKey.arrowUp)) {
+      return KeyEventResult.ignored;
+    }
+    final object = context.findRenderObject()!;
+    final viewport = RenderAbstractViewport.of(object);
+    final position = Scrollable.of(context).position;
+    final edge = viewport.getOffsetToReveal(object, down ? 1 : 0).offset;
+    final remaining = edge - position.pixels;
+    if (down ? remaining <= 0.5 : remaining >= -0.5) {
+      return KeyEventResult.ignored;
+    }
+    final page = position.viewportDimension * 0.85;
+    position.jumpTo(position.pixels + remaining.clamp(-page, page));
+    return KeyEventResult.handled;
   }
 
   @override
   Widget build(BuildContext context) => Focus(
     focusNode: _focusNode,
     onFocusChange: _focusChanged,
+    onKeyEvent: widget.previewLines == null ? null : _onKey,
     child: Container(
       margin: const EdgeInsets.only(bottom: 4),
       padding: widget.padding ?? const EdgeInsets.all(10),
@@ -3779,7 +3910,16 @@ class _MediaInformationEntryState extends State<_MediaInformationEntry> {
           width: 2,
         ),
       ),
-      child: widget.child,
+      child: widget.previewLines == null
+          ? widget.child
+          : GestureDetector(
+              onTap: _togglePreview,
+              child: DefaultTextStyle.merge(
+                maxLines: _expanded ? null : widget.previewLines,
+                overflow: _expanded ? TextOverflow.clip : TextOverflow.ellipsis,
+                child: widget.child,
+              ),
+            ),
     ),
   );
 }

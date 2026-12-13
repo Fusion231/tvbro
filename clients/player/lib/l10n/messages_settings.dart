@@ -225,7 +225,7 @@ const Map<String, String> polishSettingsMessages = {
   'Save catch-up overrides': 'Zapisz ustawienia archiwum',
   'Playback buffer': 'Bufor odtwarzania',
   'EPG guides': 'Przewodniki EPG',
-  'Extra XMLTV guides, used in order to fill in channels the guide above them does not cover. A channel is only ever served by one guide.': 'Dodatkowe przewodniki XMLTV są sprawdzane kolejno, aby uzupełnić kanały nieobjęte poprzednimi przewodnikami. Dla każdego kanału używany jest tylko jeden przewodnik.',
+  'Extra XMLTV guides fill in missing channels and extend schedules in the order shown.': 'Dodatkowe przewodniki XMLTV uzupełniają brakujące kanały i przedłużają ramówkę w podanej kolejności.',
   'Add guide': 'Dodaj przewodnik',
   'Save EPG guides': 'Zapisz przewodniki EPG',
   'Source type': 'Typ źródła',

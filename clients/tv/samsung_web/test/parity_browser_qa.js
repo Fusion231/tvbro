@@ -79,7 +79,8 @@ async (page) => {
   await check(await modal().locator('.editor-item').count()<=40,'Programme search must bound rendered results');await closeEditors();
   phases.push('extra guide priority, catch-up settings, native buffering and cached programme search');
 
-  await sourceTools();await action('EPG mapping');await edit(modal().locator('input').first(),'Parity News');await action('Parity News');
+  await sourceTools();await action('EPG mapping');await edit(modal().locator('input').first(),'Parity News');
+  await press(modal().getByRole('button',{name:/^Parity News(?: · .*)?$/}));
   await edit(modal().getByLabel('Find a guide channel by name or ID',{exact:true}),'live1');
   await modal().locator('.editor-item').first().waitFor();await press(modal().locator('.editor-item').first());
   await edit(modal().getByLabel('Time correction in minutes',{exact:true}),'30');await action('Save');

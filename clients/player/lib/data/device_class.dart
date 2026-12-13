@@ -14,6 +14,8 @@ import 'diagnostics_log.dart';
 /// the life of the process: a TV does not become a phone.
 bool get isTelevision => _isTelevision;
 bool _isTelevision = false;
+bool get isLowRamDevice => _isLowRamDevice;
+bool _isLowRamDevice = false;
 
 /// An Android or iOS phone or tablet, with Android TV excluded.
 bool get isMobileDevice =>
@@ -66,19 +68,16 @@ Future<void> detectDeviceClass() async {
     );
     return;
   }
-  if (!Platform.isAndroid) return;
+  if (defaultTargetPlatform != TargetPlatform.android) return;
   try {
-    // The same channel and method the pairing screen's device label uses
-    // (`device_label.dart`). Kept as a separate call rather than shared state
-    // because the two run at different times for different reasons — this one
-    // must settle before the first frame, that one at pairing — and the native
-    // answer is a cheap, constant property.
-    final tv = await const MethodChannel('iptvs/device')
-        .invokeMethod<bool>('isTelevision')
+    final device = await const MethodChannel('iptvs/device')
+        .invokeMapMethod<String, bool>('deviceClass')
         .timeout(_detectTimeout);
-    _isTelevision = tv ?? false;
+    _isTelevision = device?['television'] ?? false;
+    _isLowRamDevice = device?['lowRam'] ?? false;
   } catch (error) {
     _isTelevision = false;
+    _isLowRamDevice = false;
     DiagnosticsLog.instance.addAndPrint(
       'library',
       'device class unavailable: ${error.runtimeType}',
@@ -87,6 +86,6 @@ Future<void> detectDeviceClass() async {
   }
   DiagnosticsLog.instance.addAndPrint(
     'library',
-    'device class television=$isTelevision',
+    'device class television=$isTelevision lowRam=$isLowRamDevice',
   );
 }

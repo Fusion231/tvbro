@@ -188,10 +188,13 @@ Future<dynamic> _guideFileRpc(JSFunction transport,Map<String,dynamic> args) asy
   final value=jsonDecode(raw.toDart);
   if(value is Map&&value['errorKind']!=null) {
     if(value['errorKind']=='cancelled')throw const LoadCancelledException();
+    if(value['errorKind']=='storage_full')throw const _WebGuideStorageFull();
+    if(value['errorKind']=='limit')throw const HttpWorkloadException('Guide exceeds the configured limit',isSizeLimit:true);
     throw FileSystemException('Guide file IO failed');
   }
   return value;
 }
+class _WebGuideStorageFull implements Exception { const _WebGuideStorageFull(); }
 class _DiskGuideFile {
   final String token;
   final int size,at;
@@ -428,6 +431,11 @@ class EpgDownloadCache {
     }
     if(Zone.current[#tvGuideCacheOnly]==true)throw const LoadCancelledException();
     if(deferred)throw cache!.deferred(cacheKey);
+    return _fetchMemory(sourceId,uri,client,destination,token,headers,cache,cacheKey,cached);
+  }
+  Future<EpgDownloadReceipt> _fetchMemory(String sourceId,Uri uri,HttpClient client,File destination,
+      LoadToken? token,Map<String,String> headers,_WebGuideCache? cache,String cacheKey,
+      _WebGuideDownload? cached) async {
     final operation=HttpOperation(kEpgWorkload.copyWith(
       maximumBodyBytes:_webEpgMaximumBytes,maximumDecodedBytes:_webEpgMaximumBytes));
     try { await providerHttpGet<void>(uri,client:client,operation:operation,headers:headers,token:token,
@@ -442,9 +450,7 @@ class EpgDownloadCache {
       return EpgDownloadReceipt();
     }
     final bytes=_memoryFiles[destination.path]!;
-    // A successful HTTP response can still contain malformed XML. Keep a
-    // deferral until the parser commits, so changing guide windows cannot
-    // repeatedly download an invalid feed.
+    // Hold the old canonical entry until parsing commits this replacement.
     cache?.failed(cacheKey);
     return EpgDownloadReceipt(() async {
       if(token?.isCancelled??false) throw const LoadCancelledException();
@@ -473,6 +479,18 @@ class EpgDownloadCache {
           downloaded=response.diskFile;
           if(downloaded==null)throw UnsupportedError('Native guide file was not supplied');
         }),zoneValues:{#tvEpgDiskKey:key});
+    } on _WebGuideStorageFull {
+      if(token?.isCancelled??false)rethrow;
+      try {
+        final receipt=await _fetchMemory(sourceId,uri,client,destination,token,headers,cache,key,null);
+        if(previous!=null)await previous.close();
+        return receipt;
+      } catch(failure) {
+        if(token?.isCancelled??false)rethrow;
+        cache?.failed(key,failure);
+        if(previous==null)rethrow;
+        _diskGuideFiles[destination.path]=previous;return EpgDownloadReceipt();
+      }
     } catch(error) {
       if(token?.isCancelled??false)rethrow;
       cache?.failed(key,error);
@@ -1016,7 +1034,10 @@ class _WebCatalogCache {
     }
     var parent=parents[current.parentId]??(
       selectedParent!=null&&selectedParent.id==current.parentId&&
-        (selectedParent.kind==ContentKind.season||selectedParent.kind==ContentKind.series)?selectedParent:null);
+        (selectedParent.kind==ContentKind.season||selectedParent.kind==ContentKind.series)?selectedParent:
+      current.parentId==null?null:MediaItem(id:current.parentId!,title:'',kind:ContentKind.season,
+        parentId:selectedParent?.kind==ContentKind.series?selectedParent!.id:
+          selectedParent!=null&&selectedParent.id==current.parentId?selectedParent.parentId:null));
     try {
       if(parent!=null)parent=await mediaParent(parent);
       if(parent!=null) {
@@ -1035,11 +1056,43 @@ class _WebCatalogCache {
     catch(_) { if(siblings.isEmpty||expectedGeneration!=generation)rethrow; }
     siblings.putIfAbsent(current.id,()=>current);
     final items=orderPlaybackEpisodes(siblings.values);
+    var previous=adjacentPlaybackEpisode(items,current.id,-1), next=adjacentPlaybackEpisode(items,current.id,1);
+    if(parent?.kind==ContentKind.season&&parent?.parentId!=null&&(previous==null||next==null)) {
+      final seasons=_seriesList(ContentKind.season,parent!.parentId!);
+      final seasonIndex=seasons.items.indexWhere((season)=>season.id==parent!.id);
+      if(seasons.complete&&seasonIndex>=0) {
+        Future<List<MediaItem>> boundary(MediaItem season,{required bool last}) async {
+          var list=_seriesList(ContentKind.episode,season.id);
+          final canonicalSeason=await mediaParent(season);
+          if(canonicalSeason==null)return const <MediaItem>[];
+          Future<void> readPage(int page) async {
+            final args=<String,dynamic>{'kind':'episode','parent':sourceJson(canonicalSeason),'page':page};
+            if(read('mediaItemsPage',args)!=null)return;
+            final value=await source.mediaItemsPage(ContentKind.episode,parent:canonicalSeason,page:page);
+            if(expectedGeneration!=generation)throw const LoadCancelledException();
+            remember('mediaItemsPage',args,jsonEncode(sourceJson(value)));
+          }
+          if(!list.known) { await readPage(1); list=_seriesList(ContentKind.episode,season.id); }
+          if(last&&!list.complete&&list.totalPages>1&&!list.pages.contains(list.totalPages)) {
+            await readPage(list.totalPages); list=_seriesList(ContentKind.episode,season.id);
+          }
+          return list.items;
+        }
+        if(previous==null&&seasonIndex>0) {
+          final rows=await boundary(seasons.items[seasonIndex-1],last:true);
+          if(rows.isNotEmpty)previous=rows.last;
+        }
+        if(next==null&&seasonIndex+1<seasons.items.length) {
+          final rows=await boundary(seasons.items[seasonIndex+1],last:false);
+          if(rows.isNotEmpty)next=rows.first;
+        }
+      }
+    }
+    if(expectedGeneration!=generation)throw const LoadCancelledException();
     return {'items':sourceJson(items),'parent':sourceJson(parent),
-      'previous':sourceJson(adjacentPlaybackEpisode(items,current.id,-1)),
-      'next':sourceJson(adjacentPlaybackEpisode(items,current.id,1))};
+      'previous':sourceJson(previous),'next':sourceJson(next)};
   }
-  ({List<MediaItem> items,bool known,bool complete,Set<int> pages,Map<String,int> itemPages}) _seriesList(ContentKind kind,String parentId) {
+  ({List<MediaItem> items,bool known,bool complete,Set<int> pages,Map<String,int> itemPages,int totalPages}) _seriesList(ContentKind kind,String parentId) {
     final items=<String,MediaItem>{},pages=<int>{},itemPages=<String,int>{};
     var known=false,complete=false,total=0;
     final reads=_reads.values.where((saved) {
@@ -1070,7 +1123,8 @@ class _WebCatalogCache {
       complete=true;
       for(var page=1;page<=total;page++)if(!pages.contains(page)) { complete=false;break; }
     }
-    return (items:orderPlaybackEpisodes(items.values),known:known,complete:complete,pages:pages,itemPages:itemPages);
+    return (items:orderPlaybackEpisodes(items.values),known:known,complete:complete,pages:pages,
+      itemPages:itemPages,totalPages:total);
   }
   Future<Map<String,dynamic>> seriesProgress(MediaItem series,List<dynamic> rows,{bool prepareNext=true}) async {
     if(series.kind!=ContentKind.series)throw const FormatException('A series is required');

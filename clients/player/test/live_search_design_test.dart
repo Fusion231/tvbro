@@ -160,7 +160,7 @@ void main() {
       expect(find.text('Bunny TV'), findsNothing);
       expect(find.text('Bunny Series'), findsNothing);
       expect(find.text('Programmes'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 799));
+      await tester.pump(const Duration(milliseconds: 299));
       expect(find.text('Big Buck Bunny'), findsNothing);
       await tester.pump(const Duration(milliseconds: 1));
       await _pumpUntil(tester, find.text('Big Buck Bunny'));
@@ -178,7 +178,7 @@ void main() {
       expect(find.text('Bunny TV'), findsNothing);
       expect(find.text('Big Buck Bunny'), findsNothing);
       expect(find.text('Programmes'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 799));
+      await tester.pump(const Duration(milliseconds: 299));
       expect(find.text('Bunny Series'), findsNothing);
       await tester.pump(const Duration(milliseconds: 1));
       await _pumpUntil(tester, find.text('Bunny Series'));

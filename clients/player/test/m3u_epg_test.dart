@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/sources/epg_mapping.dart';
 import 'package:iptvs/sources/m3u_source.dart';
 import 'package:iptvs/sources/source.dart';
 
@@ -34,6 +35,69 @@ void main() {
     expect(rows.single.title,'Short guide');
     expect(server.requestPaths,['/player_api.php']);
     expect(server.shortGuideId,'42');
+  });
+
+  test('provider aliases extend short schedules without stealing other rows', () async {
+    server.guideBody =
+        '<tv>'
+        '<channel id="TVP 1"><display-name>PL| AXN SPIN FHD</display-name></channel>'
+        '<channel id="TVP 2"><display-name>PL| TVP 2 HD (NA)</display-name></channel>'
+        '<channel id="TVP Kultura"><display-name>PL| TVP KULTURA HD (NA)</display-name></channel>'
+        '<channel id="Kids"><display-name>PL| Kids HD</display-name></channel>'
+        '<channel id="Kids"><display-name>BG| Kids HD</display-name></channel>'
+        '<channel id="Film 2"><display-name>PL| Film 2</display-name></channel>'
+        '<channel id="Film2"><display-name>PL| Film 2 HD</display-name></channel>'
+        '<programme channel="TVP 1" start="20261212165000 +0100" stop="20261212173500 +0100"><title>Overlap</title></programme>'
+        '<programme channel="TVP 1" start="20261212173500 +0100" stop="20261213001000 +0100"><title>Evening</title></programme>'
+        '<programme channel="TVP 1" start="20261212182000 +0100" stop="20261212184000 +0100"><title>Duplicate</title></programme>'
+        '<programme channel="Film 2" start="20261212173500 +0100" stop="20261213001000 +0100"><title>Ambiguous</title></programme>'
+        '<programme channel="TVP 2" start="20261212171500 +0100" stop="20261213001000 +0100"><title>Two</title></programme>'
+        '<programme channel="TVP Kultura" start="20261212171500 +0100" stop="20261213001000 +0100"><title>Culture</title></programme>'
+        '<programme channel="Kids" start="20261212171500 +0100" stop="20261213001000 +0100"><title>Other region</title></programme>'
+        '<programme channel="TVP1.pl" start="20261212170000 +0100" stop="20261212173500 +0100"><title>News</title></programme>'
+        '</tv>';
+    final source = M3uSource(
+      sourceId: 'variants',
+      playlistUrl: server.playlistUrl,
+      epgUrl: server.guideUrl,
+    );
+    addTearDown(source.dispose);
+    final channels = parseM3uPlaylist(
+      '#EXTM3U\n'
+      '#EXTINF:-1 tvg-id="TVP1.pl",PL| TVP 1 FHD\nhttp://test/1\n'
+      '#EXTINF:-1,PL| TVP 1 HD\nhttp://test/2\n'
+      '#EXTINF:-1 tvg-id="TVP 1",PL| AXN SPIN FHD\nhttp://test/3\n'
+      '#EXTINF:-1,PL| AXN SPIN HD\nhttp://test/4\n'
+      '#EXTINF:-1 tvg-id="TVP2.pl",PL-VIP| TVP 2 RAW\nhttp://test/5\n'
+      '#EXTINF:-1,PL| TVP KULTURA HD\nhttp://test/6\n'
+      '#EXTINF:-1,PL| Kids HD\nhttp://test/7\n'
+      '#EXTINF:-1,PL| Film 2 HD\nhttp://test/film\n'
+      '#EXTINF:-1,PL| TVP 1 HD (NA)\nhttp://test/8\n',
+    ).channels;
+    source.epgMapping.begin([
+      EpgChannelOverride(
+        channelId: channels.last.id,
+        guideId: epgGuideId(source.id, server.guideUrl),
+        guideChannelId: 'TVP1.pl',
+      ),
+    ]);
+
+    final rows = await source.epg(channels);
+    expect([
+      for (final c in channels)
+        rows.where((p) => p.channelId == c.id).map((p) => p.title).toList(),
+    ], [
+      ['News', 'Evening'],
+      ['News', 'Evening'],
+      [],
+      [],
+      ['Two'],
+      ['Culture'],
+      [],
+      [],
+      ['News'],
+    ]);
+    expect(server.guideRequests, 1);
   });
 
   for (final batched in [false, true]) {
@@ -551,6 +615,7 @@ class _GuideServer {
   String guideId = 'guide-one';
   String guideName = 'Guide One';
   Map<String, String> guideVariants = {};
+  String? guideBody;
   int playlistRequests = 0;
   int guideRequests = 0;
   String? shortGuideId;
@@ -618,7 +683,7 @@ class _GuideServer {
           final start = _stamp(now.subtract(const Duration(hours: 1)));
           final stop = _stamp(now.add(const Duration(hours: 1)));
           request.response.write(
-            '<?xml version="1.0"?><tv>'
+            guideBody ?? '<?xml version="1.0"?><tv>'
             '<channel id="$guideId"><display-name>$guideName</display-name></channel>'
             '${guideVariants.entries.map((entry) => '<channel id="${entry.key}">'
                 '<display-name>${entry.value}</display-name></channel>').join()}'

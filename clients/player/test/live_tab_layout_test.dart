@@ -78,6 +78,7 @@ void main() {
     required Size size,
     double sideInset = 0,
     bool loading = false,
+    bool epgRefreshing = false,
     bool deliberate = true,
     String? previewChannelId,
     List<Channel>? visible,
@@ -155,6 +156,7 @@ void main() {
                 child: LiveTabView(
                   header: header,
                   loading: loading,
+                  epgRefreshing: epgRefreshing,
                   error: null,
                   onRetry: () {},
                   visible: list,
@@ -207,6 +209,17 @@ void main() {
   // "Channel groups" is the category sidebar's header — it exists only in the wide
   // two-pane layout, alongside the preview panel.
   final sidebar = find.text('Channel groups');
+
+  testWidgets('an empty TV preview shows guide import progress', (tester) async {
+    await pumpLiveTab(
+      tester,
+      size: const Size(1280, 720),
+      visible: channels(2),
+      epgRefreshing: true,
+    );
+    expect(find.text('Loading guide…'), findsOneWidget);
+    expect(find.text('No programme information'), findsNothing);
+  });
 
   testWidgets('a refresh keeps the cached guide mounted', (tester) async {
     final at = DateTime.now();

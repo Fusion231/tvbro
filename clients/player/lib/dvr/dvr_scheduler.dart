@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../data/diagnostics_log.dart';
 import '../data/distribution_channel.dart';
+import '../data/dvr_runtime.dart';
 import '../data/supporter_access.dart';
 import '../sources/source.dart';
 import 'dvr_schedule.dart';
@@ -336,6 +337,11 @@ class DvrScheduler extends ChangeNotifier {
       final stream = await _resolver!(schedule)
           .timeout(const Duration(seconds: 30));
       if (!_mayStart(schedule.id)) return;
+      final qualityPreference = await recordingQualityPreference(
+        schedule.sourceId,
+        schedule.channelId,
+      );
+      if (!_mayStart(schedule.id)) return;
       final recording = await _service.startRecording(
         stream,
         sourceId: schedule.sourceId,
@@ -343,6 +349,8 @@ class DvrScheduler extends ChangeNotifier {
         channelName: schedule.channelName,
         programmeTitle: schedule.programmeTitle,
         scheduleId: schedule.id,
+        expectedDuration: schedule.captureEnd.difference(_now()),
+        qualityPreference: qualityPreference,
         resolveAgain: () async {
           if (_authorize != null && !await _authorize!(schedule)) {
             throw const DvrException(

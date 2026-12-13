@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../data/load_token.dart';
 import '../l10n/app_localizations.dart';
 
 /// Covers provider work that happens before the details/player route exists.
@@ -9,13 +10,22 @@ import '../l10n/app_localizations.dart';
 Future<T?> showMediaLoading<T>(
   BuildContext context, {
   required String message,
-  required Future<T> Function() load,
+  required Future<T> Function(LoadToken token) load,
 }) async {
-  final result = await showDialog<AsyncSnapshot<T>>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => _MediaLoadingDialog(message: message, load: load),
-  );
+  final token = LoadToken();
+  final AsyncSnapshot<T>? result;
+  try {
+    result = await showDialog<AsyncSnapshot<T>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _MediaLoadingDialog(
+        message: message,
+        load: () => load(token),
+      ),
+    );
+  } finally {
+    token.cancel();
+  }
   if (result == null) return null;
   if (result.hasError) {
     Error.throwWithStackTrace(result.error!, result.stackTrace!);

@@ -36,14 +36,10 @@ import 'package:iptvs/data/local_profile_store.dart';
 import 'package:iptvs/data/profile_pin.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/cloud_sync_screen.dart';
-import 'package:iptvs/screens/home_shell.dart';
 import 'package:iptvs/screens/profile_pick_screen.dart';
 import 'package:iptvs/screens/sources_screen.dart';
 import 'package:iptvs/sources/source_config.dart';
-import 'package:iptvs/widgets/local_setup_panel.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
-
-class _RealHttpOverrides extends HttpOverrides {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -223,15 +219,10 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final sync = _UnpairedCloudSync();
-      await pumpPicker(
-        tester,
-        store: SourceStore(),
-        bootMode: true,
-        sync: sync,
-      );
+      await pumpPicker(tester, store: SourceStore(), bootMode: true, sync: sync);
 
       final local = find.text('On this TV');
-      final cloud = find.text('From a cloud account');
+      final cloud = find.text('In the cloud');
       expect(
         tester.getTopLeft(cloud).dx,
         greaterThan(tester.getTopLeft(local).dx),
@@ -256,126 +247,45 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await pumpFor(tester);
-      final localSetupOpened = tester.any(find.byType(EditSourceScreen));
+      final localSetupOpened = tester.any(find.text('New profile'));
       pairingLookup.complete(false);
       await pumpFor(tester);
       expect(localSetupOpened, isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await pumpFor(tester);
-      expect(find.text('STALKER').hitTestable(), findsOneWidget);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await pumpFor(tester);
-      expect(find.text('XTREAM'), findsOneWidget);
-      expect(
-        tester
-            .widgetList<TvTextField>(find.byType(TvTextField))
-            .map((field) => field.label),
-        ['Host', 'Username', 'Password'],
-      );
       await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets(
-      'first-run local setup creates a default profile only after source save',
+      'first-run local setup goes from profile name to playlist editor',
       (tester) async {
         tester.view.physicalSize = const Size(390, 740);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
-        final store = SourceStore();
-        await pumpPicker(tester, store: store, bootMode: true);
+        await pumpPicker(tester, store: SourceStore(), bootMode: true);
         final local = find.text('On this device');
         expect(
-          tester.getTopLeft(find.text('From a cloud account')).dy,
+          tester.getTopLeft(find.text('In the cloud')).dy,
           greaterThan(tester.getTopLeft(local).dy),
         );
         await tester.tap(local);
         await pumpFor(tester);
+        expect(find.text('New profile'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await pumpFor(tester, frames: 3);
+        await tester.enterText(find.byType(TextField).last, 'Living room');
+        await tester.tap(find.widgetWithText(FilledButton, 'Create'));
+        await pumpFor(tester);
+
         expect(find.byType(EditSourceScreen), findsOneWidget);
-        expect(find.text('New profile'), findsNothing);
-        expect(find.text('Label (optional)'), findsNothing);
         expect(find.text('QR code'), findsOneWidget);
-        expect(find.text('Options'), findsNothing);
-        await tester.tap(find.text('Add manually'));
-        await pumpFor(tester);
-        expect(find.text('Options'), findsOneWidget);
-        expect(find.text('EPG / XMLTV URL (optional)'), findsNothing);
-        expect(find.text('User-Agent (optional)'), findsNothing);
-        await tester.tap(find.text('Options'));
-        await pumpFor(tester);
-        expect(find.text('EPG / XMLTV URL (optional)'), findsOneWidget);
-        expect(find.text('User-Agent (optional)'), findsOneWidget);
+        expect((await localStore.loadAll()).single.name, 'Living room');
 
         await tester.pageBack();
         await pumpFor(tester);
-        expect(local, findsOneWidget);
-        expect(await localStore.loadAll(), isEmpty);
-        expect(await store.list(), isEmpty);
-
-        await tester.tap(local);
-        await pumpFor(tester);
-        await tester.tap(find.text('Add manually'));
-        await pumpFor(tester);
-        await tester.tap(find.text('Add playlist'));
-        await pumpFor(tester);
-        expect(find.text('Playlist URL is required'), findsOneWidget);
-        expect(await localStore.loadAll(), isEmpty);
-
-        final playlistField = find.byWidgetPredicate(
-          (widget) => widget is TvTextField && widget.label == 'Playlist address',
-        );
-        final server = (await tester.runAsync(() async {
-          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-          server.listen((request) async {
-            request.response.write('#EXTM3U\n#EXTINF:-1,Fixture TV\n'
-              'http://127.0.0.1:${server.port}/test.ts\n');
-            await request.response.close();
-          });
-          return server;
-        }))!;
-        addTearDown(() => tester.runAsync(() => server.close(force: true)));
-        final url = 'http://127.0.0.1:${server.port}/list.m3u';
-        await HttpOverrides.runWithHttpOverrides(() async {
-          tester.widget<TvTextField>(playlistField).controller.text = url;
-          await tester.pump();
-          await tester.tap(find.text('Add playlist'));
-          for (var frame = 0; frame < 300 && !_doneFlags[tester]!(); frame++) {
-            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-            await tester.pump(const Duration(milliseconds: 16));
-          }
-        }, _RealHttpOverrides());
-
-        expect(_doneFlags[tester]!(), isTrue);
-        final profile = (await localStore.loadAll()).single;
-        final source = (await store.list()).single;
-        expect(profile.name, 'Default profile');
-        expect(source.kind, SourceKind.m3u);
-        expect(source.fields, {'playlistUrl': url});
-        expect(profile.snapshot.sourcesJson, [source.toJson()]);
-        expect(profile.snapshot.activeSourceId, source.id);
-        expect(await localStore.activeId(), profile.id);
-        expect(await store.activeId(), source.id);
+        expect(find.text('Set up Living room'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       },
     );
-
-    testWidgets('first-run Demo opens without asking for a profile name', (
-      tester,
-    ) async {
-      final store = SourceStore();
-      await pumpPicker(tester, store: store, bootMode: true);
-      await tester.tap(find.text('Try Demo streams'));
-      await pumpFor(tester);
-
-      expect(find.text('New profile'), findsNothing);
-      expect(_doneFlags[tester]!(), isTrue);
-      final profile = (await localStore.loadAll()).single;
-      expect(profile.snapshot.activeSourceId, 'demo');
-      expect(await localStore.activeId(), profile.id);
-      expect(await store.activeId(), 'demo');
-      await tester.pumpWidget(const SizedBox());
-    });
 
     for (final size in const [Size(320, 568), Size(640, 360)]) {
       testWidgets('cloud entry fits or scrolls at $size', (tester) async {
@@ -589,9 +499,9 @@ void main() {
         await pumpPicker(tester, store: store);
         await tester.tap(find.text('Target'));
         await pumpFor(tester);
-        final preview =
-            tester.widget<AlertDialog>(find.byType(AlertDialog)).content
-                as Text;
+        final preview = tester.widget<AlertDialog>(
+          find.byType(AlertDialog),
+        ).content as Text;
         expect(
           preview.data,
           contains(
@@ -1167,11 +1077,11 @@ void main() {
       await tester.enterText(find.byType(TextField).last, '  News  ');
       await tester.tap(find.widgetWithText(FilledButton, 'Create'));
       await pumpFor(tester);
-      expect(find.text('How do you want to set up TVBro?'), findsOneWidget);
+      expect(find.text('Set up News'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('new profile cloud setup does not inherit sources', (
+    testWidgets('new profile can choose Demo without inheriting old sources', (
       tester,
     ) async {
       final store = SourceStore();
@@ -1186,25 +1096,37 @@ void main() {
 
       await pumpPicker(tester, store: store);
       await createProfileFromPicker(tester, 'Kids');
-      expect(find.text('How do you want to set up TVBro?'), findsOneWidget);
-      expect(find.text('Try Demo streams'), findsNothing);
+      expect(find.text('Set up Kids'), findsOneWidget);
 
-      await tester.tap(find.text('From a cloud account'));
+      // The focused primary action can be reached and activated with a D-pad.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(
+        Focus.of(tester.element(find.text('Download from cloud'))).hasFocus,
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(
+        Focus.of(tester.element(find.text('Try Demo streams'))).hasFocus,
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await pumpFor(tester);
-      expect(find.byType(CloudSyncScreen), findsOneWidget);
-      expect(_doneFlags[tester]!(), isFalse);
 
+      expect(_doneFlags[tester]!(), isTrue);
       final profiles = await localStore.loadAll();
       final kids = profiles.singleWhere((p) => p.name == 'Kids');
       final original = profiles.singleWhere((p) => p.id == existing.id);
-      expect(kids.snapshot.sourcesJson, isEmpty);
+      expect(kids.snapshot.sourcesJson.single['id'], 'demo');
       expect(original.snapshot.sourcesJson.single['id'], 'existing-source');
-      expect(await store.list(), isEmpty);
+      expect((await store.list()).map((source) => source.id), ['demo']);
+      expect(await store.activeId(), 'demo');
 
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('Windows new local profile offers QR and saves its own M3U', (
+    testWidgets('new profile adds M3U through the existing source editor', (
       tester,
     ) async {
       final store = SourceStore();
@@ -1219,33 +1141,40 @@ void main() {
 
       await pumpPicker(tester, store: store);
       await createProfileFromPicker(tester, 'News');
-      await tester.tap(find.text('On this device'));
+      await tester.tap(find.text('Add an IPTV source'));
       await pumpFor(tester);
       expect(find.byType(EditSourceScreen), findsOneWidget);
-      expect(find.text('QR code'), findsOneWidget);
-      expect(find.text('Add playlist'), findsNothing);
-      expect(await store.list(), isEmpty);
 
       await tester.tap(find.text('Add manually'));
       await pumpFor(tester);
 
+      final server = await tester.runAsync(() async {
+        final fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        fixture.listen((request) async {
+          request.response.write(
+            '#EXTM3U\n#EXTINF:-1,Fixture\nhttp://stream.invalid/fixture.ts\n',
+          );
+          await request.response.close();
+        });
+        return fixture;
+      });
+      if (server == null) throw StateError('Could not start M3U fixture');
+      addTearDown(() => tester.runAsync(() => server.close(force: true)));
+      final playlistUrl = 'http://127.0.0.1:${server.port}/list.m3u';
       final playlistField = find.byWidgetPredicate(
         (widget) => widget is TvTextField && widget.label == 'Playlist address',
       );
-      const url = 'https://example.invalid/list.m3u';
-      tester.widget<TvTextField>(playlistField).controller.text = url;
-      await tester.pump();
-      await tester.tap(find.text('Add playlist'));
-      await tester.pump();
-      final check = find.byType(HomeShell, skipOffstage: false);
-      expect(check, findsOneWidget);
-      expect(tester.widget<HomeShell>(check).setupSource?.fields, {
-        'playlistUrl': url,
-      });
-      Navigator.of(tester.element(check)).pop<({String? warning})>((
-        warning: null,
-      ));
-      await pumpFor(tester);
+      await HttpOverrides.runWithHttpOverrides(() async {
+        tester.widget<TvTextField>(playlistField).controller.text = playlistUrl;
+        await tester.pump();
+        await tester.tap(find.text('Add playlist'));
+        for (var frame = 0; frame < 100 && !_doneFlags[tester]!(); frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }, _LocalHttpOverrides());
 
       expect(_doneFlags[tester]!(), isTrue);
       final profiles = await localStore.loadAll();
@@ -1255,7 +1184,7 @@ void main() {
       expect(news.snapshot.sourcesJson.single['kind'], 'm3u');
       expect(
         news.snapshot.sourcesJson.single['fields']['playlistUrl'],
-        url,
+        playlistUrl,
       );
       expect(original.snapshot.sourcesJson.single['id'], 'existing-source');
       expect((await store.list()).map((source) => source.id), [
@@ -1263,16 +1192,11 @@ void main() {
       ]);
 
       await tester.pumpWidget(const SizedBox());
-    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+    });
 
-    testWidgets('Android new local profile opens with QR and can be canceled', (
+    testWidgets('backing out of setup leaves profile incomplete', (
       tester,
     ) async {
-      debugIsTelevision = false;
-      tester.view.physicalSize = const Size(390, 740);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
       final store = SourceStore();
       final existing = await localStore.createProfile(
         'Existing',
@@ -1285,16 +1209,13 @@ void main() {
 
       await pumpPicker(tester, store: store);
       await createProfileFromPicker(tester, 'Later');
-      expect(find.text('How do you want to set up TVBro?'), findsOneWidget);
-      await tester.tap(find.text('On this device'));
+      expect(find.text('Set up Later'), findsOneWidget);
+      await tester.tap(find.text('Add an IPTV source'));
       await pumpFor(tester);
       expect(find.byType(EditSourceScreen), findsOneWidget);
-      expect(find.byType(LocalSetupPanel).hitTestable(), findsOneWidget);
-      expect(find.text('QR code').hitTestable(), findsOneWidget);
-      expect(find.byType(TvTextField), findsNothing);
       await tester.pageBack();
       await pumpFor(tester);
-      expect(find.text('How do you want to set up TVBro?'), findsOneWidget);
+      expect(find.text('Set up Later'), findsOneWidget);
 
       // Back from the setup choice cancels the flow; it never records an
       // empty profile as completed.
@@ -1314,7 +1235,7 @@ void main() {
       expect(await store.activeId(), isNull);
 
       await tester.pumpWidget(const SizedBox());
-    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+    });
   });
 }
 
@@ -1360,3 +1281,5 @@ class _UnpairedCloudSync extends CloudSync {
   Future<PairingCode> requestPairingCode({String? label}) async =>
       PairingCode('ABCD2345', DateTime.now().add(const Duration(minutes: 10)));
 }
+
+class _LocalHttpOverrides extends HttpOverrides {}

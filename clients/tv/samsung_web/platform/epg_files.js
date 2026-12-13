@@ -7,7 +7,11 @@
 
   var environment = options && options.environment || (typeof window !== 'undefined' ? window : null);
   var directoryName = 'tvbro_epg_v1', directoryPath = 'wgt-private/' + directoryName;
-  var maximumFileBytes = 512 * 1024 * 1024, maximumCacheBytes = 768 * 1024 * 1024;
+  var maximumFileBytes = 512 * 1024 * 1024, maximumCacheBytes = 64 * 1024 * 1024;
+  // Keep the 64 MiB source snapshot budget and room for other private app files.
+  var fallbackDownloadBytes = 32 * 1024 * 1024, storageReserveBytes = 96 * 1024 * 1024;
+  var maximumCacheBudgetBytes = 128 * 1024 * 1024, downloadBudgetBytes = fallbackDownloadBytes;
+  var storageSampleAt = 0, storageSampleValue = null, storageSampleFlight = null;
   var maximumEntries = 8, maximumRead = 65536, maximumMarkerBytes = 192;
   var maximumSafeInteger = 9007199254740991, generation = 0, sequence = 0, timestamp = 0;
   var records = Object.create(null), downloads = [], streams = [], waiting = [], directoryFlight = null;
@@ -41,6 +45,53 @@
   function serialize(operation) {
     var result = tail.then(operation);
     tail = result.then(function () {}, function () {}); return result;
+  }
+
+  function storageBytes(value) {
+    var units = value && Array.isArray(value.units) ? value.units : [];
+    var candidates = units.filter(function (unit) {
+      return unit && (unit.type === 'INTERNAL' || unit.isRemovable === false) && unit.isRemovable !== true &&
+        integer(unit.availableCapacity);
+    }).map(function (unit) { return unit.availableCapacity; });
+    return candidates.length ? Math.min.apply(Math, candidates) : null;
+  }
+  function updateStorageBudget(available) {
+    storageSampleValue = available;
+    storageSampleAt = now();
+    if (available === null) {
+      downloadBudgetBytes = fallbackDownloadBytes;
+      maximumCacheBytes = 64 * 1024 * 1024;
+      return;
+    }
+    var usable = Math.max(0, available - storageReserveBytes);
+    downloadBudgetBytes = Math.min(maximumFileBytes, usable);
+    maximumCacheBytes = Math.min(maximumCacheBudgetBytes, Math.floor(usable / 2));
+  }
+  function sampleStorage(force) {
+    if (!force && storageSampleAt && now() >= storageSampleAt && now() - storageSampleAt < 30000) {
+      return Promise.resolve(storageSampleValue);
+    }
+    if (storageSampleFlight) return storageSampleFlight;
+    var system = environment && environment.tizen && environment.tizen.systeminfo;
+    if (!system || typeof system.getPropertyValue !== 'function') {
+      updateStorageBudget(null);
+      return Promise.resolve(null);
+    }
+    storageSampleFlight = new Promise(function (resolve) {
+      var settled = false, timer;
+      function finish(value) {
+        if (settled) return;
+        settled = true; unschedule(timer);
+        var available = storageBytes(value);
+        updateStorageBudget(available); resolve(available);
+      }
+      timer = schedule(function () { finish(null); }, 250);
+      try { system.getPropertyValue('STORAGE', finish, function () { finish(null); }); }
+      catch (_) { finish(null); }
+    }).then(function (value) { storageSampleFlight = null; return value; }, function () {
+      storageSampleFlight = null; updateStorageBudget(null); return null;
+    });
+    return storageSampleFlight;
   }
 
   function available() {
@@ -130,14 +181,15 @@
     var a = tokenParts(left.token), b = tokenParts(right.token);
     return b.at - a.at || b.counter - a.counter;
   }
-  function prune(directory, keep) {
+  function prune(directory, keep, preserveKey) {
     var seen = Object.create(null), bytes = 0, count = 0, chain = Promise.resolve();
     Object.keys(records).map(function (token) { return records[token]; }).filter(function (record) {
       return record.committed;
     }).sort(function (left, right) {
       if (left.token === keep) return -1; if (right.token === keep) return 1; return order(left, right);
     }).forEach(function (record) {
-      if (record.leases > 0 || !seen[record.key] && count < maximumEntries && bytes + record.size <= maximumCacheBytes) {
+      if (record.token === keep || record.leases > 0 || !seen[record.key] && count < maximumEntries &&
+          (record.key === preserveKey || bytes + record.size <= maximumCacheBytes)) {
         seen[record.key] = true; bytes += record.size; count += 1; return;
       }
       chain = chain.then(function () { return removeRecord(directory, record); });
@@ -185,17 +237,16 @@
           });
         });
       });
-      return work.then(function () { check(expected); return removeNames(directory, remove); })
-        .then(function () { return prune(directory); });
+      return work.then(function () { check(expected); return removeNames(directory, remove); });
     });
   }
   function getDirectory() {
     if (directoryFlight) return directoryFlight;
     if (!available()) return Promise.reject(error('NotSupportedError'));
     var expected = generation;
-    directoryFlight = nativeCall(expected, function (resolve, reject) {
+    directoryFlight = sampleStorage(false).then(function () { return nativeCall(expected, function (resolve, reject) {
       environment.tizen.filesystem.resolve('wgt-private', resolve, reject, 'rw');
-    }).then(function (root) {
+    }); }).then(function (root) {
       check(expected);
       var directory;
       try { directory = root.resolve(directoryName); }
@@ -227,6 +278,7 @@
     }
     if (!available()) return Promise.reject(error('NotSupportedError'));
     limit = Math.min(limit, maximumFileBytes);
+    var requestLimit = limit;
     var expected = generation, deadline = now() + total;
     var job = { done: false, id: null, record: null, directory: null, completing: false };
     var totalTimer, idleTimer, resolveResult, rejectResult, received = 0;
@@ -263,11 +315,16 @@
       unschedule(idleTimer); idleTimer = schedule(function () { fail(error('TimeoutError'), true); }, idle);
     }
     totalTimer = schedule(function () { fail(error('TimeoutError'), true); }, total);
-    serialize(function () {
+    sampleStorage(true).then(function () { return serialize(function () {
       if (job.done) return;
       return getDirectory().then(function (directory) {
         if (job.done) return;
         current();
+        var knownLength = request.knownBodyBytes;
+        if (integer(knownLength) ? knownLength > downloadBudgetBytes : downloadBudgetBytes < Math.min(requestLimit, fallbackDownloadBytes)) {
+          var noSpace = error('QuotaExceededError'); noSpace.epgStorageFull = true; throw noSpace;
+        }
+        job.maximumBytes = Math.min(requestLimit, downloadBudgetBytes, maximumFileBytes);
         if (Object.keys(records).filter(function (token) { return !records[token].committed; }).length >= maximumEntries) {
           throw error('QuotaExceededError');
         }
@@ -280,7 +337,9 @@
             try {
               current();
               if (!integer(loaded)) throw error('NetworkError');
-              if (loaded > limit || typeof advertised === 'number' && advertised > limit) throw error('QuotaExceededError');
+              if (loaded > job.maximumBytes || typeof advertised === 'number' && advertised > job.maximumBytes) {
+                throw error('QuotaExceededError');
+              }
               if (loaded > received) { received = loaded; resetIdle(); }
             } catch (failure) { fail(failure, true); }
           },
@@ -303,7 +362,7 @@
               if (job.done) return;
               current();
               var size = sizeOf(resolveFile(directory, job.record.token));
-              if (size > limit) throw error('QuotaExceededError');
+              if (size > job.maximumBytes) throw error('QuotaExceededError');
               job.record.size = size; job.record.at = now();
               job.done = true; detach(); resolveResult(metadata(job.record));
             }).catch(function (failure) { fail(failure, true); });
@@ -317,7 +376,7 @@
         if (!integer(job.id)) throw error('NetworkError');
         if (job.done) { try { environment.tizen.download.cancel(job.id); } catch (_) {} }
       });
-    }).catch(function (failure) { fail(failure, true); });
+    }); }).catch(function (failure) { fail(failure, true); });
     return promise;
   }
 
@@ -337,7 +396,7 @@
       }, function () { if (!record.committed) removeRecord(directory, record); });
     }).then(function () {
       check(expected); record.committed = true;
-      return prune(directory, token).then(function () { return metadata(record); });
+      return prune(directory, token, record.key).then(function () { return metadata(record); });
     }).catch(function (failure) {
       return removeRecord(directory, record).then(function () { throw safeError(failure); });
     });
@@ -373,7 +432,7 @@
         if (action === 'discard') return record.committed ? false : removeRecord(directory, record);
         if (action === 'release') {
           record.leases = Math.max(0, record.leases - 1);
-          return prune(directory).then(function () { return true; });
+          return prune(directory, null, record.key).then(function () { return true; });
         }
         if (action === 'commit') return commit(directory, record, expected);
         var file = resolveFile(directory, record.token);
@@ -404,7 +463,7 @@
           record.leases = 0;
           if (!record.committed) chain = chain.then(function () { return removeRecord(directory, record); });
         });
-        return chain.then(function () { return prune(directory); });
+        return chain.then(function () { return true; });
       }, function () {});
     });
   }

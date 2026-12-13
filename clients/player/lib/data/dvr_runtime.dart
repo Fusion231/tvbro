@@ -1,5 +1,6 @@
-import '../dvr/dvr_scheduler.dart';
+import '../dvr/dvr_schedule.dart';
 import '../dvr/dvr_service.dart';
+import '../player/playback_preferences.dart';
 import '../sources/source.dart';
 import '../sources/source_config.dart';
 import 'app_database.dart';
@@ -7,6 +8,20 @@ import 'cloud_config.dart';
 import 'cloud_sync.dart';
 import 'local_profile_store.dart';
 import 'source_store.dart';
+
+Future<String> recordingQualityPreference(
+  String sourceId,
+  String channelId,
+) async {
+  try {
+    return (await PlaybackPreferencesStore().read(
+      sourceId,
+      'live:$channelId',
+    )).quality;
+  } catch (_) {
+    return 'auto';
+  }
+}
 
 Future<String?> recordingProfileId(AppDatabase db) async {
   const profiles = LocalProfileStore();

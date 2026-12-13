@@ -2,13 +2,77 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/player/multiview_controller.dart';
+import 'package:iptvs/screens/live_controller.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
 import 'package:iptvs/screens/multiview_channel_picker.dart';
 import 'package:iptvs/screens/multiview_screen.dart';
 import 'package:iptvs/sources/source.dart';
 
+class _GuideRepo extends Fake implements LibraryRepository {
+  final requests = <String>[];
+
+  @override
+  Future<({Map<String, Programme> now, Map<String, Programme> next})>
+  nowNext({List<String>? channelIds}) async {
+    requests.addAll(channelIds!);
+    final start = DateTime.now();
+    return (
+      now: {
+        for (final id in channelIds)
+          id: Programme(
+            channelId: id,
+            title: 'Programme $id',
+            start: start,
+            stop: start.add(const Duration(hours: 1)),
+          ),
+      },
+      next: <String, Programme>{},
+    );
+  }
+}
+
 void main() {
+  testWidgets('MultiView reads the guide only for built rows', (tester) async {
+    final repo = _GuideRepo();
+    final guide = LiveController(repo: repo);
+    addTearDown(guide.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiViewChannelPicker(
+          title: 'Choose channel',
+          channels: [
+            for (var i = 0; i < 5000; i++) Channel(id: '$i', name: 'TV $i'),
+          ],
+          guide: guide,
+          categories: const [],
+          favoriteIds: const {},
+          now: const {},
+          next: const {},
+          categoryChannelIds: const {},
+          playingChannelIds: const {},
+          bottomSheet: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(repo.requests, contains('0'));
+    expect(repo.requests.length, lessThan(64));
+    expect(find.textContaining('Programme 0'), findsWidgets);
+    final search = find.byKey(const ValueKey('multiview-channel-search'));
+    await tester.tap(search);
+    await tester.pump();
+    await tester.enterText(search, 'TV 4999');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(repo.requests, contains('4999'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Programme 4999'), findsWidgets);
+    expect(repo.requests.length, lessThan(64));
+  });
+
   testWidgets('Escape collapses categories before dismissing the TV picker', (
     tester,
   ) async {

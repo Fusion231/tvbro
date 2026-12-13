@@ -40,6 +40,7 @@ class EpgGridScreen extends StatefulWidget {
   /// Channels to list (the caller's filtered/visible set), in display order.
   final List<Channel> channels;
   final bool channelsLoading;
+  final bool epgRefreshing;
 
   /// Plays [Channel] live (the caller owns resolution + the player route).
   final void Function(Channel channel) onPlayChannel;
@@ -73,6 +74,7 @@ class EpgGridScreen extends StatefulWidget {
     required this.repo,
     required this.channels,
     this.channelsLoading = false,
+    this.epgRefreshing = false,
     required this.onPlayChannel,
     this.isPlayingChannel,
     required this.onPlayArchive,
@@ -137,6 +139,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
   /// Selection cursor: which channel row, and the anchor time whose programme
   /// is selected. Up/Down keep [_cursorTime] so movement holds the time column.
   int _selectedRow = 0;
+  bool _tvRowRevealScheduled = false;
   late DateTime _cursorTime = widget.now();
   bool _followNow = true;
   Timer? _programmeBoundary;
@@ -546,6 +549,30 @@ class _EpgGridScreenState extends State<EpgGridScreen>
     );
   }
 
+  void _revealTvRowOnNextFrame() {
+    if (_tvRowRevealScheduled) return;
+    _tvRowRevealScheduled = true;
+    // Apply each key to selection immediately. Reveal only the latest row
+    // before layout so fast taps and repeats don't restart scroll animations.
+    WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _tvRowRevealScheduled = false;
+      if (!mounted || !_vController.hasClients) return;
+      final position = _vController.position;
+      if (!position.hasContentDimensions) return;
+      final top = _selectedRow * _rowHeight;
+      final minOffset = (top + _rowHeight - position.viewportDimension).clamp(
+        0.0,
+        top,
+      );
+      final target = position.pixels
+          .clamp(minOffset, top)
+          .clamp(0.0, position.maxScrollExtent);
+      if (target != position.pixels || position.isScrollingNotifier.value) {
+        _vController.jumpTo(target);
+      }
+    });
+  }
+
   DateTime _clampStart(Programme p) =>
       p.start.isBefore(_windowStart) ? _windowStart : p.start;
 
@@ -732,7 +759,11 @@ class _EpgGridScreenState extends State<EpgGridScreen>
       final col = _resolveColForRow(next);
       if (col >= 0) _selectedCol = col;
     });
-    _revealRow(next, animate: animate);
+    if (widget.embedded && isTelevision) {
+      _revealTvRowOnNextFrame();
+    } else {
+      _revealRow(next, animate: animate);
+    }
     _publishSelection();
     _scheduleProgrammeBoundary();
     _revealSelection();
@@ -1109,6 +1140,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
       selectedIndex,
       playing,
       widget.embedded,
+      widget.epgRefreshing,
       _timelineWidth,
       _channelColumnWidth,
       widget.now,
@@ -1138,6 +1170,7 @@ class _EpgGridScreenState extends State<EpgGridScreen>
     }
     final row = _ChannelRow(
       channel: channel,
+      epgRefreshing: widget.epgRefreshing,
       programmes: programmes,
       layouts: layouts,
       isSelectedRow: selected,
@@ -1426,6 +1459,7 @@ class _CellLayout {
 }
 
 class _ChannelRow extends StatelessWidget {
+  final bool epgRefreshing;
   /// Subtle full-row lift behind the selected channel (sits over the scaffold
   /// ink; the cells keep their own fills on top).
   static final Color _rowTint = AppColors.panelHi.withValues(alpha: 0.45);
@@ -1451,6 +1485,7 @@ class _ChannelRow extends StatelessWidget {
 
   const _ChannelRow({
     required this.channel,
+    required this.epgRefreshing,
     required this.programmes,
     required this.layouts,
     required this.isSelectedRow,
@@ -1574,10 +1609,12 @@ class _ChannelRow extends StatelessWidget {
                 builder: (context, offset, _) {
                   if (programmes.isEmpty) {
                     return emptyCell ??= Semantics(
-                      label: tr(
-                        '{channel}, no programme information, play live',
-                        {'channel': channel.name},
-                      ),
+                      label: epgRefreshing
+                          ? '${channel.name}, ${tr('Loading guide…')}, ${tr('Play live')}'
+                          : tr(
+                              '{channel}, no programme information, play live',
+                              {'channel': channel.name},
+                            ),
                       button: true,
                       selected: isSelectedRow,
                       child: GestureDetector(
@@ -1602,7 +1639,9 @@ class _ChannelRow extends StatelessWidget {
                             ),
                           ),
                           child: Text(
-                            tr('No programme information'),
+                            epgRefreshing
+                                ? tr('Loading guide…')
+                                : tr('No programme information'),
                             style: TextStyle(
                               color: AppColors.textLo,
                               fontSize: fontSize,

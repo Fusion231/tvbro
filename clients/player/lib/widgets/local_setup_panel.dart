@@ -147,7 +147,9 @@ class _LocalSetupPanelState extends State<LocalSetupPanel>
           if (profileId != null || widget.createsLocalProfile) {
             management = _profileId == profileId ? _management : null;
             if (profileId != null) {
-              management ??= await const LocalPlaylistManagement().read(profileId);
+              management ??= await const LocalPlaylistManagement().read(
+                profileId,
+              );
             }
             management ??= LocalPlaylistCredentials.generate();
             _profileId = profileId;
@@ -199,7 +201,9 @@ class _LocalSetupPanelState extends State<LocalSetupPanel>
       final renew = expired && _link != null && widget.renewCode;
       _cancel();
       setState(
-        () => _message = expired ? 'The code expired' : 'Browser setup is unavailable',
+        () => _message = expired
+            ? 'The code expired'
+            : 'Browser setup is unavailable',
       );
       if (renew) unawaited(_start());
     }
@@ -354,7 +358,8 @@ class _LocalSetupPanelState extends State<LocalSetupPanel>
           original != null &&
           !mapEquals(original.fields, source.fields);
       final valid =
-          !checkProvider || await LocalPlaylistManagement.providerHasContent(source);
+          !checkProvider ||
+          await LocalPlaylistManagement.providerHasContent(source);
       if (!_current(api)) return null;
       if (valid) saved = await widget.onSave(source);
       if (saved) savedSourceId = source.id;
@@ -415,7 +420,9 @@ class _LocalSetupPanelState extends State<LocalSetupPanel>
     return null;
   }
 
-  static Future<Map<String, Object?>?> _acknowledge(Map<String, Object?> body) async {
+  static Future<Map<String, Object?>?> _acknowledge(
+    Map<String, Object?> body,
+  ) async {
     final api = LocalSetupApi(CloudConfig.url);
     try {
       return await api.post('ack', body);
@@ -438,9 +445,9 @@ class _LocalSetupPanelState extends State<LocalSetupPanel>
       // The visible address and QR still work if there is no browser.
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(tr('Could not open the web page.'))),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(tr('Could not open the web page.'))));
   }
 
   @override

@@ -3,8 +3,9 @@
 TVBro's device-local DVR supports Windows, Android phones/TVs, and foreground iOS playback. It
 supports manual recording, persisted scheduled recording, and an opt-in local timeshift buffer.
 On iOS, backgrounding or system suspension may interrupt an active capture or scheduled start;
-keep TVBro open in the foreground. Samsung Tizen, LG webOS, and cross-device/PC sharing are
-outside this scope.
+keep TVBro open in the foreground. Samsung has a separate foreground recorder
+and uses the provider's HLS seek window for timeshift. Its supported formats
+and requirements are in the [Samsung client README](../clients/tv/samsung_web/README.md).
 
 Startup recovery starts after the app's first frame, so scanning saved recordings does not
 delay the initial screen. DVR operations still await service initialization when needed.

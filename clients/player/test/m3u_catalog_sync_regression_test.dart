@@ -132,6 +132,21 @@ void main() {
         replacement = '#EXTM3U\n';
         await repo.synchronizeCatalog(forceRefresh: true);
         expect(await db.readChannels(source.id), isEmpty);
+
+        await db.requestCatalogRefresh(source.id);
+        final restarted = LibraryRepository(source: source, db: db);
+        final before = requests;
+        replacement = null;
+        await restarted.synchronizeCatalog();
+        expect(requests, before + 1);
+        expect(
+          (await db.readChannels(source.id)).single.name,
+          'Channel ${before + 1}',
+        );
+        expect(
+          await restarted.catalogRefreshDelay(),
+          greaterThan(Duration.zero),
+        );
       }, _RealHttpOverrides()),
     );
   }

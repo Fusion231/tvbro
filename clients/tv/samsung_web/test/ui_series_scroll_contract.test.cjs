@@ -9,7 +9,7 @@ const acorn = require('acorn');
 
 // Exercise the shipped catalogue state handlers; only DOM and provider IO are doubled.
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
-const names = ['fetchMedia','renderMediaBuffer','seriesCurrent','renderSeriesLoading',
+const names = ['fetchMedia','resetMediaMetadata','renderMediaBuffer','seriesCurrent','renderSeriesLoading',
   'appendSeriesItems','seriesNode','renderSeriesWindow','loadSeriesMore','scheduleSeriesScroll','moveSeries'];
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
@@ -50,6 +50,8 @@ function harness(initial = items(0,14), hasMore = true) {
   for (const id of ['media-items','media-view','media-loading','media-retry','media-empty',
     'clear-media-search','media-search','media-previous','media-next','media-page']) nodes.set(id,new Node());
   env = {Promise,Math,Number,String,Object,
+    mediaMetadataRequest:null,mediaMetadataSource:null,mediaMetadataProfile:null,mediaMetadata:Object.create(null),
+    mediaMetadataOrder:[],mediaEnrichmentQueue:[],mediaEnrichmentBlocked:false,
     view:{request:1,mediaRequest:1,source:{id:'source'},profile:{id:'profile'},screen:'media',mediaKind:'series',
       mediaCategory:null,mediaPage:1,mediaSlice:0,mediaItems:initial,mediaHasMore:hasMore},
     seriesList:null,mediaStart:null,mediaSearchTimer:null,seriesScrollScheduled:false,pageSize:80,

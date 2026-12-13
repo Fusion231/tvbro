@@ -11,10 +11,10 @@ Build, installation and device-validation requirements are documented with the
 | Remote navigation | Android TV D-pad | Keyboard | Samsung remote | Remote / pointer | Remote |
 | Touch navigation | Phone/tablet UI | Pointer UI | TV UI | TV UI | TV UI |
 | Profile PIN, parental controls, favorites and viewing progress | Implemented | Implemented | Implemented | Shared TV implementation | Shared TV implementation |
-| Local recording, schedules and timeshift | Implemented | Implemented | Not supplied | Not supplied | Not supplied |
+| Local recording, schedules and timeshift | Implemented | Implemented | Foreground MPEG-TS/HLS recording and schedules. Timeshift within the provider's AVPlay HLS window | Not supplied | Not supplied |
 | Encrypted backup file import/export | Implemented | Implemented | Requires supported native file APIs | Not supplied by the TV adapter | Not supplied by the hosted adapter |
 | External movie/series metadata | Configured clients | Configured clients | Provider data / existing cache; no fresh external lookup | Native metadata service | No native LG metadata service |
-| Player | Media3 / libmpv fallback | libmpv / D3D11 | Samsung AVPlay | HTML5 / native TV capabilities | HTML5 / native TV capabilities |
+| Player | Media3 / libmpv fallback | libmpv / D3D11 | Samsung AVPlay, with HTML5 for eligible fractional-rate MP4 VOD | HTML5 / native TV capabilities | HTML5 / native TV capabilities |
 | Custom playback headers | Native transport capabilities apply | Native transport capabilities apply | AVPlay capabilities apply | Arbitrary custom headers unavailable | Arbitrary custom headers unavailable |
 | Cloud pairing and profile sync | Optional configured service | Optional configured service | Manual and optional automatic sync | Shared TV implementation; device qualification pending | Shared TV implementation; device qualification pending |
 

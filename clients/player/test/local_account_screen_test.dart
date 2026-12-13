@@ -117,7 +117,10 @@ void main() {
       expect(linked, isNull);
       expect(find.text('Check connection'), findsOneWidget);
       final qr = tester.widget<PairingQrView>(find.byType(PairingQrView));
-      expect(Uri.parse(qr.link).queryParameters.containsKey('premium'), isFalse);
+      expect(
+        Uri.parse(qr.link).queryParameters.containsKey('premium'),
+        isFalse,
+      );
       sync.paired = true;
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();

@@ -98,9 +98,23 @@
           <button id="home-movie" class="home-tile tile-movie" data-nav type="button"><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="M4 4h2l2 4h3L9 4h3l2 4h3l-2-4h3l2 4V4h2v16H2V4h2zm0 6v8h16v-8H4z"/></svg></span><span class="tile-title">Movies</span><span class="tile-arrow" aria-hidden="true">→</span></button>
           <button id="home-series" class="home-tile tile-series" data-nav type="button"><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm0 14H8V4h12v12zm-9-2 7-4-7-4v8z"/></svg></span><span class="tile-title">Series</span><span class="tile-arrow" aria-hidden="true">→</span></button>
           <button id="home-favorites" class="home-tile tile-favorites" data-nav type="button"><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="M16.5 3a5.5 5.5 0 0 0-4.5 2.1A5.5 5.5 0 0 0 2 8.5c0 4.1 4.5 8.1 10 13C17.5 16.6 22 12.6 22 8.5A5.5 5.5 0 0 0 16.5 3zM12 18.8C7.4 14.6 4 11.4 4 8.5a3.5 3.5 0 0 1 6.2-2.2L12 8.4l1.8-2.1A3.5 3.5 0 0 1 20 8.5c0 2.9-3.4 6.1-8 10.3z"/></svg></span><span class="tile-title">Favorites</span><span class="tile-arrow" aria-hidden="true">→</span></button>
+          <button id="home-recordings" class="home-tile tile-recordings" data-nav type="button" hidden><span class="tile-symbol" aria-hidden="true"><svg class="tile-icon" viewBox="0 0 24 24" focusable="false"><path d="M4 4h16v16H4zm2 2v12h12V6zm3 2 6 4-6 4z"/></svg></span><span class="tile-title">Recordings</span><span class="tile-arrow" aria-hidden="true">→</span></button>
         </div>
-        <section id="home-history" class="continue-section" hidden><h2>Continue watching</h2><div id="home-history-list" class="poster-rail"></div></section>
+        <section id="home-history" class="continue-section" hidden><h2>Continue watching</h2><div id="home-history-list" class="poster-rail"></div><div id="home-history-controls" class="history-controls" hidden><button id="home-history-previous" class="button" data-nav type="button">Previous</button><span id="home-history-page" class="muted"></span><button id="home-history-next" class="button" data-nav type="button">Next</button></div></section>
         </div>
+      </section>
+
+      <section id="recordings-view" class="recordings-view" data-screen="recordings" aria-label="Recordings" hidden>
+        <div class="recordings-toolbar"><h1>Recordings</h1><button id="recordings-refresh" class="button" data-nav type="button">Refresh</button></div>
+        <p id="recordings-availability" class="muted">Keep TVBro open on this TV while recording. Closing the app or letting the TV sleep can stop an active recording.</p>
+        <p id="recordings-quota" class="muted" role="status"></p>
+        <p id="recordings-status" role="status" aria-live="polite"></p>
+        <button id="recordings-retry" class="button" data-nav type="button" hidden>Retry</button>
+        <div class="recordings-columns">
+          <section><h2>Saved</h2><div id="recordings-list" class="recordings-list"></div></section>
+          <section><h2>Scheduled</h2><div id="recordings-schedules" class="recordings-list"></div></section>
+        </div>
+        <p id="recordings-empty" class="empty-state" hidden>No recordings or schedules.</p>
       </section>
 
       <section id="catalog-view" class="catalog-view" data-screen="catalog" aria-label="Live TV" hidden>
@@ -111,12 +125,14 @@
           <div class="catalog-title"><p class="eyebrow">LIVE</p><h1 id="source-title">Channels</h1></div>
           <div class="search-field"><label for="channel-search">Search channels</label><div class="search-row"><input id="channel-search" type="search" data-nav data-editable readonly autocomplete="off" placeholder="Channel name or number"><button id="clear-channel-search" class="button" type="button" data-nav aria-label="Clear search" hidden>×</button></div></div>
           <button id="show-guide" class="button toolbar-button" type="button" data-nav hidden>TV guide</button>
+          <button id="record-current-channel" class="button toolbar-button" type="button" data-nav hidden>Record selected channel</button>
           <button id="live-lock-category" class="button toolbar-button" type="button" data-nav hidden>Lock / unlock category</button>
         </div>
-          <aside id="preview-panel" class="preview-panel" hidden><div id="preview-slot" class="preview-slot"><span id="preview-placeholder">Select a channel to preview.</span></div><div class="preview-caption"><span class="live-badge">LIVE</span><h2 id="preview-title">Preview</h2><p id="preview-status" class="muted"></p><div id="preview-now-next"></div><p id="preview-hint" class="field-hint">OK · Preview</p><button id="live-lock-channel" class="button" type="button" data-nav hidden>Lock / unlock channel</button></div></aside>
+          <aside id="preview-panel" class="preview-panel" hidden><div id="preview-slot" class="preview-slot"><span id="preview-placeholder">Choose a channel to preview live TV.</span></div><div class="preview-caption"><span class="live-badge">LIVE</span><h2 id="preview-title">Preview</h2><p id="preview-status" class="muted"></p><div id="preview-now-next"></div><p id="preview-hint" class="field-hint">OK — start preview</p><button id="live-lock-channel" class="button" type="button" data-nav hidden>Lock / unlock channel</button></div></aside>
           <section id="guide-panel" class="guide-panel" hidden>
             <div class="guide-toolbar"><h2>TV guide</h2><span id="guide-date" class="muted"></span><button id="guide-earlier" class="button" type="button" data-nav aria-label="← Earlier" title="← Earlier">←</button><button id="guide-now" class="button" type="button" data-nav>Now</button><button id="guide-later" class="button" type="button" data-nav aria-label="Later →" title="Later →">→</button><button id="guide-search" class="button" type="button" data-nav>Search programmes</button></div>
-            <div id="guide-times"></div><div id="guide-grid" class="guide-grid"></div><p id="guide-empty" class="empty-state" hidden>No programmes in this time range.</p>
+            <div id="guide-feedback-row" class="guide-feedback-row" hidden><span id="guide-feedback" role="status" aria-live="polite" hidden></span><button id="guide-retry" class="button" type="button" data-nav hidden>Retry</button></div>
+            <div id="guide-times"></div><div id="guide-grid" class="guide-grid"></div><p id="guide-empty" class="empty-state" hidden>No channels match.</p>
           </section>
           <section id="channel-panel" class="channel-panel" aria-label="Channels">
             <div class="list-heading"><h2 id="category-title">All channels</h2><span id="channel-count" class="muted"></span></div>
@@ -217,15 +233,16 @@
       </div>
       <div class="player-bottom">
         <div id="player-now-next"></div><p id="player-status" role="status" aria-live="polite"></p>
-        <div id="player-progress" class="player-progress" hidden><div id="player-progress-track" class="player-progress-track" role="slider" tabindex="0" data-nav aria-label="Playback position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="" aria-disabled="true"><div id="player-progress-fill"></div></div><span id="player-time"></span></div>
+        <div id="player-progress" class="player-progress" hidden><div id="player-progress-track" class="player-progress-track" role="slider" tabindex="0" data-nav aria-label="Playback position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="" aria-disabled="true"><div id="player-progress-fill"></div><span id="player-live-edge" class="player-live-edge" hidden>LIVE</span></div><span id="player-time"></span><button id="player-go-live" class="button" data-nav type="button" hidden>Go live</button></div>
         <div class="player-controls">
           <div class="player-actions player-actions-left"><button id="player-channels" class="button" data-nav type="button" hidden>Channels</button><button id="player-previous" class="button" data-nav type="button" hidden>Previous channel</button></div>
           <div class="player-transport"><button id="previous-episode" class="button" data-nav type="button" hidden>Previous episode</button><button id="seek-back" class="button" data-nav type="button">−10 s</button><button id="play-pause" class="button button-primary" data-nav type="button">Pause</button><button id="seek-forward" class="button" data-nav type="button">+10 s</button><button id="next-episode" class="button" data-nav type="button" hidden>Next episode</button><button id="stop-player" class="button" data-nav type="button">Stop</button></div>
-          <div class="player-actions player-actions-right"><button id="player-favorite" class="button" data-nav type="button" hidden>♡ Favorites</button><button id="player-audio" class="button" data-nav type="button" hidden>Audio track</button><button id="player-subtitles" class="button" data-nav type="button" hidden>Subtitles</button><button id="player-settings" class="button" data-nav type="button" hidden>Playback settings</button><button id="player-episodes" class="button" data-nav type="button" hidden>Episodes</button><button id="hide-player-controls" class="button" data-nav type="button">Hide controls</button></div>
+          <div class="player-actions player-actions-right"><button id="player-favorite" class="button" data-nav type="button" hidden>♡ Favorites</button><button id="player-record" class="button" data-nav type="button" hidden>Record live TV</button><button id="player-audio" class="button" data-nav type="button" hidden>Audio track</button><button id="player-subtitles" class="button" data-nav type="button" hidden>Subtitles</button><button id="player-settings" class="button" data-nav type="button" hidden>Playback settings</button><button id="player-episodes" class="button" data-nav type="button" hidden>Episodes</button><button id="hide-player-controls" class="button" data-nav type="button">Hide controls</button></div>
         </div>
         <p id="player-hint" class="player-hint">OK — controls · Back — hide controls · Hold seek — keep seeking</p>
       </div>
     </div>
+    <div id="player-seek-feedback" class="player-seek-feedback" role="status" aria-live="polite" hidden></div>
     <div id="player-zap-status" class="player-zap-status" role="status" hidden></div>
   </section>
   <div id="modal-layer" class="modal-layer" hidden></div>
@@ -281,10 +298,13 @@
   <script src="platform/organization.js"></script>
   <script src="platform/backup.js"></script>
   <script src="platform/backup_files.js"></script>
+  <script src="platform/web_vod.js"></script>
   <script src="platform/library.js"></script>
   <script src="platform/memory_policy.js"></script>
   <script src="platform/source_worker.js"></script>
   <script src="platform/catalog_store.js"></script>
+  <script src="platform/dvr.js"></script>
+  <script src="platform/dvr_files.js"></script>
   <script src="platform.js"></script>
   <script src="app.js"></script>
 </body>

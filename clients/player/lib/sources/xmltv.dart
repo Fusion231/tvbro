@@ -9,6 +9,7 @@ import 'package:xml/xml_events.dart';
 
 import '../data/load_token.dart';
 import '../data/net.dart';
+import '../data/programme_spool.dart';
 import 'epg_matching.dart';
 import 'source.dart';
 
@@ -186,6 +187,9 @@ class _GuideExtractor {
   bool _inProgramme = false;
   List<String> _channelIds = const [];
   _ProgrammeOnlyGuide? _pending;
+  Map<String, List<String>> aliases = const {};
+  List<String> _aliasIds = const [];
+  List<Programme> aliasBatch = [];
   DateTime? _start;
   DateTime? _stop;
   String? _title;
@@ -231,7 +235,8 @@ class _GuideExtractor {
                 final candidates = resolver.programmeOnlyRegionalCandidates(guideId);
                 return candidates.isEmpty ? null : _ProgrammeOnlyGuide(candidates);
               });
-        final start = channelIds.isEmpty && pending == null
+        _aliasIds = aliases[guideId] ?? const [];
+        final start = channelIds.isEmpty && _aliasIds.isEmpty && pending == null
             ? null
             : parseXmltvTime(_attribute(event, 'start'));
         final stop = start == null
@@ -321,15 +326,10 @@ class _GuideExtractor {
   void _emit(List<Programme> out) {
     if (_hasRegionalNames) _coveredChannels.addAll(_channelIds);
     for (final channelId in _channelIds) {
-      out.add(
-        Programme(
-          channelId: channelId,
-          start: _start!,
-          stop: _stop!,
-          title: _title ?? '',
-          description: _desc,
-        ),
-      );
+      out.add(_programme(channelId));
+    }
+    for (final channelId in _aliasIds) {
+      aliasBatch.add(_programme(channelId));
     }
     final pending = _pending;
     final programmes = pending?.programmes;
@@ -380,6 +380,14 @@ class _GuideExtractor {
       }
     }
   }
+
+  Programme _programme(String channelId) => Programme(
+    channelId: channelId,
+    start: _start!,
+    stop: _stop!,
+    title: _title ?? '',
+    description: _desc,
+  );
 
   static String? _attribute(XmlStartElementEvent event, String name) {
     for (final attribute in event.attributes) {
@@ -475,6 +483,13 @@ Stream<List<Programme>> parseXmltvBatched(
   );
 }
 
+/// Resolve fallback ids at the first programme and receive their deferred
+/// schedule in the same temporary directory as the downloaded guide.
+typedef XmltvAliasHandler = ({
+  Map<String, List<String>> Function(Map<String, List<String>>) resolve,
+  void Function(ProgrammeSpool) receive,
+});
+
 /// [parseXmltvBatched] over a guide already on disk — the path every
 /// downloaded guide takes (see `xmltvGuideFeed`). Always parses on the worker
 /// isolate, which reads [file] itself: only the path crosses the boundary, so
@@ -486,6 +501,7 @@ Stream<List<Programme>> parseXmltvFileBatched(
   int batchSize = _defaultEpgBatchSize,
   LoadToken? token,
   void Function(Map<String, List<String>> channels)? onChannels,
+  XmltvAliasHandler? aliases,
 }) async* {
   if (token?.isCancelled ?? false) throw const LoadCancelledException();
   yield* _parseInWorker(
@@ -495,6 +511,7 @@ Stream<List<Programme>> parseXmltvFileBatched(
     batchSize,
     token,
     onChannels: onChannels,
+    aliases: aliases,
   );
 }
 
@@ -505,6 +522,7 @@ Stream<List<Programme>> _parseInWorker(
   int batchSize,
   LoadToken? token, {
   void Function(Map<String, List<String>> channels)? onChannels,
+  XmltvAliasHandler? aliases,
 }) async* {
   final receivePort = ReceivePort();
   SendPort? cancellationPort = receivePort.sendPort;
@@ -525,6 +543,7 @@ Stream<List<Programme>> _parseInWorker(
       nameToChannelIds,
       batchSize,
       onChannels != null,
+      aliases != null,
     ));
     await for (final message in receivePort) {
       if (token?.isCancelled ?? false) throw const LoadCancelledException();
@@ -539,6 +558,14 @@ Stream<List<Programme>> _parseInWorker(
       }
       if (message is _XmltvCatalogue) {
         onChannels?.call(message.channels);
+        continue;
+      }
+      if (message is Map<String, List<String>>) {
+        ackSendPort!.send(aliases!.resolve(message));
+        continue;
+      }
+      if (message is ProgrammeSpool) {
+        aliases!.receive(message);
         continue;
       }
       yield message as List<Programme>;
@@ -582,6 +609,7 @@ void _parseXmltvBatchedWorker(
     Map<String, List<String>>,
     int,
     bool,
+    bool,
   )
   args,
 ) async {
@@ -592,6 +620,7 @@ void _parseXmltvBatchedWorker(
     nameToChannelIds,
     batchSize,
     collectChannels,
+    collectAliases,
   ) = args;
   final extractor = _GuideExtractor(
     XmltvChannelResolver(
@@ -602,11 +631,29 @@ void _parseXmltvBatchedWorker(
   final ackPort = ReceivePort();
   sendPort.send(ackPort.sendPort); // handshake: ack channel first
   final acks = StreamIterator<dynamic>(ackPort);
-  try {
+  // Send primary batches immediately. Replay fallback airings when the full
+  // primary coverage is known.
+  Stream<List<Programme>> parse() async* {
     var batch = <Programme>[];
+    var needAliases = collectAliases;
     await for (final events in await _guideEvents(input)) {
       for (final event in events) {
+        if (needAliases &&
+            extractor._depth == 0 &&
+            event is XmlStartElementEvent &&
+            event.name == 'programme' &&
+            _GuideExtractor._attribute(event, 'channel') != null) {
+          sendPort.send(extractor.resolver.catalogue);
+          if (!await acks.moveNext()) return;
+          extractor.aliases = acks.current as Map<String, List<String>>;
+          extractor.resolver.preferProviderAliases(extractor.aliases.keys);
+          needAliases = false;
+        }
         extractor.add(event, batch);
+        if (extractor.aliasBatch.length >= batchSize) {
+          yield extractor.aliasBatch;
+          extractor.aliasBatch = [];
+        }
         while (batch.length >= batchSize) {
           // A programme serving several of our rows adds one per row, so a
           // batch can overshoot; send exactly [batchSize] and carry the rest.
@@ -631,6 +678,19 @@ void _parseXmltvBatchedWorker(
     if (batch.isNotEmpty) {
       sendPort.send(batch);
       if (!await acks.moveNext()) return;
+    }
+    if (extractor.aliasBatch.isNotEmpty) yield extractor.aliasBatch;
+  }
+
+  try {
+    if (collectAliases) {
+      final spool = await ProgrammeSpool.drain(
+        parse(),
+        directory: File(input.path!).parent,
+      );
+      sendPort.send(spool);
+    } else {
+      await parse().drain<void>();
     }
     if (collectChannels) {
       sendPort.send(_XmltvCatalogue(extractor.resolver.catalogue));

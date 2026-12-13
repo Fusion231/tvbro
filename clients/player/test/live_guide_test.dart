@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/screens/epg_grid_screen.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -558,6 +559,54 @@ void main() {
       expect(position.pixels, closeTo(offsetFor(5), 0.5));
       expect(find.text('6 Channel 5').hitTestable(), findsOneWidget);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowUp);
+      expect(FocusManager.instance.primaryFocus, gridFocus);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('rapid TV arrow taps and repeats keep the guide cursor visible', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    final many = [
+      ...channels,
+      for (var i = 2; i < 140; i++)
+        Channel(id: 'ch$i', name: 'Channel $i', number: i + 1),
+    ];
+    await pumpGuide(tester, visible: many);
+
+    Future<void> move(LogicalKeyboardKey key, int from, int to) async {
+      final step = to > from ? 1 : -1;
+      for (var index = from + step; index != to + step; index += step) {
+        await tester.sendKeyEvent(key);
+        expect(selection.channelIndex, index);
+        if (index % 10 == 0) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            find.text('${index + 1} Channel $index').hitTestable(),
+            findsOneWidget,
+          );
+        }
+      }
+    }
+
+    try {
+      await move(LogicalKeyboardKey.arrowDown, 0, 120);
+      await move(LogicalKeyboardKey.arrowUp, 120, 40);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      expect(played, ['ch40']);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      expect(selection.channelIndex, 41);
+      for (var index = 42; index <= 60; index++) {
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+        expect(selection.channelIndex, index);
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.text('61 Channel 60').hitTestable(), findsOneWidget);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
       expect(FocusManager.instance.primaryFocus, gridFocus);
     } finally {
       await tester.pumpWidget(const SizedBox());

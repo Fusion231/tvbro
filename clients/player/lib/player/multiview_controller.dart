@@ -67,6 +67,7 @@ class MultiViewController extends ChangeNotifier {
     Future<StreamInfo> Function(MediaItem item)? resolveMedia,
     required Future<bool> Function() hasAccess,
     ProviderStreamGate? providerStreamGate,
+    this.confirmStreamLimit,
     Player Function()? createPlayer,
     VideoController Function(Player player)? createVideoController,
     Widget Function(Player player, VideoController controller)? buildVideo,
@@ -99,6 +100,7 @@ class MultiViewController extends ChangeNotifier {
   final Future<StreamInfo> Function(MediaItem)? _resolveMedia;
   final Future<bool> Function() _hasAccess;
   final ProviderStreamGate _providerStreamGate;
+  final Future<bool> Function(int limit)? confirmStreamLimit;
   final Player Function()? _createPlayer;
   final VideoController Function(Player) _createVideoController;
   final Widget Function(Player, VideoController)? _buildVideo;
@@ -284,11 +286,25 @@ class MultiViewController extends ChangeNotifier {
       }
 
       _checkProviderCooldown(stream);
-      _providerStreamGate.reserve(
-        stream,
-        owner: _owners[slot],
-        allowLimitExceeded: true,
-      );
+      // A replacement on the same account reuses its previous allowance.
+      final confirm = confirmStreamLimit;
+      try {
+        _providerStreamGate.reserve(
+          stream,
+          owner: _owners[slot],
+          allowLimitExceeded: confirm == null ||
+              previous?.stream.providerAccount?.id == stream.providerAccount?.id,
+        );
+      } on ProviderStreamLimitReached catch (error) {
+        if (confirm == null) rethrow;
+        final proceed = await confirm(error.limit);
+        if (!proceed || !_isCurrent(slot, requestId)) {
+          if (_isCurrent(slot, requestId)) _lastOpenAt[slot] = null;
+          return const MultiViewOpenResult(MultiViewOpenStatus.cancelled);
+        }
+        _checkProviderCooldown(stream);
+        _providerStreamGate.reserve(stream, owner: _owners[slot], allowLimitExceeded: true);
+      }
       reserved = stream.providerAccount != null;
 
       final native =
@@ -332,9 +348,10 @@ class MultiViewController extends ChangeNotifier {
             'stream-lavf-o': kLiveMpvOptions['stream-lavf-o']!,
             'demuxer-lavf-o': kProviderMpvDemuxerOptions,
             'cache-on-disk': 'no',
-            'demuxer-max-back-bytes': '48MiB',
+            'demuxer-max-back-bytes': isLowRamDevice ? '8MiB' : '48MiB',
             'network-timeout': '15',
           },
+          if (isLowRamDevice) 'hls-bitrate': '4000000',
           ...embeddedVideoOptionsForPlatform(),
         }).timeout(openTimeout);
       }
@@ -437,7 +454,9 @@ class MultiViewController extends ChangeNotifier {
     _resumeAt[slot] = null;
     final session = _sessions[slot];
     if (session == null) {
-      _providerStreamGate.release(_owners[slot]);
+      if (!_closingSlots.contains(slot)) {
+        _providerStreamGate.release(_owners[slot]);
+      }
       _notify();
       return;
     }
@@ -471,6 +490,16 @@ class MultiViewController extends ChangeNotifier {
       for (final session in sessions)
         if (session != null) _disposeSession(session),
     ]);
+  }
+
+  /// Bounds the library's wait. An unfinished close still owns its transports.
+  Future<bool> closeForLibraryReturn() async {
+    try {
+      await close().timeout(const Duration(seconds: 1));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -998,7 +1027,6 @@ class MultiViewController extends ChangeNotifier {
               _openingRequestId = null;
               _notify();
             }
-            _providerStreamGate.release(_owners[slot]);
           }),
     );
   }
@@ -1033,7 +1061,8 @@ class MultiViewController extends ChangeNotifier {
   };
 
   static Player _createDefaultPlayer() => PlaybackBackend.createPlayer(
-    configuration: const PlayerConfiguration(
+    configuration: PlayerConfiguration(
+      bufferSize: (isLowRamDevice ? 16 : 32) * 1024 * 1024,
       logLevel: MPVLogLevel.warn,
       iosManageAudioSession: false,
     ),

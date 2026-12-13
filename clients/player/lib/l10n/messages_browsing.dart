@@ -59,6 +59,7 @@ const Map<String, String> polishBrowsingMessages = {
   'Preview unavailable': 'Podgląd niedostępny',
   'LIVE': 'NA ŻYWO',
   'No programme information': 'Brak informacji o programie',
+  'Loading guide…': 'Aktualizuję program TV…',
   'Catch-up': 'Archiwum',
   'Today': 'Dzisiaj',
   'Yesterday': 'Wczoraj',

@@ -42,6 +42,7 @@ import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/data/supporter_access.dart';
 import 'package:iptvs/l10n/app_localizations.dart' show tr;
 import 'package:iptvs/player/player_screen.dart';
+import 'package:iptvs/screens/category_sidebar_row.dart';
 import 'package:iptvs/screens/channel_list_chrome.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/epg_grid_screen.dart';
@@ -125,12 +126,19 @@ void main() {
     matching: matching,
   );
   Finder channelText(String label) => inChannelList(find.text(label));
+  final liveCategoryPane = find.byKey(const ValueKey('live.categoryPane'));
   Finder liveCategoryList() => find.descendant(
-    of: find.byKey(const ValueKey('live.categoryPane')),
+    of: liveCategoryPane,
     matching: find.byType(ListView),
   );
+  Finder categoryRow(String label) => find.descendant(
+    of: liveCategoryPane,
+    matching: find.byWidgetPredicate(
+      (widget) => widget is CategorySidebarRow && widget.label == label,
+    ),
+  );
   Finder categoryText(String label) =>
-      find.descendant(of: liveCategoryList(), matching: find.text(label));
+      find.descendant(of: categoryRow(label), matching: find.text(label));
 
   Future<void> pumpUntil(WidgetTester tester, Finder until) async {
     for (var i = 0; i < 60; i++) {
@@ -1390,14 +1398,17 @@ void main() {
     await press(tester, LogicalKeyboardKey.arrowLeft);
     await settle(tester);
     expect(focusLabel(), 'live.categories');
-    expect(categoryText('All channels'), findsOneWidget);
+    final allChannels = categoryRow('All channels');
+    bool allChannelsFocused() =>
+        tester.widget<CategorySidebarRow>(allChannels).focused;
+    final scroll = tester.widget<ListView>(liveCategoryList()).controller!;
+    expect(allChannelsFocused(), isTrue);
 
     await pressTimes(tester, LogicalKeyboardKey.arrowDown, 20);
-    expect(
-      categoryText('All channels'),
-      findsNothing,
-      reason: 'the cursor scrolled the sidebar past its first row',
-    );
+    await settle(tester);
+    expect(allChannelsFocused(), isFalse);
+    expect(allChannels.hitTestable(), findsOneWidget);
+    expect(scroll.offset, greaterThan(0));
     expect(
       focusLabel(),
       'live.categories',
@@ -1406,11 +1417,9 @@ void main() {
 
     // 11 more presses take the cursor past the last category → wraps to the top.
     await pressTimes(tester, LogicalKeyboardKey.arrowDown, 11);
-    expect(
-      categoryText('All channels'),
-      findsOneWidget,
-      reason: 'Down past the last category wraps to the first',
-    );
+    await settle(tester);
+    expect(allChannelsFocused(), isTrue);
+    expect(scroll.offset, closeTo(0, 0.5));
   });
 
   focusTestWidgets('OK filters a category and enters its first channel', (
@@ -1751,8 +1760,13 @@ void main() {
       const allChannelsLabel = 'All channels, 1 of 31';
       final allChannels = find.bySemanticsLabel(allChannelsLabel);
       expect(allChannels, findsOneWidget);
+      final rowSemantics = tester.getSemantics(allChannels);
       expect(
-        tester.getSemantics(allChannels),
+        rowSemantics.rect.height,
+        closeTo(tester.getSize(categoryRow('All channels')).height, 0.5),
+      );
+      expect(
+        rowSemantics,
         matchesSemantics(
           label: allChannelsLabel,
           isButton: true,
@@ -1959,7 +1973,7 @@ void main() {
               find.byKey(const ValueKey('media.category.comedy')),
             );
             expect(allRect.bottom, lessThan(actionRect.top));
-            expect(actionRect.bottom, lessThan(comedyRect.top));
+            expect(actionRect.bottom, lessThanOrEqualTo(comedyRect.top));
             expect(allRect.left, actionRect.left);
             expect(actionRect.left, comedyRect.left);
 

@@ -252,6 +252,13 @@ void main() {
       metrics['nowNextQueryCalls'] = repo.nowNextCalls;
       metrics['maxNowNextIdsPerCall'] = repo.maximumWindowIds;
       expect(repo.maximumWindowIds, lessThanOrEqualTo(128));
+      if (_keyEvents >= 60) {
+        expect(
+          repo.nowNextCalls,
+          lessThan(_keyEvents),
+          reason: 'Scrolling must reuse EPG windows across remote steps.',
+        );
+      }
       expect(
         source.resolveCalls,
         0,
@@ -470,15 +477,9 @@ class _ObservedRepository extends LibraryRepository {
   int nowNextCalls = 0;
   int maximumWindowIds = 0;
   @override
-  Future<LibrarySnapshot> load({
-    bool forceRefresh = false,
-    bool refreshGuide = true,
-  }) async {
+  Future<LibrarySnapshot> load({bool forceRefresh = false}) async {
     try {
-      final snapshot = await super.load(
-        forceRefresh: forceRefresh,
-        refreshGuide: refreshGuide,
-      );
+      final snapshot = await super.load(forceRefresh: forceRefresh);
       if (!firstLoad.isCompleted) firstLoad.complete();
       return snapshot;
     } catch (error, stack) {

@@ -14,7 +14,9 @@ const names = ['playContent', 'loadSelectedChannelGuide', 'playerChannels', 'rem
   'showChrome', 'updatePlayer', 'updatePlayerTimeline', 'updatePlayerHint', 'time', 'clock', 'onKey', 'back', 'dialog',
   'cancelSeekIntent', 'flushSeekIntent', 'renderEpisodeControls', 'changeEpisode', 'advanceCompletedEpisode',
   'playPause', 'control', 'clearPlaybackPresentation', 'startSeekHold', 'stopSeekHold', 'onKeyUp',
-  'seekDuration', 'setScrubTarget', 'adjustScrub', 'cancelScrub', 'commitScrub', 'seekBarClick'];
+  'showSeekFeedback', 'hideSeekFeedback', 'showPreviewIdle', 'playbackRateOptions', 'playerQualityOptions',
+  'array', 'seekBounds', 'seekMaximum', 'seekDuration', 'refreshTimeshiftRange', 'goLive', 'seek',
+  'setScrubTarget', 'adjustScrub', 'cancelScrub', 'commitScrub', 'seekBarClick'];
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start, node.end)).join('\n');
 const playPauseBinding = declarations.find(node => node.type === 'ExpressionStatement' &&
@@ -26,7 +28,7 @@ const progressBinding = declarations.find(node => node.type === 'ExpressionState
 
 function harness(count = 161) {
   const calls = [], timers = new Map(), nodes = new Map(), dialogs = [], bodyClasses = new Set();
-  let nextTimer = 0;
+  let nextTimer = 0, clockNow = Date.now();
   function node() {
     return {hidden:false, disabled:false, style:{}, children:[], value:'', offsetWidth:100, offsetHeight:40, attributes:{},
       setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -38,12 +40,17 @@ function harness(count = 161) {
   const channels = Array.from({length:count}, (_, index) => ({id:'provider-' + index, name:'Channel ' + (index + 1)}));
   const view = {player:true, playerReady:true, chrome:false, channel:channels[0], sourceId:'source',
     source:{id:'source'}, profile:{id:'profile'}, channels, filtered:channels, screen:'catalog',
-    playbackRequest:0, nowNext:{}, playingState:{playing:true, isLive:true, duration:0, position:0}};
-  const env = {view, calls, dialogs, Promise, Date, Math, Number, String, Object,
+    playbackRequest:0, nowNext:{}, caps:{}, playingState:{playing:true, isLive:true, duration:0, position:0}};
+  const TestDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [clockNow])); }
+    static now() { return clockNow; }
+  };
+  const env = {view, calls, dialogs, Promise, Date:TestDate, Math, Number, String, Object,
     playerZapTimer:null, playerZapFeedbackTimer:null, playerZapPending:null, playerZapDigits:'', previousPlayer:null,
     readyPlayer:{channel:channels[0],sourceId:'source',profileId:'profile'},
     playerStart:null, playerContent:null, previewStart:null, returnFocus:null, hideTimer:null,
-    seekIntent:null,seekTimer:null,seekFlight:null,seekHold:null,scrub:null,episodeNavigation:null,completedEpisodeRequest:null,
+    seekIntent:null,seekTimer:null,seekFlight:null,seekHold:null,seekFeedbackTimer:null,scrub:null,episodeNavigation:null,completedEpisodeRequest:null,
+    timeshiftRange:null,timeshiftRequest:0,timeshiftFlight:null,timeshiftAt:0,timeshiftResponse:null,
     document:{activeElement:null, body:{classList:{add(value) { bodyClasses.add(value); calls.push(['class:add', value]); }, remove(value) { bodyClasses.delete(value); }, contains(value) { return bodyClasses.has(value); }}}},
     window:{setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, {callback,delay}); return id; }, clearTimeout(id) { timers.delete(id); }},
     byId(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); },
@@ -53,6 +60,7 @@ function harness(count = 161) {
     element(tag, className, label) { return Object.assign(node(), {className, textContent:label}); },
     clear(target) { target.children = []; },
     button(label, className, action) { const target = node(); target.setAttribute('data-nav', ''); target.textContent = label; target.className = className; target.click = action; return target; },
+    optionDialog(title, options, selected, action) { calls.push(['optionDialog',title,options,selected,action]); },
     dialogButton(record, label, action) { const target = env.button(label, '', action); record.actions.appendChild(target); return target; },
     closeDialog() { if (!dialogs.pop().followsPlayback) view.chrome = true; },
     focus(target) { env.document.activeElement = target; },
@@ -70,6 +78,7 @@ function harness(count = 161) {
       calls.push([action, args]);
       if (env.onQuery) env.onQuery(action, args);
       if (action === 'media.episodes' && env.loadEpisodes) return env.loadEpisodes(args);
+      if (action === 'player.timeshift.range') return Promise.resolve(env.timeshiftResponse);
       if (action === 'playback.play') {
         if (env.failPlayback) return Promise.reject(new Error('failure'));
         if (env.openPlayback) return env.openPlayback(args);
@@ -78,7 +87,7 @@ function harness(count = 161) {
       if (action === 'guide.selected') return Promise.resolve([]);
       return Promise.resolve();
     },
-    platform:{getState() { return view.playingState; }, seek() { calls.push(['seek']); },
+    platform:{getState() { return view.playingState; }, seek(target) { calls.push(['seek',target]); view.playingState={...view.playingState,position:target}; return Promise.resolve(view.playingState); },
       playPause() {
         calls.push(['nativePlayPause', view.playingState.nativeState]);
         if (view.playingState.nativeState === 'NONE') return Promise.reject(new Error('There is no open Samsung AVPlay session.'));
@@ -102,6 +111,7 @@ function harness(count = 161) {
       await new Promise(resolve => setImmediate(resolve));
     },
     async settle() { await new Promise(resolve => setImmediate(resolve)); },
+    advance(ms) { clockNow += ms; },
     plays() { return calls.filter(row => row[0] === 'playback.play'); }};
 }
 
@@ -170,12 +180,36 @@ function realSeek(kit) {
   kit.view.playingState = {playing:true,isLive:false,duration:600,position:100};
   kit.env.platform.seek = target => { kit.calls.push(['absoluteSeek',target]); kit.view.playingState.position = target; return Promise.resolve(kit.view.playingState); };
 }
+function liveTimeshift(kit,response,position=130,args) {
+  const channel=kit.view.channels[0];
+  kit.view.player=true;kit.view.playerReady=true;kit.view.chrome=true;kit.view.channel=channel;kit.view.sourceId='source';
+  kit.view.playingState={playing:true,isLive:true,duration:0,position};
+  kit.env.playerContent={args:args||{channel:channel,sourceId:'source'},profileId:'profile',request:kit.view.playbackRequest};
+  kit.env.timeshiftResponse=response;
+  return channel;
+}
 test('finite seek burst retains all 20 steps while issuing one settled native request',async()=>{
   const kit=harness();realSeek(kit);
   for(let index=0;index<20;index++)kit.env.seek(10);
   assert.equal(kit.calls.filter(row=>row[0]==='absoluteSeek').length,0);
   await kit.expire(120);
   assert.deepEqual(kit.calls.filter(row=>row[0]==='absoluteSeek'),[['absoluteSeek',300]]);
+});
+
+test('a hidden VOD seek shows its target and keeps the held seek active', async () => {
+  const kit=harness(); kit.view.playingState={playing:true,isLive:false,duration:600,position:100}; realSeek(kit);
+  assert.equal(kit.view.chrome,false);
+  kit.press(39);
+  const feedback=kit.nodes.get('player-seek-feedback');
+  assert.equal(feedback.hidden,false);
+  assert.match(feedback.textContent,/1:50/);
+  await kit.expire(400);
+  assert.equal(kit.view.chrome,false);
+  assert.equal(feedback.hidden,false);
+  kit.env.onKeyUp({keyCode:39});
+  assert.equal(kit.env.seekHold,null);
+  await kit.expire(120); await kit.settle();
+  assert.ok(kit.calls.some(row=>row[0]==='absoluteSeek'));
 });
 
 test('holding fast forward keeps seeking without native repeats and stops on release', async () => {
@@ -191,16 +225,19 @@ test('holding fast forward keeps seeking without native repeats and stops on rel
 });
 
 test('holding OK on a seek control repeats once per tick despite native key repeats', async () => {
-  const kit = harness(); kit.view.chrome = true;
-  kit.view.playingState = {playing:true,isLive:false,duration:600,position:100};
+  const kit = harness(); realSeek(kit); kit.view.chrome = true;
   kit.env.focus(kit.env.byId('seek-back'));
-  kit.env.byId('seek-back').click = () => kit.env.seek(-10);
   kit.press(13); kit.press(13,true); kit.press(13,true);
-  assert.equal(kit.calls.filter(row => row[0] === 'seekBy').length, 1);
-  await kit.expire(400); await kit.expire(300);
-  assert.equal(kit.calls.filter(row => row[0] === 'seekBy').length, 3);
+  assert.equal(kit.env.seekIntent.target,90);
+  assert.equal(kit.calls.filter(row => row[0] === 'absoluteSeek').length,0);
+  await kit.expire(120);
+  assert.deepEqual(kit.calls.filter(row => row[0] === 'absoluteSeek'),[['absoluteSeek',90]]);
+  await kit.expire(400); await kit.expire(120);
+  assert.deepEqual(kit.calls.filter(row => row[0] === 'absoluteSeek'),[['absoluteSeek',90],['absoluteSeek',80]]);
+  await kit.expire(300); await kit.expire(120);
+  assert.deepEqual(kit.calls.filter(row => row[0] === 'absoluteSeek'),[['absoluteSeek',90],['absoluteSeek',80],['absoluteSeek',70]]);
   kit.env.onKeyUp({keyCode:13}); await kit.expire(300);
-  assert.equal(kit.calls.filter(row => row[0] === 'seekBy').length, 3);
+  assert.equal(kit.calls.filter(row => row[0] === 'absoluteSeek').length,3);
 });
 
 test('Back cancels a held seek before hiding controls', async () => {
@@ -479,7 +516,7 @@ test('guide key opens a bounded channel browser that tunes on selection', async 
 test('live arrows move the highlight and only OK tunes the channel', async () => {
   const kit = harness(3);
   kit.view.channel = kit.view.channels[1];
-  kit.press(39);
+  kit.press(37);
   const record = kit.dialogs[0];
   assert.equal(record.playerChannels, true);
   kit.press(37);
@@ -511,9 +548,21 @@ test('live arrows move the highlight and only OK tunes the channel', async () =>
   assert.deepEqual(kit.plays().map(row => row[1].channel.id), ['provider-2']);
 });
 
+test('hidden live left opens the channel list and right plays the previous channel', async () => {
+  const kit=harness(3), channel=kit.view.channels[1];
+  kit.view.channel=channel; kit.view.playingState={playing:true,isLive:true,duration:0,position:0};
+  kit.env.previousPlayer={channel:kit.view.channels[0],sourceId:'source',profileId:'profile'};
+  kit.press(37);
+  assert.equal(kit.dialogs[0].playerChannels,true,'left opens the quick channel list');
+  kit.press(10009); await kit.settle();
+  kit.press(39); await kit.settle();
+  assert.equal(kit.plays().length,1);
+  assert.equal(kit.plays()[0][1].channel.id,'provider-0','right tunes the previous ready channel');
+});
+
 test('the arrow overlay keeps the active channel between two slots per side', () => {
   const kit = harness(7);
-  kit.press(39);
+  kit.press(37);
   const record = kit.dialogs[0], list = record.body.firstChild;
   const slots = () => list.children.map(node => node.id || null);
   assert.deepEqual(slots(), [null, null, 'player-channel-0', 'player-channel-1', 'player-channel-2']);
@@ -531,7 +580,7 @@ test('only the highlighted channel shows programme details in the arrow overlay'
   const kit = harness(3), start = new Date(2099, 0, 1, 20, 15).toISOString();
   kit.view.nowNext['provider-0'] = {now:{title:'Under the Ice'}, next:{start,title:'Ocean Life'}};
   kit.view.nowNext['provider-1'] = {next:{start,title:'Field Notes'}};
-  kit.press(39);
+  kit.press(37);
   const list = kit.dialogs[0].body.firstChild;
   const labels = index => list.children[index].children.map(node => node.textContent);
   assert.deepEqual(labels(2), ['Channel 1', 'Under the Ice', 'Next 20:15 · Ocean Life']);
@@ -556,7 +605,7 @@ test('the arrow overlay for one channel keeps the center card when either vertic
 test('only the arrow overlay center card is in the keyboard focus order', () => {
   const kit = harness(7);
   kit.view.channel = kit.view.channels[3];
-  kit.press(39);
+  kit.press(37);
   const rows = kit.dialogs[0].body.firstChild.children;
   assert.deepEqual(rows.filter(row => 'data-nav' in row.attributes).map(row => row.id), ['player-channel-3']);
   assert.deepEqual(rows.map(row => row.attributes.tabindex), ['-1', '-1', undefined, '-1', '-1']);
@@ -564,7 +613,7 @@ test('only the arrow overlay center card is in the keyboard focus order', () => 
 
 test('a pointer click on an arrow overlay neighbor closes the overlay and opens that channel', async () => {
   const kit = harness(7);
-  kit.press(39);
+  kit.press(37);
   kit.dialogs[0].body.firstChild.children[4].click();
   await kit.settle();
   assert.equal(kit.dialogs.length, 0);
@@ -612,8 +661,9 @@ test('an older channel paint wait cannot resize or finish a newer request', asyn
 });
 
 test('VOD arrows retain seeking while visible controls retain ordinary navigation', () => {
-  const kit = harness(); kit.view.playingState.isLive = false;
-  kit.press(37); assert.deepEqual(kit.calls.at(-1), ['seekBy', -10]);
+  const kit = harness(); realSeek(kit);
+  kit.press(37); assert.equal(kit.env.seekIntent.target, 90);
+  kit.env.cancelSeekIntent();
   kit.view.chrome = true; kit.press(39); assert.deepEqual(kit.calls.at(-1), ['move', 39]);
 });
 
@@ -633,6 +683,64 @@ test('player timeline exposes finite progress and hides live-only shortcuts for 
   assert.equal(track.disabled, true);
 });
 
+test('live timeshift range exposes a bounded slider, edge marker, scrub and go-live seek', async()=>{
+  const kit=harness();liveTimeshift(kit,{start:100,end:160},155);
+  kit.env.platform.seek=target=>{kit.calls.push(['absoluteSeek',target]);kit.view.playingState.position=target;return Promise.resolve(kit.view.playingState);};
+  assert.deepEqual(JSON.parse(JSON.stringify(await kit.env.refreshTimeshiftRange())),{start:100,end:160});
+  const progress=kit.env.byId('player-progress'),track=kit.env.byId('player-progress-track');
+  assert.equal(progress.hidden,false);assert.equal(track.disabled,false);
+  assert.equal(kit.env.byId('player-live-edge').hidden,false);
+  assert.equal(kit.env.byId('player-go-live').hidden,false);
+
+  kit.env.focus(track);kit.press(39);
+  assert.equal(kit.env.scrub.target,159.5,'right scrub clamps just before the live edge');
+  kit.press(13);await kit.settle();
+  assert.deepEqual(kit.calls.filter(row=>row[0]==='absoluteSeek'),[['absoluteSeek',159.5]]);
+  kit.view.playingState.position=101;kit.env.focus(track);kit.press(37);
+  assert.equal(kit.env.scrub.target,100,'left scrub never passes the available window start');
+  kit.press(13);await kit.settle();
+  await kit.env.goLive();await kit.settle();
+  assert.deepEqual(kit.calls.filter(row=>row[0]==='absoluteSeek'),[
+    ['absoluteSeek',159.5],['absoluteSeek',100],['absoluteSeek',159.5]
+  ]);
+});
+
+test('missing live timeshift data hides the slider and edge controls',async()=>{
+  const kit=harness();liveTimeshift(kit,null,130);
+  assert.equal(await kit.env.refreshTimeshiftRange(),null);
+  assert.equal(kit.env.byId('player-progress').hidden,true);
+  assert.equal(kit.env.byId('player-progress-track').disabled,true);
+  assert.equal(kit.env.byId('player-live-edge').hidden,true);
+  assert.equal(kit.env.byId('player-go-live').hidden,true);
+});
+
+test('VOD and local recording never query the live timeshift range',async()=>{
+  const vod=harness();liveTimeshift(vod,{start:100,end:160},130,{item:{kind:'movie'},sourceId:'source'});
+  vod.view.playingState={playing:true,isLive:false,duration:600,position:130};
+  await vod.env.refreshTimeshiftRange();
+  assert.equal(vod.calls.filter(row=>row[0]==='player.timeshift.range').length,0);
+
+  const recording=harness(),channel=recording.view.channels[0];
+  liveTimeshift(recording,{start:100,end:160},130,{channel,recordingId:'recording-1',sourceId:'source'});
+  await recording.env.refreshTimeshiftRange();
+  assert.equal(recording.calls.filter(row=>row[0]==='player.timeshift.range').length,0);
+});
+
+test('visible live controls coalesce refreshes and throttle them to once per second',async()=>{
+  const kit=harness();liveTimeshift(kit,{start:100,end:160},130);
+  kit.env.showChrome(true);
+  for(let i=0;i<5;i++)kit.env.updatePlayer(kit.view.playingState);
+  await kit.settle();
+  assert.equal(kit.calls.filter(row=>row[0]==='player.timeshift.range').length,1,
+    'visible state updates share the in-flight timeshift read');
+  for(let i=0;i<5;i++)kit.env.updatePlayer(kit.view.playingState);
+  assert.equal(kit.calls.filter(row=>row[0]==='player.timeshift.range').length,1,
+    'repeated visible updates stay within the one-second throttle');
+  kit.advance(1000);kit.env.updatePlayer(kit.view.playingState);await kit.settle();
+  assert.equal(kit.calls.filter(row=>row[0]==='player.timeshift.range').length,2,
+    'a new range can be fetched after the throttle expires');
+});
+
 test('progress track is an accessible, focusable slider in the player UI', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
   assert.match(html, /id="player-progress-track"[^>]*role="slider"[^>]*tabindex="0"[^>]*data-nav/);
@@ -642,12 +750,64 @@ test('progress track is an accessible, focusable slider in the player UI', () =>
 test('bar-specific key guidance appears only when the slider is focused or being adjusted', () => {
   const kit = harness(), track = kit.env.byId('player-progress-track'), state = {playing:true,isLive:false,duration:600,position:100};
   realSeek(kit); kit.view.playingState = state;
-  kit.env.focus(kit.env.byId('play-pause')); kit.env.updatePlayer(state);
-  assert.equal(kit.nodes.get('player-hint').textContent, 'OK — controls · Back — hide controls · Hold seek — keep seeking');
+  kit.view.chrome=true; kit.env.focus(kit.env.byId('play-pause')); kit.env.updatePlayer(state);
+  assert.equal(kit.nodes.get('player-hint').textContent, 'Arrows — choose controls · OK — activate · Back — hide controls');
   kit.view.chrome = true; kit.env.focus(track); kit.env.updatePlayer(state);
   assert.equal(kit.nodes.get('player-hint').textContent, '← / → — adjust · OK — seek · Back — cancel');
   kit.press(39); kit.env.focus(kit.env.byId('play-pause')); kit.env.updatePlayer(state);
   assert.equal(kit.nodes.get('player-hint').textContent, '← / → — adjust · OK — seek · Back — cancel');
+});
+
+test('hidden player hints match the available live and VOD keys', () => {
+  const kit=harness(), hint=kit.env.byId('player-hint');
+  kit.view.chrome=false;
+  kit.view.playingState={isLive:false,duration:600,position:100};
+  kit.env.updatePlayerHint(kit.view.playingState);
+  assert.equal(hint.textContent,'← / → — seek · ↑ / ↓ — controls · OK — controls · Back — return to TV');
+  kit.view.playingState={isLive:true,duration:0,position:0};
+  kit.env.updatePlayerHint(kit.view.playingState);
+  assert.equal(hint.textContent,'↑ / ↓ — browse channels · ← — channel list · → — previous channel · OK — show controls · Back — return to TV');
+});
+
+test('returning to idle preview explains how to start it again', () => {
+  const kit=harness();
+  kit.env.showPreviewIdle();
+  assert.equal(kit.nodes.get('preview-placeholder').hidden,false);
+  assert.equal(kit.nodes.get('preview-placeholder').textContent,'Choose a channel to preview live TV.');
+  assert.equal(kit.nodes.get('preview-title').textContent,'Preview');
+  assert.equal(kit.nodes.get('preview-status').textContent,'');
+  assert.equal(kit.nodes.get('preview-hint').textContent,'OK — start preview');
+});
+
+test('playback speed uses current stream rates and falls back when the platform does not provide them', async () => {
+  const kit=harness(); kit.view.caps.playbackRates=[0.5,1,1.5];
+  kit.env.query=(action,args)=>{kit.calls.push([action,args]);return action==='player.rates'?Promise.resolve([0.75,1,1.25]):Promise.resolve();};
+  await kit.env.playbackRateOptions();
+  let dialog=kit.calls.find(row=>row[0]==='optionDialog');
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog[2])),[{value:0.75,label:'0.75×'},{value:1,label:'1×'},{value:1.25,label:'1.25×'}]);
+  assert.equal(dialog[3],1);
+  await dialog[4](1.25);
+  assert.deepEqual(JSON.parse(JSON.stringify(kit.calls.filter(row=>row[0]==='player.rate'))),[['player.rate',{rate:1.25}]]);
+
+  const fallback=harness(); fallback.view.caps.playbackRates=[0.5,1,1.5];
+  fallback.env.query=(action,args)=>{fallback.calls.push([action,args]);return Promise.reject(new Error('unsupported'));};
+  await fallback.env.playbackRateOptions();
+  dialog=fallback.calls.find(row=>row[0]==='optionDialog');
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog[2])),[{value:0.5,label:'0.5×'},{value:1,label:'1×'},{value:1.5,label:'1.5×'}]);
+});
+
+test('video quality options are applied through the quality action', async () => {
+  const kit=harness(); kit.view.playingState.quality='720p';
+  kit.env.query=(action,args)=>{kit.calls.push([action,args]);return action==='player.quality.options'?Promise.resolve([
+    {value:'auto',label:'Auto'},{value:'720p',label:'720p'}
+  ]):Promise.resolve();};
+  await kit.env.playerQualityOptions();
+  const dialog=kit.calls.find(row=>row[0]==='optionDialog');
+  assert.equal(dialog[1],'Video quality');
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog[2])),[{value:'auto',label:'Auto'},{value:'720p',label:'720p'}]);
+  assert.equal(dialog[3],'720p');
+  await dialog[4]('auto');
+  assert.deepEqual(JSON.parse(JSON.stringify(kit.calls.filter(row=>row[0]==='player.quality.set'))),[['player.quality.set',{quality:'auto'}]]);
 });
 
 test('D-pad adjusts the focused progress slider and OK commits one seek', async () => {

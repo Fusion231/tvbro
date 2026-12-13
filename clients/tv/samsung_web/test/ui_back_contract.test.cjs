@@ -55,6 +55,7 @@ function harness(screen, options = {}) {
     focus(value) { document.activeElement = value; },
     visible(value) { return !!value && !value.hidden; },
     cancelPlayerZap() {},syncPreviewIdleTimer() {},resetPreviewIdleTimer() {},
+    pumpMediaEnrichment() { calls.push('resume-enrichment'); },
     showHome() { calls.push('home'); view.screen = 'home'; },
     showSources() { calls.push('sources'); view.screen = 'sources'; },
     platform:{exit() { calls.push('exit'); return options.exit ? options.exit() : undefined; }},
@@ -102,6 +103,12 @@ test('Back dismisses a Home dialog before exiting', async () => {
   assert.deepEqual(kit.calls, ['dialog']);
   await kit.pressBack(10009);
   assert.deepEqual(kit.calls, ['dialog','exit']);
+});
+
+test('closing a non-details media dialog resumes background enrichment', () => {
+  const kit = harness('media'), record = kit.environment.dialog('Confirm favorite');
+  kit.environment.closeDialog(false, record);
+  assert.equal(kit.calls.includes('resume-enrichment'), true);
 });
 
 test('Titan Home Back opens one exit confirmation with Cancel focused and Back restores focus', async () => {

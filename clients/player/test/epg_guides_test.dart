@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/sources/epg_guides.dart';
@@ -41,6 +43,62 @@ Future<List<Programme>> _drain(
 }
 
 void main() {
+  test('aliases extend the primary schedule without rereading XMLTV', () async {
+    late File xml;
+    final feed = xmltvGuideFeed(
+      url: 'https://example.test/guide',
+      download: (_, file) async {
+        xml = file;
+        await file.writeAsString(
+          '<tv><channel id="TVP 1"><display-name>PL| TVP 1 HD</display-name></channel>'
+          '<programme channel="TVP 1" start="20261212120000 +0000" stop="20261212130000 +0000"><title>Later</title></programme>'
+          '<programme channel="TVP1.pl" start="20261212110000 +0000" stop="20261212120000 +0000"><title>First</title></programme></tv>',
+        );
+      },
+      tvgIdToChannelIds: const {
+        'TVP1.pl': ['a'],
+      },
+      nameToChannelIds: const {},
+      variants: const {
+        'tvp1': ['a'],
+      },
+    );
+    final titles = <String>[];
+    await for (final batch in feed.open()) {
+      if (titles.isEmpty) await xml.delete();
+      titles.addAll(batch.map((p) => p.title));
+    }
+    expect(titles, ['First', 'Later']);
+  });
+
+  test('out-of-order aliases fill uncovered slots without overlaps', () async {
+    final feed = xmltvGuideFeed(
+      url: 'https://example.test/guide',
+      download: (_, file) async {
+        await file.writeAsString(
+          '<tv><channel id="TVP 1"><display-name>PL| TVP 1 HD</display-name></channel>'
+          '<programme channel="TVP 1" start="20261212140000 +0000" stop="20261212150000 +0000"><title>Fourth</title></programme>'
+          '<programme channel="TVP 1" start="20261212120000 +0000" stop="20261212130000 +0000"><title>Second</title></programme>'
+          '<programme channel="TVP 1" start="20261212133000 +0000" stop="20261212143000 +0000"><title>Alias overlap</title></programme>'
+          '<programme channel="TVP 1" start="20261212124500 +0000" stop="20261212133000 +0000"><title>Exact overlap</title></programme>'
+          '<programme channel="TVP1.pl" start="20261212130000 +0000" stop="20261212140000 +0000"><title>Third</title></programme>'
+          '<programme channel="TVP1.pl" start="20261212110000 +0000" stop="20261212120000 +0000"><title>First</title></programme></tv>',
+        );
+      },
+      tvgIdToChannelIds: const {
+        'TVP1.pl': ['a'],
+      },
+      nameToChannelIds: const {},
+      variants: const {
+        'tvp1': ['a'],
+      },
+    );
+    final titles = [
+      await for (final batch in feed.open()) ...batch.map((p) => p.title),
+    ];
+    expect(titles, ['Third', 'First', 'Fourth', 'Second']);
+  });
+
   group('mergeEpgGuides', () {
     test('a single guide passes straight through', () async {
       final out = await _drain([
@@ -67,6 +125,22 @@ void main() {
         'a:primary',
         'b:secondary',
       ]);
+    });
+
+    test('later guides extend the latest stop without overlapping earlier guides', () async {
+      final out = await _drain([
+        _feed([
+          [_p('a', hour: 1), _p('a')],
+        ]),
+        _feed([
+          [_p('a', hour: 1), _p('a', hour: 3)],
+          [_p('a', hour: 2)],
+        ]),
+        _feed([
+          [_p('a', hour: 3), _p('a', hour: 4)],
+        ]),
+      ]);
+      expect(out.map((p) => p.start.difference(_t0).inHours), [1, 0, 3, 2, 4]);
     });
 
     test('a guide is never filtered against itself', () async {

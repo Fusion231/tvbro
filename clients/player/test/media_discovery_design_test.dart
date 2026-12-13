@@ -97,6 +97,8 @@ Future<
     ScrollController scroll,
     FocusNode first,
     ValueChanged<List<MediaItem>> updateVisible,
+    ValueChanged<bool> updateContinueWatching,
+    ValueChanged<String> updateLastPlayed,
   })
 >
 _pumpMedia(
@@ -130,6 +132,8 @@ _pumpMedia(
     tester.view.resetDevicePixelRatio();
   });
   var items = visible ?? _items(kind: kind);
+  var showContinueWatching = withContinueWatching;
+  var playedId = lastPlayed;
   late StateSetter rebuild;
   await tester.pumpWidget(
     MaterialApp(
@@ -160,14 +164,14 @@ _pumpMedia(
               categories: categories,
               loadCategory: loadCategory,
               onExpandCategory: onExpandCategory,
-              lastPlayedId: lastPlayed,
+              lastPlayedId: playedId,
               scrollController: scroll,
               firstFocusNode: first,
               isFavorite: (_) => false,
               onOpenMedia: onOpen ?? (_) {},
               onLoadMore: () {},
               onRetry: () {},
-              continueWatching: withContinueWatching
+              continueWatching: showContinueWatching
                   ? [
                       ContinueWatchingEntry(
                         item: kind == ContentKind.series
@@ -227,6 +231,8 @@ _pumpMedia(
     scroll: scroll,
     first: first,
     updateVisible: (value) => rebuild(() => items = value),
+    updateContinueWatching: (value) => rebuild(() => showContinueWatching = value),
+    updateLastPlayed: (value) => rebuild(() => playedId = value),
   );
 }
 
@@ -774,7 +780,7 @@ void main() {
             onPlay: played.add,
           );
 
-          final continueHeading = find.text('Continue watching · Supporter');
+          final continueHeading = find.text('Continue watching');
           final heading = tester.getRect(continueHeading);
           expect(
             heading.top,
@@ -1109,6 +1115,84 @@ void main() {
     expect(opened.single.id, 'item3');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('the focused poster stays visible when the resume rail appears', (
+    tester,
+  ) async {
+    final view = await _pumpMedia(
+      tester,
+      size: const Size(960, 540),
+      lastPlayed: 'item22',
+    );
+    final poster = find.widgetWithText(MediaGridTile, 'Library title 22');
+    await Scrollable.ensureVisible(tester.element(poster), alignment: 1);
+    await tester.pump();
+    expect(view.first.hasPrimaryFocus, isTrue);
+    expect(poster.hitTestable(), findsOneWidget);
+
+    view.updateContinueWatching(true);
+    await tester.pumpAndSettle();
+
+    expect(view.first.hasPrimaryFocus, isTrue);
+    expect(poster.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(_focusedMedia()?.id, 'item23');
+  });
+
+  testWidgets(
+    'playback return reveals the selected poster after its focus node changes',
+    (tester) async {
+      final view = await _pumpMedia(tester, size: const Size(960, 540));
+      final poster = find.widgetWithText(MediaGridTile, 'Library title 22');
+      view.scroll.jumpTo(view.scroll.position.maxScrollExtent);
+      await tester.pump();
+      await Scrollable.ensureVisible(tester.element(poster), alignment: 1);
+      await tester.pump();
+      final original = tester
+          .widget<FocusableActionDetector>(
+            find.descendant(
+              of: poster,
+              matching: find.byType(FocusableActionDetector),
+            ),
+          )
+          .focusNode!;
+      original.requestFocus();
+      await tester.pumpAndSettle();
+      expect(_focusedMedia()?.id, 'item22');
+      expect(poster.hitTestable(), findsOneWidget);
+      final oldOffset = view.scroll.offset;
+
+      final navigator = Navigator.of(tester.element(poster));
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(
+            requestFocus: false,
+            builder: (_) => const Scaffold(
+              body: Focus(autofocus: true, child: Text('Playback')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Playback'), findsOneWidget);
+      view.updateLastPlayed('item22');
+      view.updateContinueWatching(true);
+      await tester.pump();
+      navigator.pop();
+      await tester.pump();
+      // Reproduce a relayout at the saved offset during the reverse transition.
+      view.scroll.jumpTo(oldOffset);
+      await tester.pumpAndSettle();
+
+      expect(view.first.hasPrimaryFocus, isTrue);
+      expect(_focusedMedia()?.id, 'item22');
+      expect(poster.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(_focusedMedia()?.id, 'item23');
+    },
+  );
 
   testWidgets(
     'series feature opens episodes instead of trying to play a series',

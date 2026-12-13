@@ -86,10 +86,7 @@ class _CacheRepository extends LibraryRepository {
   Stream<ContentKind> get catalogChanged => changes.stream;
 
   @override
-  Future<LibrarySnapshot> load({
-    bool forceRefresh = false,
-    bool refreshGuide = true,
-  }) async =>
+  Future<LibrarySnapshot> load({bool forceRefresh = false}) async =>
       LibrarySnapshot(
         channels: channels,
         categories: const [],

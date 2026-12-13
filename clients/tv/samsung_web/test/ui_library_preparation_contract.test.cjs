@@ -21,12 +21,23 @@ test('source load reports failed sections while preserving available content',as
   const statuses=[],calls=[],translations=[],view={request:0,screen:'home',busy:false,caps:{}};
   const byId=nodes(),catalog={source:{id:'fixture'},channels:[{id:'live'}],categories:[],preparation:{warnings:[{kind:'series',label:'Series'}]}};
   const env={Promise,view,byId,cancelPlayerZap(){},busy(value){view.busy=value;},status(value,isError){statuses.push({value,isError});},
-    sourceName:()=> 'Fixture',t(value,parameters){translations.push(value);return value.replace(/\{(\w+)\}/g,(match,key)=>parameters&&parameters[key]!=null?parameters[key]:match);},afterLoadingPaint:()=>Promise.resolve(),query(action){calls.push(action);return Promise.resolve(catalog);},
+    sourceName:()=> 'Fixture',t(value,parameters){translations.push(value);return value.replace(/\{(\w+)\}/g,(match,key)=>parameters&&parameters[key]!=null?parameters[key]:match);},afterLoadingPaint:()=>Promise.resolve(),
+    query(action,args){
+      calls.push(action);
+      if(action==='sources.load'){
+        assert.equal(args.id,'fixture');
+        assert.equal(args.deferBackgroundRefresh,true);
+        return Promise.resolve(catalog);
+      }
+      assert.equal(action,'sources.refresh');
+      assert.equal(args.sourceId,'fixture');
+      return Promise.resolve();
+    },
     cancelled:()=>Error('cancelled'),clearPlaybackPresentation(){},setCatalog(value){assert.equal(value,catalog);},showHome(){calls.push('home');view.screen='home';},
     report(error){throw error;}};
   vm.createContext(env);vm.runInContext(handlers,env);
   await env.loadSource({id:'fixture'});
-  assert.deepEqual(calls,['sources.load','home']);
+  assert.deepEqual(calls,['sources.load','home','sources.refresh']);
   assert.equal(statuses.some(row=>/Series/.test(row.value)),true,'the existing app status surface names the failed section');
   assert.equal(translations.includes('Series'),true,'section labels pass through the existing translator');
   assert.equal(statuses.some(row=>row.isError),false,'partial success is a warning, not a blocked-library error');

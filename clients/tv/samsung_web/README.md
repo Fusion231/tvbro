@@ -42,10 +42,12 @@ native file access and WebCrypto, and files are limited to 32 MiB.
 Version 0.1.35 downloads XMLTV to `wgt-private/tvbro_epg_v1` through the native
 Tizen Download API and reads at most 64 KiB at a time. The existing Dart parser
 consumes those reads; the worker's pinned pako inflater processes gzip without
-retaining its full decoded output. Limits match Android: 512 MiB downloaded and
-4 GiB of decoded work. Completed raw files survive restart, with at most eight
-cached feeds and a 768 MiB cache budget. Refreshing may temporarily retain the
-previous file and a new download together; disk-full failures retain the old one.
+retaining its full decoded output. The download uses available internal storage
+and keeps 96 MiB free for the catalogue and other app files. Completed raw files
+survive restart. Retention targets up to eight feeds and 128 MiB while keeping
+the current guide available. Refreshing may
+temporarily retain the previous file and a new download together. A failed
+download leaves the previous verified file available.
 Only a complete XMLTV document with valid gzip CRC/size can commit a replacement.
 Readers keep their previous file until they release it. Header inspection and
 native downloading retain provider admission, refusal handling and deadlines.
@@ -198,10 +200,9 @@ thirty seconds of continuously observed healthy progress restores its retry
 budget. Consecutive failures remain bounded, and provider refusals still gate
 reconnection. These paths are contract-tested, not physical-TV qualified.
 
-The disk adapter removes the old 32 MiB ceiling on native-capable Samsung
-TVs, including automatic M3U guides. Plain/gzip guides larger than 40 MiB, invalid
-XML/HTML responses, CRC errors, truncation, restart reuse and failed refresh
-rollback are covered by tests.
+The disk adapter handles large plain or gzip guides on TVs with enough storage,
+including automatic M3U guides. Tests cover invalid XML/HTML responses, CRC
+errors, truncation, restart reuse and failed refresh rollback.
 
 Fullscreen live playback accepts Samsung Channel Up/Down and Page Up/Down even
 when controls are visible. With controls hidden, Up selects the next channel
@@ -214,8 +215,22 @@ leaving playback cancel pending channel selections. Navigation wraps at either
 end and identifies channels by provider ID, including entries opened from
 history. The player uses an Android-style top title/live/clock row and bottom
 transport, direct audio/subtitle actions and a finite VOD progress bar. Left
-and Right reach every action even when translated labels wrap. Unsupported
-live seeking is hidden; DVR and PiP are not supplied by this adapter.
+and Right reach every action even when translated labels wrap. The live seek
+bar is shown when AVPlay reports a valid HLS DVR range. This range comes
+from the provider and seeking uses the current native connection. Clear MP4
+streams without custom headers or extra tracks can use the HTML5 player for
+fractional VOD rates. Adaptive quality uses AVPlay's advertised bitrates.
+
+The local recording library supports muxed, unencrypted HLS MPEG-TS and direct
+MPEG-TS on TVs with the browser streaming API. Manual and scheduled captures
+use one provider connection and play saved files through AVPlay. The TV and
+TVBro must remain open and awake for scheduled starts. Recurring schedules
+require Supporter, and a recording cannot start while another capture has
+reserved the connection. The app reserves 64 MiB for other TV operations,
+limits recordings to a combined 2 GiB and preserves a playable prefix after an
+interrupted capture. System IPTV PiP and display
+refresh-rate switching require platform APIs that Samsung's public TV web
+runtime does not expose.
 Loading and live buffering preserve hidden controls so consecutive arrow keys
 keep changing channels. Explicit OK/Info during a channel start remains effective
 after readiness; playback errors, a real pause and VOD completion can still

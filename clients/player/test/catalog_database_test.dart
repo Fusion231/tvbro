@@ -44,12 +44,69 @@ void main() {
     expect(await db.readMediaItems('source', ContentKind.series), isEmpty);
   });
 
+  test('v20 upgrade keeps ordered pages and literal Unicode matches', () async {
+    await db.replaceMediaLibrary('source', ContentKind.movie, [], [
+      for (var i = 0; i < 1100; i++)
+        MediaItem(
+          id: '$i',
+          title: i.isEven ? 'ŁÓDŹ_% $i' : 'Other',
+          kind: ContentKind.movie,
+        ),
+    ]);
+    await db.close();
+    final old = await databaseFactoryFfi.openDatabase(path);
+    await old.execute('DROP INDEX IF EXISTS idx_media_catalog_order');
+    await old.setVersion(20);
+    await old.close();
+    db = await AppDatabase.openAt(path);
+    final page = await db.readMediaItems(
+      'source', ContentKind.movie, limit: 3, offset: 1097,
+    );
+    expect(page.map((item) => item.id), ['1097', '1098', '1099']);
+    final matches = await db.searchMediaItems(
+      'source', ContentKind.movie, 'łódź_%', limit: 3, offset: 548,
+    );
+    expect(matches.map((item) => item.id), ['1096', '1098']);
+    await db.close();
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    final index = await raw.rawQuery('PRAGMA index_info(idx_media_catalog_order)');
+    await raw.close();
+    expect(index, isNotEmpty);
+  });
+
+  test('partial imports leave all requested sections pending', () async {
+    await db.requestCatalogRefresh('source');
+    await db.replaceLibrary('source', 'Source', [], []);
+    for (final kind in [ContentKind.movie, ContentKind.series]) {
+      await db.replaceMediaLibrary('source', kind, [], []);
+    }
+    for (final kind in [ContentKind.live, ContentKind.movie, ContentKind.series]) {
+      expect(await db.catalogRefreshPending('source', kind), isTrue);
+    }
+  });
+
+  test('source identity invalidation clears pending refresh flags', () async {
+    await db.migrateSourceCacheIdentity('source', 'Source', 'first');
+    await db.requestCatalogRefresh('source');
+
+    await db.migrateSourceCacheIdentity('source', 'Source', 'second');
+
+    for (final kind in [
+      ContentKind.live,
+      ContentKind.movie,
+      ContentKind.series,
+    ]) {
+      expect(await db.catalogRefreshPending('source', kind), isFalse);
+    }
+  });
+
   for (final kind in [
     ContentKind.live,
     ContentKind.movie,
     ContentKind.series,
   ]) {
     test('complete empty ${kind.name} catalog survives reopening', () async {
+      await db.requestCatalogRefresh('source');
       if (kind == ContentKind.live) {
         await db.replaceLibrary(
           'source',
@@ -68,14 +125,18 @@ void main() {
         );
       }
       final before = await db.lastCatalogSynced('source', kind);
+      expect(await db.catalogRefreshPending('source', kind), isFalse);
       expect(before, isNotNull);
       expect(
         DateTime.now().difference(before!),
         lessThan(const Duration(seconds: 5)),
       );
 
+      await db.requestCatalogRefresh('source');
       await db.close();
       db = await AppDatabase.openAt(path);
+      expect(await db.catalogRefreshPending('source', kind), isTrue);
+      expect(await db.catalogRefreshPending('other', kind), isFalse);
       expect(await db.lastCatalogSynced('source', kind), before);
       expect(await db.lastCatalogSynced('other', kind), isNull);
       if (kind != ContentKind.live) {

@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/l10n/app_localizations.dart';
 import 'package:iptvs/widgets/media_loading_dialog.dart';
 
 void main() {
   late Completer<String> request;
+  late LoadToken token;
   String? result;
   Object? error;
   var finished = false;
@@ -33,7 +35,8 @@ void main() {
                   result = await showMediaLoading(
                     context,
                     message: tr('Loading details…'),
-                    load: () {
+                    load: (loadToken) {
+                      token = loadToken;
                       if (synchronousFailure) throw StateError('failed');
                       return request.future;
                     },
@@ -92,6 +95,8 @@ void main() {
     ) async {
       await open(tester);
       await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      expect(token.isCancelled, isTrue);
       // Complete during the reverse transition, while the dialog is mounted.
       if (fail) {
         request.completeError(StateError('late failure'));
@@ -116,6 +121,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(finished, isTrue);
     expect(result, isNull);
+    expect(token.isCancelled, isTrue);
     request.complete('late series');
     await tester.pumpAndSettle();
     expect(find.text('Open series'), findsOneWidget);

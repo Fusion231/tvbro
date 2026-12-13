@@ -29,10 +29,10 @@ function route(url) {
   if(action==='get_series')return [{series_id:900,name:'Series',category_id:'series'}];
   if(action==='get_vod_info')return {info:{plot:largePlot??`Movie provider detail ${movieRevision}`}};
   if(action==='get_series_info')return {info:{plot:largePlot??'Series provider detail'},
-    seasons:[{season_number:1,name:'Season 1'}],episodes:{'1':[
+    seasons:[{season_number:1,name:'Season 1'},{season_number:2,name:'Season 2'}],episodes:{'1':[
       {id:901,title:'Pilot',episode_num:1},
       ...(episodeCount === 2 ? [{id:902,title:'New episode',episode_num:2}] : [])
-    ]}};
+    ],'2':[{id:2001,title:'Season 2 pilot',episode_num:1}]}};
   throw Error('Unexpected fixture action '+action);
 }
 function source(offline=false) {
@@ -124,6 +124,15 @@ async function main() {
     const updatedSeasons=await original.invoke('mediaItems',{kind:'season',parent:updatedSeries});
     const updatedPage=await original.invoke('mediaItemsPage',{kind:'episode',parent:updatedSeasons[0],page:1});
     assert.deepEqual(updatedPage.items.map(item=>item.title),['Pilot','New episode']);
+    const rootRequestsBeforePlayback=requests.filter(value=>new URL(value).searchParams.get('action')==='get_series').length;
+    const crossSeason=await original.invoke('playbackEpisodes',{item:updatedPage.items[1],parent:updatedSeasons[0]});
+    assert.equal(crossSeason.previous.id,'901');
+    assert.equal(crossSeason.next.id,'2001','the last cached episode advances to the first episode of the next season');
+    const reverseSeason=await original.invoke('playbackEpisodes',{item:{id:'2001',title:'Season 2 pilot',kind:'episode',parentId:updatedSeasons[1].id},parent:updatedSeasons[1]});
+    assert.equal(reverseSeason.previous.id,'902','the first episode of a season returns to the preceding season');
+    assert.equal(reverseSeason.next,null);
+    assert.equal(requests.filter(value=>new URL(value).searchParams.get('action')==='get_series').length,rootRequestsBeforePlayback,
+      'episode lookahead uses the cached series season list instead of refreshing provider roots');
 
     const saved=await exportParts(original),before=sourceRequestCount();
     const invalid={manifest:JSON.parse(JSON.stringify(saved.manifest)),parts:saved.parts.map(part=>({...part,

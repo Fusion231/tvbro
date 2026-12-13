@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const names = ['pagedEditor','organizationCopy','editOrganizedChannel','saveOrganization','sourceSettings',
   'epgMapping','searchProgrammes','playerSettings','editorContext','openCategoryVisibility',
   'chooseBackupPath','backupFlow','confirmBackupImport','renderSettings','settingRow','settingsGroup',
-  'focusSetting','move','connectionHelp','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','loadSource','hostedHttpSource','focusSetupRecovery'];
+  'focusSetting','move','connectionHelp','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','loadSource','hostedHttpSource','focusSetupRecovery','playbackRateOptions','playerQualityOptions'];
 const handlers = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body
   .filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
@@ -158,7 +158,7 @@ test('Settings returns from the Back button to the same row on LTR and RTL remot
   const settings=env.byId('settings-list');
   root.appendChild(back); root.appendChild(settings);
   env.document={activeElement:null};
-  env.moveSeries=env.moveDetails=env.moveGuideRow=()=>false;
+  env.moveSeries=env.moveDetails=env.moveGuideRow=env.moveLiveChannelList=env.moveHomeHistory=()=>false;
   env.renderSettings({fields:[]});
   const language=settings.querySelectorAll('[data-setting-key]').find(node=>node.getAttribute('data-setting-key')==='language');
   for (const [lang, toHeader, toRows] of [['en',37,39],['ar',39,37]]) {
@@ -244,9 +244,9 @@ test('programme search requests only 40 cached results and ignores results after
   assert.equal(record.body.children.at(-1).children.length,0);
 });
 
-test('playback menus select native speed and AVPlay display mode',()=>{
+test('playback menus select native speed and AVPlay display mode',async()=>{
   const kit=harness();kit.env.playerSettings();const list=kit.dialogs[0].body.firstChild;
-  list.children.find(node=>node.textContent==='Playback speed').click();assert.equal(kit.calls.at(-1)[3],2);
+  await list.children.find(node=>node.textContent==='Playback speed').click();assert.equal(kit.calls.at(-1)[3],2);
   list.children.find(node=>node.textContent==='Aspect ratio').click();assert.equal(kit.calls.at(-1)[3],'fill');
 });
 

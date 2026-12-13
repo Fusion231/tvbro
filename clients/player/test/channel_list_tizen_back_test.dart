@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
@@ -20,9 +21,15 @@ void main() {
   late AppDatabase db;
 
   setUp(() async {
-    tempDir = Directory.systemTemp.createTempSync('iptvs_tizen_back_test');
-    db = await AppDatabase.openAt('${tempDir.path}/iptv.db');
     FlutterSecureStorage.setMockInitialValues({});
+    tempDir = Directory.systemTemp.createTempSync('iptvs_tizen_back_test');
+    final path = '${tempDir.path}/iptv.db';
+    await (await AppDatabase.openAt(path)).close();
+    final old = await databaseFactoryFfi.openDatabase(path);
+    await old.execute('DROP TABLE legacy_favorites_access');
+    await old.setVersion(19);
+    await old.close();
+    db = await AppDatabase.openAt(path);
   });
 
   tearDown(() async {

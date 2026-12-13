@@ -751,6 +751,45 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('Back waits for a confirmed profile switch to finish', (
+    tester,
+  ) async {
+    final selection = Completer<void>();
+    sync.pendingSelection = selection.future;
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(body: Text('Library')),
+      ),
+    );
+    unawaited(
+      navigator.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) => ProfilePickScreen(db: db, store: store, sync: sync),
+        ),
+      ),
+    );
+    await settle(tester);
+    await tester.tap(find.text('Kids'));
+    await settle(tester);
+    await tester.tap(find.text('Switch profile'));
+    await settle(tester);
+    expect(sync.profileSelections, 1);
+
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(ProfilePickScreen), findsOneWidget);
+    expect(find.text('Library'), findsNothing);
+
+    selection.complete();
+    await settle(tester);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.text('Library'), findsOneWidget);
+    await finish(tester);
+  });
+
   testWidgets('a definitive unpair does not restore a cached cloud profile', (
     tester,
   ) async {
@@ -803,6 +842,7 @@ class _RecoverySync extends CloudSync {
   Object? listError;
   Future<List<CloudProfile>>? pendingProfiles;
   Future<String?>? pendingActiveId;
+  Future<void>? pendingSelection;
   int pairingCalls = 0;
   int listCalls = 0;
   int activeLookups = 0;
@@ -843,6 +883,7 @@ class _RecoverySync extends CloudSync {
   @override
   Future<void> setProfile(String profileId) async {
     profileSelections++;
+    await pendingSelection;
     throw StateError('The active profile must not be selected remotely');
   }
 

@@ -27,12 +27,7 @@ enum BufferPreset {
 
   /// The deepest cushion, for a link that stalls even on [high].
   ///
-  /// It is the one preset that also bounds the buffer in **bytes** on
-  /// ExoPlayer (`ExoBufferPolicy.Durations.targetBufferBytes`): with
-  /// `prioritizeTimeOverSizeThresholds` left on, a two-minute ceiling is
-  /// bounded only by duration x bitrate, which on a 20 Mbps channel is far
-  /// more memory than a 2 GiB TV box has to spare. See docs/player.md
-  /// "Buffer presets".
+  /// All ExoPlayer presets also stop at the device byte limit.
   max;
 
   /// The value stored in `SourceConfig.settings['bufferPreset']` and sent to

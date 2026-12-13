@@ -1398,12 +1398,14 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
     if (db != null && config.kind != SourceKind.demo) {
       final result = await Navigator.of(context).push<({String? warning})>(
         MaterialPageRoute(
-          builder: (_) => HomeShell(db: db, store: widget.store, setupSource: config),
+          builder: (_) =>
+              HomeShell(db: db, store: widget.store, setupSource: config),
         ),
       );
       if (!mounted) return false;
       if (result == null) {
-        final field = _specs(config.kind).firstWhere((spec) => _urlFieldKeys.contains(spec.key));
+        final field = _specs(config.kind)
+            .firstWhere((spec) => _urlFieldKeys.contains(spec.key));
         setState(() {
           _fieldErrors = {
             field.key: tr('Could not load the playlist. Check the address.'),
@@ -1516,7 +1518,10 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
       ],
       for (final spec in specs)
         if (!widget.onboarding || spec.required)
-          _buildField(spec, showPaste: _tabbedSetup && spec.key == 'playlistUrl'),
+          _buildField(
+            spec,
+            showPaste: _tabbedSetup && spec.key == 'playlistUrl',
+          ),
       if (widget.onboarding && specs.any((spec) => !spec.required)) ...[
         const SizedBox(height: 12),
         OutlinedButton.icon(
@@ -1728,106 +1733,105 @@ class _EditSourceScreenState extends State<EditSourceScreen> {
         ),
       );
 
-  Widget _setupLayout(List<Widget> form) =>
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final manual = LocalSetupCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!_tabbedSetup) ...[
-                  Text(
-                    tr(
-                      isTelevision
-                          ? 'Enter with your remote'
-                          : 'Enter on this device',
-                    ),
-                    style: const TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                ...form,
-              ],
-            ),
-          );
-          final remote = LocalSetupCard(
-            child: LocalSetupPanel(
-              existing: widget.existing,
-              store: widget.store,
-              renewCode: !_tabbedSetup || _showQr,
-              createsLocalProfile: widget.onSetupSaved != null,
-              phoneLayout:
-                  _tabbedSetup && MediaQuery.sizeOf(context).shortestSide < 600,
-              onSave: _saveFromBrowser,
-              onSaved: () => Navigator.of(context).pop(true),
-            ),
-          );
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: _tabbedSetup
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SegmentedButton<bool>(
-                        showSelectedIcon: false,
-                        style: SegmentedButton.styleFrom(
-                          backgroundColor: AppAppearance.surface,
-                          foregroundColor: AppColors.textLo,
-                          selectedBackgroundColor: AppAppearance.focusFill,
-                          selectedForegroundColor: AppColors.textHi,
-                          side: const BorderSide(color: AppAppearance.line),
-                          shape: const RoundedRectangleBorder(
-                            borderRadius: BorderRadius.all(
-                              Radius.circular(AppAppearance.radius),
-                            ),
-                          ),
-                        ),
-                        segments: [
-                          ButtonSegment(
-                            value: true,
-                            icon: const Icon(Icons.qr_code),
-                            label: Text(tr('QR code')),
-                          ),
-                          ButtonSegment(
-                            value: false,
-                            icon: const Icon(Icons.edit_outlined),
-                            label: Text(tr('Add manually')),
-                          ),
-                        ],
-                        selected: {_showQr},
-                        onSelectionChanged: _saving
-                            ? null
-                            : (selection) =>
-                                  setState(() => _showQr = selection.single),
-                      ),
-                      const SizedBox(height: 16),
-                      Visibility(
-                        visible: _showQr,
-                        maintainState: true,
-                        child: remote,
-                      ),
-                      if (!_showQr) manual,
-                    ],
-                  )
-                : constraints.maxWidth >= 740
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: manual),
-                      const SizedBox(width: 16),
-                      Expanded(child: remote),
-                    ],
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [manual, const SizedBox(height: 16), remote],
-                  ),
-          );
-        },
+  Widget _setupLayout(List<Widget> form) => LayoutBuilder(
+    builder: (context, constraints) {
+      final manual = LocalSetupCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!_tabbedSetup) ...[
+              Text(
+                tr(
+                  isTelevision
+                      ? 'Enter with your remote'
+                      : 'Enter on this device',
+                ),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            ...form,
+          ],
+        ),
       );
+      final remote = LocalSetupCard(
+        child: LocalSetupPanel(
+          existing: widget.existing,
+          store: widget.store,
+          renewCode: !_tabbedSetup || _showQr,
+          createsLocalProfile: widget.onSetupSaved != null,
+          phoneLayout:
+              _tabbedSetup && MediaQuery.sizeOf(context).shortestSide < 600,
+          onSave: _saveFromBrowser,
+          onSaved: () => Navigator.of(context).pop(true),
+        ),
+      );
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: _tabbedSetup
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      backgroundColor: AppAppearance.surface,
+                      foregroundColor: AppColors.textLo,
+                      selectedBackgroundColor: AppAppearance.focusFill,
+                      selectedForegroundColor: AppColors.textHi,
+                      side: const BorderSide(color: AppAppearance.line),
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: BorderRadius.all(
+                          Radius.circular(AppAppearance.radius),
+                        ),
+                      ),
+                    ),
+                    segments: [
+                      ButtonSegment(
+                        value: true,
+                        icon: const Icon(Icons.qr_code),
+                        label: Text(tr('QR code')),
+                      ),
+                      ButtonSegment(
+                        value: false,
+                        icon: const Icon(Icons.edit_outlined),
+                        label: Text(tr('Add manually')),
+                      ),
+                    ],
+                    selected: {_showQr},
+                    onSelectionChanged: _saving
+                        ? null
+                        : (selection) =>
+                              setState(() => _showQr = selection.single),
+                  ),
+                  const SizedBox(height: 16),
+                  Visibility(
+                    visible: _showQr,
+                    maintainState: true,
+                    child: remote,
+                  ),
+                  if (!_showQr) manual,
+                ],
+              )
+            : constraints.maxWidth >= 740
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: manual),
+                  const SizedBox(width: 16),
+                  Expanded(child: remote),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [manual, const SizedBox(height: 16), remote],
+              ),
+      );
+    },
+  );
 }
 
 class MetadataSettingsScreen extends StatefulWidget {

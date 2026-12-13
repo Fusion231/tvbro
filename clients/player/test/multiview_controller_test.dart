@@ -53,6 +53,7 @@ void main() {
     required Future<StreamInfo> Function(Channel) resolve,
     Future<StreamInfo> Function(MediaItem)? resolveMedia,
     Future<bool> Function()? hasAccess,
+    Future<bool> Function(int)? confirmStreamLimit,
     Duration openTimeout = const Duration(seconds: 10),
     void Function(_FakePlayer player)? configurePlayer,
   }) => MultiViewController(
@@ -60,6 +61,7 @@ void main() {
     resolveMedia: resolveMedia,
     hasAccess: hasAccess ?? () async => true,
     providerStreamGate: gate,
+    confirmStreamLimit: confirmStreamLimit,
     now: () => now,
     openTimeout: openTimeout,
     createPlayer: () {
@@ -242,6 +244,42 @@ void main() {
     expect(result.status, MultiViewOpenStatus.accessDenied);
     expect(resolves, 0);
     expect(players, isEmpty);
+  });
+
+  test('a recording also counts when opening the first pane', () async {
+    final stream = _firstStream.withProviderAccount(
+      const ProviderStreamAccount(id: 'provider', maximumStreams: 1),
+    );
+    gate.reserve(stream, owner: Object());
+    final multi = controller(
+      resolve: (_) async => stream,
+      confirmStreamLimit: (_) async => false,
+    );
+    addTearDown(multi.close);
+    expect((await multi.open(0, _first)).status, MultiViewOpenStatus.cancelled);
+    expect(players, isEmpty);
+    expect(gate.activeStreams('provider'), 1);
+  });
+
+  test('declining the stream limit warning keeps the first player running', () async {
+    final warnings = <int>[];
+    final multi = controller(
+      resolve: (channel) async => channel == _first
+          ? _firstStream.withProviderAccount(
+              const ProviderStreamAccount(id: 'provider', maximumStreams: 1),
+            )
+          : _secondStream,
+      confirmStreamLimit: (limit) async {
+        warnings.add(limit);
+        return false;
+      },
+    );
+    addTearDown(multi.close);
+    expect((await multi.open(0, _first)).opened, isTrue);
+    expect((await multi.open(1, _second)).status, MultiViewOpenStatus.cancelled);
+    expect(warnings, [1]);
+    expect(players.single.disposals, 0);
+    expect(gate.activeStreams('provider'), 1);
   });
 
   test(
@@ -522,8 +560,48 @@ void main() {
     },
   );
 
+  test('repeat close keeps a reservation until disposal', () async {
+    final multi = controller(
+      resolve: (channel) async =>
+          channel == _first ? _firstStream : _secondStream,
+    );
+    addTearDown(multi.close);
+    await multi.open(0, _first);
+    await multi.open(1, _second);
+    final dispose = Completer<void>();
+    players.last.disposalPending = dispose.future;
+    final closing = multi.closeSlot(1);
+    try {
+      await multi.closeSlot(1);
+      expect(gate.activeStreams('provider'), 2);
+    } finally {
+      dispose.complete();
+      await closing;
+    }
+    expect(gate.activeStreams('provider'), 1);
+  });
+
+  test('library return has a deadline without releasing quota', () async {
+    final multi = controller(resolve: (_) async => _firstStream);
+    await multi.open(0, _first);
+    final disposal = Completer<void>();
+    players.single.disposalPending = disposal.future;
+    try {
+      expect(await multi.closeForLibraryReturn(), isFalse);
+      expect(gate.activeStreams('provider'), 1);
+    } finally {
+      disposal.complete();
+      await Future<void>.delayed(Duration.zero);
+      multi.dispose();
+    }
+    expect(gate.activeStreams('provider'), 0);
+  });
+
   test('an open timeout releases only the failed second reservation', () async {
     final owned = <_FakePlayer>[];
+    final open = Completer<void>();
+    final disposalStarted = Completer<void>();
+    final disposal = Completer<void>();
     final multi = MultiViewController(
       resolve: (channel) async =>
           channel.id == _first.id ? _firstStream : _secondStream,
@@ -533,7 +611,9 @@ void main() {
       createPlayer: () {
         final player = _FakePlayer(operations);
         if (owned.isNotEmpty) {
-          player.openPending = Completer<void>().future;
+          player.openPending = open.future;
+          player.disposalStarted = disposalStarted;
+          player.disposalPending = disposal.future;
         }
         owned.add(player);
         return Player(platformPlayer: player);
@@ -544,12 +624,22 @@ void main() {
     addTearDown(multi.close);
     await multi.open(0, _first);
 
-    final result = await multi.open(1, _second);
+    final opening = multi.open(1, _second);
+    try {
+      await disposalStarted.future;
+      expect(multi.opening, isTrue);
+      open.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(gate.activeStreams('provider'), 2);
+    } finally {
+      disposal.complete();
+    }
+    final result = await opening;
 
     expect(result.status, MultiViewOpenStatus.timeout);
     expect(multi.channelAt(0), same(_first));
     expect(multi.channelAt(1), isNull);
-    expect(multi.opening, isTrue);
+    expect(multi.opening, isFalse);
     expect(owned.first.disposals, 0);
     expect(gate.activeStreams('provider'), 1);
   });
@@ -1032,6 +1122,7 @@ class _FakePlayer extends PlatformPlayer {
   Future<void>? openPending;
   Future<void>? volumePending;
   Future<void>? disposalPending;
+  Completer<void>? disposalStarted;
 
   void emitError(String message) => errorController.add(message);
 
@@ -1072,6 +1163,7 @@ class _FakePlayer extends PlatformPlayer {
   @override
   Future<void> dispose() async {
     disposals++;
+    disposalStarted?.complete();
     await disposalPending;
     await super.dispose();
   }

@@ -100,9 +100,11 @@ class LibraryHomeView extends StatelessWidget {
         final wide = isWideLayout(size) || size.width >= 700;
         final shortTv = isTelevision && constraints.maxHeight < 500;
         final padding = isTelevision
-            ? EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: (constraints.maxHeight * 0.035).clamp(10.0, 28.0),
+            ? EdgeInsets.fromLTRB(
+                12,
+                constraints.maxHeight < 380 ? 16 : 30,
+                12,
+                (constraints.maxHeight * 0.035).clamp(10.0, 28.0),
               )
             : EdgeInsets.all(wide && size.width >= 900 ? 36 : 16);
         final tileHeight = isTelevision
@@ -161,12 +163,13 @@ class LibraryHomeView extends StatelessWidget {
             ),
         ];
 
-        return SingleChildScrollView(
+        final content = SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
             child: Padding(
               padding: padding,
-              child: Center(
+              child: Align(
+                alignment: isTelevision ? Alignment.topCenter : Alignment.center,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxWidth: isTelevision ? double.infinity : 1440,
@@ -181,6 +184,8 @@ class LibraryHomeView extends StatelessWidget {
                           Expanded(
                             child: Text(
                               tr('What would you like to watch?'),
+                              maxLines: wide ? 1 : null,
+                              overflow: wide ? TextOverflow.ellipsis : null,
                               style: TextStyle(
                                 color: AppColors.textHi,
                                 fontSize: wide && size.width >= 900 && !shortTv
@@ -191,6 +196,14 @@ class LibraryHomeView extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (wide && status != null)
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * 0.30,
+                                maxHeight: 26,
+                              ),
+                              child: status,
+                            ),
                           ?networkStatus,
                         ],
                       ),
@@ -217,7 +230,6 @@ class LibraryHomeView extends StatelessWidget {
                                 ],
                               ),
                       ),
-                      ?status,
                       if (recentlyWatched != null) ...[
                         SizedBox(height: shortTv ? 12 : 24),
                         recentlyWatched!,
@@ -228,6 +240,18 @@ class LibraryHomeView extends StatelessWidget {
               ),
             ),
           ),
+        );
+        if (wide || status == null) return content;
+        return Stack(
+          children: [
+            content,
+            PositionedDirectional(
+              bottom: 8,
+              start: 8,
+              end: 8,
+              child: Center(child: status),
+            ),
+          ],
         );
       },
     );
@@ -316,6 +340,51 @@ class LibraryHomeView extends StatelessWidget {
       ),
     );
   }
+}
+
+class HomeRefreshBadge extends StatelessWidget {
+  const HomeRefreshBadge(this.message, {super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('home-refresh-status'),
+        constraints: const BoxConstraints(maxWidth: 232),
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: BoxDecoration(
+          color: AppAppearance.surface,
+          border: Border.all(color: AppAppearance.line),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox.square(
+              dimension: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.accent,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: AppColors.textHi),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class HomeNetworkStatus extends StatelessWidget {

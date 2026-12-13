@@ -19,6 +19,7 @@ import 'dvr_retry.dart';
 import 'hls_playlist.dart';
 import 'mpeg_ts_segmenter.dart';
 import 'ts_segment_worker.dart';
+import 'windows_disk_space.dart';
 
 export 'dvr_models.dart';
 export 'dvr_retry.dart';
@@ -57,6 +58,7 @@ class DvrService extends ChangeNotifier {
     DvrSettings settings = const DvrSettings(),
     HttpClient Function()? httpClientFactory,
     DvrRetryPolicy retryPolicy = const DvrRetryPolicy(),
+    Future<int?> Function(Directory directory)? availableDiskBytes,
     // Public parameter names differ from the private backing fields.
     // ignore: prefer_initializing_formals
   }) : _directory = directory,
@@ -64,17 +66,21 @@ class DvrService extends ChangeNotifier {
        _settings = settings,
        // ignore: prefer_initializing_formals
        _retryPolicy = retryPolicy,
-       _httpClientFactory = httpClientFactory ?? HttpClient.new;
+       _httpClientFactory = httpClientFactory ?? HttpClient.new,
+       _availableDiskBytes = availableDiskBytes ?? _platformAvailableDiskBytes;
 
   DvrService._()
     : _directory = null,
       _settings = const DvrSettings(),
       _retryPolicy = const DvrRetryPolicy(),
-      _httpClientFactory = HttpClient.new;
+      _httpClientFactory = HttpClient.new,
+      _availableDiskBytes = _platformAvailableDiskBytes;
 
   static final DvrService instance = DvrService._();
   static const _foreground = MethodChannel('tvbro/dvr_capture');
+  static const _diskSpaceReserveBytes = 64 * 1024 * 1024;
   final HttpClient Function() _httpClientFactory;
+  final Future<int?> Function(Directory directory) _availableDiskBytes;
   final DvrRetryPolicy _retryPolicy;
   Directory? _directory;
   late Directory _buffersDirectory;
@@ -116,6 +122,45 @@ class DvrService extends ChangeNotifier {
   Future<void> ensureInitialized() {
     if (_closed) throw const DvrException('Local recording storage is closed.');
     return _initializing ??= _initialize();
+  }
+
+  Future<void> _ensureDiskSpace(
+    Directory directory, {
+    int additionalBytes = 0,
+    String errorMessage =
+        'Local storage could not be written. Check available disk space.',
+  }) async {
+    final free = await _availableDiskBytes(directory);
+    if (free != null &&
+        free < _diskSpaceReserveBytes + max(0, additionalBytes)) {
+      throw DvrException(errorMessage);
+    }
+  }
+
+  Future<void> _checkCaptureForecast(_Capture capture) async {
+    final expectedDuration = capture.expectedDuration;
+    if (expectedDuration == null || capture.recording == null) {
+      await _ensureDiskSpace(capture.directory);
+      return;
+    }
+    final bitrate = capture._selectedBandwidth;
+    if (bitrate == null || bitrate <= 0) return;
+    final bufferDuration = Duration(
+      microseconds: min(
+        expectedDuration.inMicroseconds,
+        _settings.maxBufferDuration.inMicroseconds,
+      ),
+    );
+    final bufferBytes = min(
+      _settings.maxBufferBytes,
+      _estimateDvrBytes(bitrate, bufferDuration),
+    );
+    final additionalBufferBytes = max(0, bufferBytes - capture._diskBytes);
+    final recordingBytes = _estimateDvrBytes(bitrate, expectedDuration);
+    await _ensureDiskSpace(
+      capture.directory,
+      additionalBytes: additionalBufferBytes + recordingBytes,
+    );
   }
 
   Future<void> _initialize() async {
@@ -188,6 +233,7 @@ class DvrService extends ChangeNotifier {
     required String channelName,
     String? sourceId,
     String? channelId,
+    String qualityPreference = 'auto',
     Future<StreamInfo> Function()? resolveAgain,
   }) {
     final generation = ++_viewerGeneration;
@@ -221,6 +267,7 @@ class DvrService extends ChangeNotifier {
         channelName: channelName,
         sourceId: sourceId,
         channelId: channelId,
+        qualityPreference: qualityPreference,
         resolveAgain: resolveAgain,
       );
       capture.viewer = true;
@@ -322,9 +369,14 @@ class DvrService extends ChangeNotifier {
     bool includeBuffered = false,
     String? scheduleId,
     Future<StreamInfo> Function()? resolveAgain,
+    Duration? expectedDuration,
+    String qualityPreference = 'auto',
   }) => _queue(() async {
     await ensureInitialized();
     _validateStream(stream);
+    if (expectedDuration != null && expectedDuration <= Duration.zero) {
+      throw const DvrException('Choose a valid recording duration.');
+    }
     if (activeRecording != null) {
       throw const DvrException(
         'A recording is already running on this device.',
@@ -335,6 +387,7 @@ class DvrService extends ChangeNotifier {
         'Recording storage is full. Delete a saved recording first.',
       );
     }
+    await _ensureDiskSpace(_recordingsDirectory);
     final id = _randomId();
     final directory = Directory(p.join(_recordingsDirectory.path, id));
     await directory.create();
@@ -408,9 +461,17 @@ class DvrService extends ChangeNotifier {
         channelName: channelName,
         sourceId: sourceId,
         channelId: channelId,
+        qualityPreference: qualityPreference,
+        expectedDuration: expectedDuration,
         resolveAgain: resolveAgain,
       );
+      capture.qualityPreference = qualityPreference;
+      capture.expectedDuration = expectedDuration;
       if (resolveAgain != null) capture.resolveAgain = resolveAgain;
+      capture.recording = sink;
+      if (capture._selectedBandwidth != null) {
+        await _checkCaptureForecast(capture);
+      }
       // Used when the first Record action has just created its viewer buffer:
       // queue that complete startup prefix before attaching future segments.
       // Queueing all copies synchronously preserves order against the capture.
@@ -419,7 +480,6 @@ class DvrService extends ChangeNotifier {
                 .map((segment) => sink.append(segment, capture!.directory))
                 .toList()
           : <Future<void>>[];
-      capture.recording = sink;
       await Future.wait(startup);
       _publish();
       await duringStart(capture.ready.future);
@@ -427,6 +487,7 @@ class DvrService extends ChangeNotifier {
     } catch (error) {
       if (capture != null) {
         capture.recording = null;
+        capture.expectedDuration = null;
         if (!capture.viewer) await _releaseCapture(capture);
       }
       await sink.close(DvrRecordingStatus.failed, error: _safeError(error));
@@ -478,6 +539,7 @@ class DvrService extends ChangeNotifier {
         await owner.finished.future;
       }
       owner.recording = null;
+      owner.expectedDuration = null;
     }
     await sink.close(status, error: error);
     await _stopProtection(id);
@@ -535,16 +597,23 @@ class DvrService extends ChangeNotifier {
     required String channelName,
     String? sourceId,
     String? channelId,
+    String qualityPreference = 'auto',
+    Duration? expectedDuration,
     Future<StreamInfo> Function()? resolveAgain,
   }) async {
     _validateStream(stream);
     for (final capture in _captures.values) {
       if (capture.matches(stream, sourceId: sourceId, channelId: channelId) &&
           capture.isRunning) {
+        if (capture.recording == null) {
+          capture.qualityPreference = qualityPreference;
+          capture.expectedDuration = expectedDuration;
+        }
         capture.resolveAgain ??= resolveAgain;
         return capture;
       }
     }
+    await _ensureDiskSpace(_buffersDirectory);
     final id = _randomId();
     final directory = Directory(p.join(_buffersDirectory.path, id));
     await directory.create();
@@ -557,6 +626,8 @@ class DvrService extends ChangeNotifier {
       sourceId,
       channelId,
       _httpClientFactory(),
+      qualityPreference,
+      expectedDuration,
       resolveAgain,
     );
     _captures[id] = capture;
@@ -591,6 +662,7 @@ class DvrService extends ChangeNotifier {
     } catch (_) {
       DiagnosticsLog.instance.add('dvr', 'recording_finalize_storage_error');
     } finally {
+      capture.expectedDuration = null;
       if (!capture.viewer && capture.recording == null) {
         _captures.remove(capture.id);
         await capture.disposeFiles();
@@ -910,6 +982,8 @@ class _Capture {
     this.sourceId,
     this.channelId,
     this.client,
+    this.qualityPreference,
+    this.expectedDuration,
     this.resolveAgain,
   ) {
     client.connectionTimeout = const Duration(seconds: 12);
@@ -925,6 +999,8 @@ class _Capture {
   final String? sourceId;
   final String? channelId;
   HttpClient client;
+  String qualityPreference;
+  Duration? expectedDuration;
   Future<StreamInfo> Function()? resolveAgain;
   final Completer<void> ready = Completer<void>();
   final Completer<void> finished = Completer<void>();
@@ -944,6 +1020,9 @@ class _Capture {
   bool cancelled = false;
   int _diskBytes = 0;
   int _pendingBytes = 0;
+  int _lastSpaceCheckPendingBytes = 0;
+  DateTime _lastSpaceCheck = DateTime.fromMillisecondsSinceEpoch(0);
+  int? _selectedBandwidth;
   int _nextSequence = 0;
   int _nextAsset = 0;
   int _discontinuities = 0;
@@ -968,6 +1047,21 @@ class _Capture {
     reconnecting: _recoveryStarted != null,
     retryAttempt: _retryAttempt,
   );
+
+  Future<void> _checkDiskSpace(int additionalBytes, {bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastSpaceCheck) < const Duration(seconds: 10) &&
+        _pendingBytes - _lastSpaceCheckPendingBytes < 8 * 1024 * 1024) {
+      return;
+    }
+    await service._ensureDiskSpace(
+      directory,
+      additionalBytes: additionalBytes,
+    );
+    _lastSpaceCheck = now;
+    _lastSpaceCheckPendingBytes = _pendingBytes;
+  }
 
   bool matches(StreamInfo other, {String? sourceId, String? channelId}) {
     if (sourceId != null &&
@@ -1208,6 +1302,7 @@ class _Capture {
 
   Future<void> _writeTs(TsSegment ts) async {
     await _makeRoom(ts.bytes.length, end: _end + ts.duration);
+    await _checkDiskSpace(ts.bytes.length, force: true);
     final name = 'segment-$_nextSequence.ts';
     final file = File(p.join(directory.path, '$name.partial'));
     await file.writeAsBytes(ts.bytes, flush: true);
@@ -1221,7 +1316,12 @@ class _Capture {
   }
 
   Future<void> _hls(String body, Uri uri) async {
-    var playlist = HlsPlaylist.parse(body, uri);
+    var playlist = HlsPlaylist.parse(
+      body,
+      uri,
+      qualityPreference: qualityPreference,
+    );
+    var selectedBandwidth = playlist.variantBandwidth;
     var masterDepth = 0;
     while (playlist.variant != null) {
       if (++masterDepth > 3) {
@@ -1229,7 +1329,16 @@ class _Capture {
       }
       final opened = await _open(playlist.variant!);
       uri = opened.uri;
-      playlist = HlsPlaylist.parse(await _readPlaylist(opened.response), uri);
+      playlist = HlsPlaylist.parse(
+        await _readPlaylist(opened.response),
+        uri,
+        qualityPreference: qualityPreference,
+      );
+      selectedBandwidth = playlist.variantBandwidth ?? selectedBandwidth;
+    }
+    if (selectedBandwidth != null && selectedBandwidth > 0) {
+      _selectedBandwidth = selectedBandwidth;
+      await service._checkCaptureForecast(this);
     }
     if (_nextSequence > 0 &&
         playlist.targetDuration.inSeconds != _targetDurationSeconds) {
@@ -1323,7 +1432,11 @@ class _Capture {
       await _wait(Future<void>.delayed(delay));
       final opened = await _open(uri);
       uri = opened.uri;
-      playlist = HlsPlaylist.parse(await _readPlaylist(opened.response), uri);
+      playlist = HlsPlaylist.parse(
+        await _readPlaylist(opened.response),
+        uri,
+        qualityPreference: qualityPreference,
+      );
       if (playlist.targetDuration.inSeconds != _targetDurationSeconds) {
         throw const DvrException(
           'The provider changed its HLS target duration while recording.',
@@ -1573,6 +1686,7 @@ class _Capture {
           );
         }
         await _makeRoom(chunk.length);
+        await _checkDiskSpace(chunk.length, force: _pendingBytes == 0);
         await output.writeFrom(chunk);
         _pendingBytes += chunk.length;
       }
@@ -1631,6 +1745,7 @@ class _Capture {
         }
       }
     }
+    await _checkDiskSpace(additional);
   }
 
   Future<void> serve(HttpRequest request, List<String> path) async {
@@ -1898,6 +2013,10 @@ class _RecordingSink {
           'Recording storage is full. This recording was stopped; saved recordings were kept.',
         );
       }
+      await service._ensureDiskSpace(
+        directory,
+        additionalBytes: addedBytes,
+      );
       final copied = <File>[];
       final previous = value;
       final previousLength = segments.length;
@@ -2161,4 +2280,28 @@ Future<void> _durableCopy(File source, File destination) async {
   } finally {
     await output.close();
   }
+}
+
+Future<int?> _platformAvailableDiskBytes(Directory directory) async {
+  if (Platform.isAndroid) {
+    try {
+      return await DvrService._foreground.invokeMethod<int>('availableBytes');
+    } catch (_) {
+      return null;
+    }
+  }
+  if (Platform.isWindows) {
+    try {
+      return windowsAvailableDiskBytes(directory.path);
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+int _estimateDvrBytes(int bitrate, Duration duration) {
+  if (bitrate <= 0 || duration <= Duration.zero) return 0;
+  final estimated = bitrate / 8 * duration.inMicroseconds / 1000000 * 1.2;
+  return estimated.isFinite ? estimated.ceil() : 1 << 60;
 }

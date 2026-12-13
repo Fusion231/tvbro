@@ -16,6 +16,28 @@ video.m3u8
     expect(playlist.variant, base.resolve('video.m3u8'));
   });
 
+  test('applies the channel quality preference to HLS variants', () {
+    final playlist = HlsPlaylist.parse('''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080
+full-hd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+hd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+sd.m3u8
+''', base, qualityPreference: '720:2500000');
+    expect(playlist.variant, base.resolve('hd.m3u8'));
+  });
+
+  test('uses the lowest bandwidth when no HLS variant meets the limit', () {
+    final playlist = HlsPlaylist.parse('''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080
+low-bandwidth.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1280x720
+high-bandwidth.m3u8
+''', base, qualityPreference: '720:1000000');
+    expect(playlist.variant, base.resolve('low-bandwidth.m3u8'));
+  });
+
   test(
     'tracks byte ranges, discontinuities, AES IV and initialization map',
     () {

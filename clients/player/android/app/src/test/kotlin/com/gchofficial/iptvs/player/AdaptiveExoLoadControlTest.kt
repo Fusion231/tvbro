@@ -1,16 +1,46 @@
 package com.gchofficial.iptvs.player
 
 import androidx.media3.common.C
-import androidx.media3.common.Timeline
+import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
+import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AdaptiveExoLoadControlTest {
+    @Test
+    fun `a full allocator bounds every manual preset and permits recovery`() {
+        checkByteLimit(lowRam = false, mebibytes = 64)
+        checkByteLimit(lowRam = true, mebibytes = 32)
+    }
+
+    private fun checkByteLimit(lowRam: Boolean, mebibytes: Int) {
+        val control = AdaptiveExoLoadControl(BufferPreset.HIGH, adaptive = false, lowRam = lowRam)
+        control.onPrepared(PlayerId.UNSET)
+        val allocator = control.getAllocator(PlayerId.UNSET)
+        assertFalse(control.shouldStartPlayback(parameters(1_000)))
+        assertTrue(control.shouldContinueLoading(parameters(1_000)))
+        val allocations = List(mebibytes * 1024 * 1024 / allocator.individualAllocationLength) {
+            allocator.allocate()
+        }
+        try {
+            for (preset in BufferPreset.entries) {
+                control.setAdaptiveBuffer(false, preset, reset = true)
+                assertFalse(control.shouldContinueLoading(parameters(1_000)))
+                assertTrue(control.shouldStartPlayback(parameters(1_000)))
+            }
+            control.setAdaptiveBuffer(true, BufferPreset.NORMAL, reset = true)
+            assertTrue(control.shouldStartPlayback(parameters(1_000)))
+        } finally {
+            allocations.forEach { allocator.release(it) }
+            control.onReleased(PlayerId.UNSET)
+        }
+    }
+
     @Test
     fun `fullscreen can apply a different manual preset to the preview load control`() {
         val control = AdaptiveExoLoadControl(BufferPreset.NORMAL, adaptive = false)
@@ -30,13 +60,17 @@ class AdaptiveExoLoadControlTest {
         assertEquals(BufferPreset.NORMAL, control.effectivePreset())
     }
 
+    private val timeline = SinglePeriodTimeline(
+        C.TIME_UNSET, false, false, false, null, MediaItem.EMPTY,
+    )
+
     private fun parameters(
         bufferedMs: Long,
         rebuffering: Boolean = true,
         liveOffsetMs: Long = C.TIME_UNSET,
         speed: Float = 1f,
     ) = LoadControl.Parameters(
-        PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()), 0,
+        PlayerId.UNSET, timeline, MediaPeriodId(timeline.getUidOfPeriod(0)), 0,
         bufferedMs * 1_000, speed, true, rebuffering,
         if (liveOffsetMs == C.TIME_UNSET) C.TIME_UNSET else liveOffsetMs * 1_000,
         C.TIME_UNSET,

@@ -23,6 +23,18 @@ void main() {
     temp.deleteSync(recursive: true);
   });
 
+  test('re-upgrade keeps the original Favorites decision', () async {
+    await db.setFavorite('source', ContentKind.live, 'channel', true);
+    await db.close();
+    final older = await databaseFactoryFfi.openDatabase(path());
+    await older.setVersion(19);
+    await older.close();
+
+    db = await AppDatabase.openAt(path());
+    expect(db.hasLegacyFavoritesAccess, isFalse);
+    expect(await db.readFavoriteIds('source', ContentKind.live), {'channel'});
+  });
+
   test(
     'source migration preserves pending favorite additions and removals',
     () async {

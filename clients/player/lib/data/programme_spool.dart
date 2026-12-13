@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ReadBuffer, WriteBuffer;
+
 import '../sources/source.dart';
 import 'diagnostics_log.dart';
 
@@ -114,8 +116,10 @@ class ProgrammeSpool {
     final handle = await _file.open();
     try {
       final header = Uint8List(4);
-      while (true) {
-        if (await handle.readInto(header) != header.length) break;
+      for (var i = 0; i < batches; i++) {
+        if (await handle.readInto(header) != header.length) {
+          throw StateError('EPG spool truncated before batch $i');
+        }
         final length = header.buffer.asByteData().getUint32(0, Endian.little);
         final frame = await handle.read(length);
         if (frame.length != length) {
@@ -136,44 +140,69 @@ class ProgrammeSpool {
 
   static int _sequence = 0;
 
-  /// `[uint32 little-endian payload length][utf8 JSON payload]`.
-  ///
-  /// Length-prefixed so [read] can hand back one batch at a time without
-  /// scanning, and so a truncated file is detected rather than silently read as
-  /// a shorter guide.
+  // One binary index and one UTF-8 string per batch avoid parsing JSON on
+  // the UI isolate while the database transaction is open.
   static Uint8List _encodeFrame(List<Programme> batch) {
-    final payload = utf8.encode(
-      jsonEncode([
-        for (final p in batch)
-          // A flat list, not a map: the keys would be repeated once per
-          // programme, and a guide runs to six figures of them.
-          [
-            p.channelId,
-            p.start.millisecondsSinceEpoch,
-            p.stop.millisecondsSinceEpoch,
-            p.title,
-            p.description,
-          ],
-      ]),
-    );
-    final frame = Uint8List(4 + payload.length);
-    frame.buffer.asByteData().setUint32(0, payload.length, Endian.little);
-    frame.setRange(4, frame.length, payload);
-    return frame;
+    final buffer = WriteBuffer()
+      ..putUint32(0) // Frame size, filled in below.
+      ..putUint32(0); // UTF-8 size.
+    final text = StringBuffer(' '); // Preserve even a leading U+FEFF on decode.
+    for (final p in batch) {
+      buffer
+        ..putInt64(p.start.microsecondsSinceEpoch)
+        ..putUint8(p.start.isUtc ? 1 : 0)
+        ..putInt64(p.stop.microsecondsSinceEpoch)
+        ..putUint8(p.stop.isUtc ? 1 : 0)
+        ..putUint32(p.channelId.length)
+        ..putUint32(p.title.length)
+        ..putInt32(p.description?.length ?? -1);
+      text
+        ..write(p.channelId)
+        ..write(p.title)
+        ..write(p.description ?? '');
+    }
+    final payload = utf8.encode(text.toString());
+    buffer.putUint8List(payload);
+    final frame = buffer.done();
+    frame.setUint32(0, frame.lengthInBytes - 4, Endian.little);
+    frame.setUint32(4, payload.length, Endian.host);
+    return Uint8List.sublistView(frame);
   }
 
   static List<Programme> _decodeFrame(Uint8List frame) {
-    final rows = jsonDecode(utf8.decode(frame)) as List<dynamic>;
-    return [
-      for (final row in rows.cast<List<dynamic>>())
+    final size = ByteData.sublistView(frame).getUint32(0, Endian.host);
+    final split = frame.length - size;
+    final index = ReadBuffer(ByteData.sublistView(frame, 4, split));
+    final text = utf8.decode(Uint8List.sublistView(frame, split));
+    var offset = 1;
+    String take(int length) {
+      final start = offset;
+      offset += length;
+      return text.substring(start, offset);
+    }
+
+    DateTime time() => DateTime.fromMicrosecondsSinceEpoch(
+      index.getInt64(),
+      isUtc: index.getUint8() != 0,
+    );
+    final rows = <Programme>[];
+    while (index.hasRemaining) {
+      final start = time();
+      final stop = time();
+      final channelId = take(index.getUint32());
+      final title = take(index.getUint32());
+      final length = index.getInt32();
+      rows.add(
         Programme(
-          channelId: row[0] as String,
-          start: DateTime.fromMillisecondsSinceEpoch(row[1] as int),
-          stop: DateTime.fromMillisecondsSinceEpoch(row[2] as int),
-          title: row[3] as String,
-          description: row[4] as String?,
+          channelId: channelId,
+          start: start,
+          stop: stop,
+          title: title,
+          description: length < 0 ? null : take(length),
         ),
-    ];
+      );
+    }
+    return rows;
   }
 
   static Future<void> _deleteQuietly(File file) async {

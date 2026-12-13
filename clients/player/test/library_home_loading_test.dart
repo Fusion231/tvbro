@@ -30,6 +30,9 @@ class _HomeDatabase implements AppDatabase {
   final _cacheIdentities = <String, String>{};
 
   @override
+  bool hasLegacyFavoritesAccess = false;
+
+  @override
   Future<bool> migrateSourceCacheIdentity(
     String sourceId,
     String name,
@@ -418,6 +421,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('fullscreen playback defers reloading the hidden TV list', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    await openSection(tester, ContentKind.live);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    db.revision = 'refreshed';
+    repo.changes.add(ContentKind.live);
+    await tester.pump();
+    final readsDuringPlayback = db.channelReads;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+    expect(readsDuringPlayback, 1);
+    expect(db.channelReads, 2);
+    expect(find.text('refreshed Channel 0'), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a catalog change on Home is read when TV is first opened', (
     tester,
   ) async {
@@ -676,6 +702,7 @@ void main() {
     testWidgets(
       'Home Favorites plays its owner without loading Live, foreign=$foreign',
       (tester) async {
+        db.hasLegacyFavoritesAccess = true;
         final owner = foreign
             ? _HomeSource('foreign')
             : repo.source as _HomeSource;
@@ -716,6 +743,7 @@ void main() {
           );
           expect(player.sourceName, owner.name);
           expect(player.favoriteInitial, isTrue);
+          expect(player.hasLegacyFavoritesAccess, isTrue);
           expect(player.epgNow?.title, 'Saved programme');
           final zap = player.zap!;
           expect(zap.catalog.epgFor(zap.current).now?.title, 'Saved programme');

@@ -677,6 +677,13 @@ class PlayerScreen extends StatefulWidget {
   /// audio, decoder and buffer are never interrupted. Mutually exclusive with
   /// [existingPlayer] (that's the media_kit adoption used off Android).
   final bool adoptNativePreview;
+
+  /// A one-use read prepared by the adopted native live preview.
+  final Future<PlaybackPreferences?>? Function(
+    String sourceId,
+    String contentId,
+  )?
+  takePreviewPlaybackPreferences;
   final Object? providerStreamOwner;
 
   /// VOD resume context — where to persist playback positions and where to
@@ -704,6 +711,7 @@ class PlayerScreen extends StatefulWidget {
   final bool favoriteInitial;
   final Future<bool> Function(bool favorite, {required bool promptForSupporter})?
   onSetFavorite;
+  final bool hasLegacyFavoritesAccess;
 
   /// In-player live channel zapping. When non-null this route is on a live
   /// channel that can be changed **without leaving the player**, and the
@@ -779,6 +787,7 @@ class PlayerScreen extends StatefulWidget {
     this.existingPlayer,
     this.existingController,
     this.adoptNativePreview = false,
+    this.takePreviewPlaybackPreferences,
     this.providerStreamOwner,
     this.zap,
     this.playback,
@@ -789,6 +798,7 @@ class PlayerScreen extends StatefulWidget {
     this.resolveEpisode,
     this.favoriteInitial = false,
     this.onSetFavorite,
+    this.hasLegacyFavoritesAccess = false,
     this.resolveAgain,
     this.preferLinuxNative = false,
     this.preferWindowsEmbedded = false,
@@ -1177,6 +1187,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       if (promptForSupporter &&
           _usesWindowsNativeSurface &&
+          !widget.hasLegacyFavoritesAccess &&
           !await SupporterAccess.instance.allows(SupporterFeature.favorites)) {
         if (!mounted || zap?.playing != playing) return null;
         _favoriteOfferVisible = true;
@@ -1537,6 +1548,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         channelName: entry?.name ?? widget.dvrChannelName ?? _title,
         sourceId: entry?.sourceId ?? widget.dvrSourceId,
         channelId: entry?.channelId ?? widget.dvrChannelId,
+        qualityPreference: _preferences.quality,
         resolveAgain: resolveAgain,
       );
       if (!mounted || generation != _dvrGeneration) {
@@ -1669,6 +1681,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           channelId: entry?.channelId ?? widget.dvrChannelId,
           programmeTitle: _epgNow?.title,
           includeBuffered: newCapture,
+          qualityPreference: _preferences.quality,
           resolveAgain: _dvrResolveAgainFor(entry),
         );
         if (!mounted || generation != _dvrGeneration) return;
@@ -3837,8 +3850,12 @@ class _PlayerScreenState extends State<PlayerScreen>
             mounted &&
             _canFavorite &&
             favoriteAfterSupporter is bool &&
-            await requireSupporter(context, SupporterFeature.favorites)) {
-          await _writeFavorite(favoriteAfterSupporter, promptForSupporter: false);
+            (widget.hasLegacyFavoritesAccess ||
+                await requireSupporter(context, SupporterFeature.favorites))) {
+          await _writeFavorite(
+            favoriteAfterSupporter,
+            promptForSupporter: false,
+          );
         }
         // The aspect the user left the native overlay in. Persisted the same
         // way a change made on this side is, so the two surfaces cannot end up

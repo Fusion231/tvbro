@@ -67,6 +67,7 @@ class _CountingDatabase implements AppDatabase {
     String? categoryId,
     String? parentId,
     int? limit,
+    int offset = 0,
   }) {
     fullReads++;
     return delegate.readMediaItems(
@@ -75,6 +76,7 @@ class _CountingDatabase implements AppDatabase {
       categoryId: categoryId,
       parentId: parentId,
       limit: limit,
+      offset: offset,
     );
   }
 

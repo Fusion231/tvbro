@@ -6,6 +6,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
+import 'package:iptvs/data/local_profile_store.dart';
+import 'package:iptvs/data/metadata_config.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/home_shell.dart';
@@ -54,8 +57,11 @@ void main() {
     debugDisableNetworkChannelLogos = false;
   });
 
-  Future<void> showHome(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(360, 800);
+  Future<void> showHome(
+    WidgetTester tester, {
+    Size size = const Size(360, 800),
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -78,6 +84,104 @@ void main() {
   Future<void> finish(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  }
+
+  testWidgets('closing unchanged TV settings keeps the library and focus', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await showHome(tester, size: const Size(960, 540));
+    final library = tester.state(find.byType(ChannelListScreen));
+    final initialBuilds = store.config.builds;
+    final settings = find.descendant(
+      of: find.byTooltip('Settings'),
+      matching: find.byIcon(Icons.settings_outlined),
+    );
+    final focus = Focus.of(tester.element(settings));
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('app-settings-panel')), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(tester.state(find.byType(ChannelListScreen)), same(library));
+    expect(store.config.builds, initialBuilds);
+    expect(focus.hasPrimaryFocus, isTrue);
+    await finish(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('closing changed settings reloads the library configuration', (
+    tester,
+  ) async {
+    await showHome(tester);
+    final initialBuilds = store.config.builds;
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('app-settings-panel')), findsOneWidget);
+
+    await store.saveMetadataConfig(const MetadataConfig(autoEnrich: false));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(store.config.builds, initialBuilds + 1);
+    await finish(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a profile change reloads even with identical sources', (
+    tester,
+  ) async {
+    const profiles = LocalProfileStore();
+    final snapshot = ProfileSnapshot(
+      sourcesJson: [store.config.toJson()],
+      activeSourceId: store.config.id,
+    );
+    final first = await profiles.createProfile('Family', 0, snapshot: snapshot);
+    final next = await profiles.createProfile('Kids', 1, snapshot: snapshot);
+    await profiles.setActive(first.id);
+    await showHome(tester);
+    final initialBuilds = store.config.builds;
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('app-settings-panel')), findsOneWidget);
+
+    await profiles.setActive(next.id);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(store.config.builds, initialBuilds + 1);
+    expect(
+      tester
+          .widget<ChannelListScreen>(find.byType(ChannelListScreen))
+          .profileName,
+      'Kids',
+    );
+    await finish(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final readBeforeOpening in [true, false]) {
+    final stage = readBeforeOpening ? 'opening' : 'closing';
+    testWidgets('settings can reload after a read fails when $stage', (
+      tester,
+    ) async {
+      await showHome(tester);
+      final initialBuilds = store.config.builds;
+      store.failNextList = readBeforeOpening;
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('app-settings-panel')), findsOneWidget);
+
+      store.failNextList = !readBeforeOpening;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(store.config.builds, initialBuilds + 1);
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 
   testWidgets('short return preserves the open screen and library session', (
@@ -287,9 +391,16 @@ class _CachedConfig extends SourceConfig {
 
 class _CachedStore extends SourceStore {
   final config = _CachedConfig();
+  bool failNextList = false;
 
   @override
-  Future<List<SourceConfig>> list() async => [config];
+  Future<List<SourceConfig>> list() async {
+    if (failNextList) {
+      failNextList = false;
+      throw StateError('Source settings temporarily unavailable');
+    }
+    return [config];
+  }
 
   @override
   Future<String?> activeId() async => config.id;
@@ -331,6 +442,10 @@ class _CachedDatabase implements AppDatabase {
     String sourceId,
     ContentKind kind,
   ) async => DateTime.now();
+
+  @override
+  Future<bool> catalogRefreshPending(String sourceId, ContentKind kind) async =>
+      false;
 
   @override
   Stream<String> get epgChanged => const Stream.empty();

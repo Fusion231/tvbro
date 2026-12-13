@@ -693,6 +693,7 @@ class _Database implements AppDatabase {
     String? categoryId,
     String? parentId,
     int? limit,
+    int offset = 0,
   }) async {
     readLimits.add(limit);
     requestedCategoryIds.add(categoryId);
@@ -706,6 +707,7 @@ class _Database implements AppDatabase {
     ];
     return movies
         .where((item) => categoryId == null || item.categoryId == categoryId)
+        .skip(offset)
         .take(limit ?? movies.length)
         .toList();
   }

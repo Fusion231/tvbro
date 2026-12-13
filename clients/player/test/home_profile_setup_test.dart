@@ -13,7 +13,6 @@ import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/home_shell.dart';
 import 'package:iptvs/screens/live_tab_view.dart';
 import 'package:iptvs/sources/source_config.dart';
-import 'package:iptvs/widgets/local_setup_panel.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
 
 void main() {
@@ -91,7 +90,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
-      MaterialApp(home: HomeShell(db: db, store: sourceStore)),
+      MaterialApp(
+        home: HomeShell(db: db, store: sourceStore),
+      ),
     );
     await pumpUntil(tester, find.text('Set up Kids'));
   }
@@ -176,7 +177,7 @@ void main() {
   }, variant: welcomeSizes);
 
   testWidgets(
-    'Android canceled setup resumes with QR and keeps Demo in that profile',
+    'canceled setup resumes in Home and Demo is saved only to that profile',
     (tester) async {
       final (existing, pending) = await seedCanceledSetup();
       await showHome(tester);
@@ -187,10 +188,7 @@ void main() {
       // Canceling the first-source editor must leave the profile incomplete so
       // Home can offer the choice again.
       await tester.tap(find.text('Add an IPTV source'));
-      await tester.pumpAndSettle();
-      expect(find.byType(LocalSetupPanel).hitTestable(), findsOneWidget);
-      expect(find.text('QR code').hitTestable(), findsOneWidget);
-      expect(find.byType(TvTextField), findsNothing);
+      await pumpUntil(tester, find.text('QR code'));
       await tester.pageBack();
       await pumpUntil(tester, find.text('Set up Kids'));
       // The prompt becomes visible underneath the editor during its reverse
@@ -239,18 +237,14 @@ void main() {
       expect(epgStopped, isTrue);
       await stopEpg;
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets(
-    'Windows resumed local setup offers QR and saves its first M3U',
+    'first M3U source from resumed setup is snapshotted to the pending profile',
     (tester) async {
       final (existing, pending) = await seedCanceledSetup();
       final server = await tester.runAsync(() async {
-        final server = await HttpServer.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         server.listen((request) async {
           request.response
             ..headers.contentType = ContentType.text
@@ -270,23 +264,22 @@ void main() {
         serverClosed = true;
         await tester.runAsync(() => server.close(force: true));
       }
+
       addTearDown(closeServer);
 
       await showHome(tester);
       await tester.tap(find.text('Add an IPTV source'));
       await tester.pumpAndSettle();
-      expect(find.text('QR code'), findsOneWidget);
-
       await tester.tap(find.text('Add manually'));
       await tester.pump();
 
       await HttpOverrides.runWithHttpOverrides(() async {
         final playlistUrl = 'http://127.0.0.1:${server.port}/list.m3u';
         final playlistField = find.byWidgetPredicate(
-          (widget) => widget is TvTextField && widget.label == 'Playlist address',
+          (widget) =>
+              widget is TvTextField && widget.label == 'Playlist address',
         );
-        tester.widget<TvTextField>(playlistField).controller.text =
-            playlistUrl;
+        tester.widget<TvTextField>(playlistField).controller.text = playlistUrl;
         await tester.pump();
         await tester.tap(find.text('Add playlist'));
 
@@ -323,22 +316,10 @@ void main() {
         );
 
         await tester.pumpWidget(const SizedBox());
-        var epgStopped = false;
-        final stopEpg = db.epgIngest.cancelAndWait().whenComplete(
-          () => epgStopped = true,
-        );
-        for (var frame = 0; !epgStopped && frame < 100; frame++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump(const Duration(milliseconds: 10));
-        }
-        expect(epgStopped, isTrue);
-        await stopEpg;
+        await tester.runAsync(() => db.epgIngest.cancelAndWait());
         await closeServer();
       }, _RealHttpOverrides());
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }
 

@@ -35,7 +35,7 @@ async (page) => {
   await edit('#source-label','10k guide');
   await edit('#source-field-playlistUrl',origin+'/fixture/performance.m3u');
   const start = Date.now();
-  await activate('#connect-source'); await page.locator('#home-view').waitFor({state:'visible'});
+  await activate('#connect-source'); await page.locator('#home-view').waitFor({state:'visible',timeout:30000});
   const sourceLoadMs = Date.now()-start;
   const openStart = Date.now();
   await activate('#home-live'); await page.locator('#guide-grid .guide-channel').first().waitFor();

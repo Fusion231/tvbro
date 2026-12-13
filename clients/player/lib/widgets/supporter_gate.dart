@@ -297,8 +297,9 @@ class _SupporterGateState extends State<_SupporterGate> {
     if (_playPurchase) {
       final purchased = await showGooglePlaySupporter(
         context,
-        onPairAccount: () =>
-            CloudSyncScreen.ensureEmailConnected(context, sync),
+        onPairAccount: () async {
+          await CloudSyncScreen.ensureEmailConnected(context, sync);
+        },
       );
       if (purchased && mounted) await _refresh();
     }

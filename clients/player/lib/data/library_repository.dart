@@ -47,6 +47,7 @@ class MediaLibrarySnapshot {
   final DateTime? syncedAt;
   final int loadedPages;
   final int totalPages;
+  final int? nextCatalogOffset;
 
   const MediaLibrarySnapshot({
     required this.kind,
@@ -58,9 +59,10 @@ class MediaLibrarySnapshot {
     required this.syncedAt,
     this.loadedPages = 1,
     this.totalPages = 1,
+    this.nextCatalogOffset,
   });
 
-  bool get hasMore => loadedPages < totalPages;
+  bool get hasMore => nextCatalogOffset != null || loadedPages < totalPages;
 
   MediaLibrarySnapshot copyWith({List<MediaItem>? items}) =>
       MediaLibrarySnapshot(
@@ -73,6 +75,7 @@ class MediaLibrarySnapshot {
         syncedAt: syncedAt,
         loadedPages: loadedPages,
         totalPages: totalPages,
+        nextCatalogOffset: nextCatalogOffset,
       );
 }
 
@@ -115,8 +118,11 @@ class LibraryRepository {
   ValueListenable<M3uSeriesBackfillStatus?> get m3uSeriesBackfill =>
       _m3uSeriesBackfill;
 
-  /// EPG is re-fetched if older than this (or on a forced refresh).
+  /// The normal six-hour interval is shortened for guides about to run out.
   static const _epgMaxAge = Duration(hours: 6);
+  static const _epgLead = Duration(minutes: 30);
+  DateTime? _coverageSync;
+  DateTime? _firstGuideEnd;
   static const _initialMediaPages = 1;
   static const _mediaPagesPerLoad = 3;
   static const _fallbackCategoryPages = 1;
@@ -180,12 +186,21 @@ class LibraryRepository {
     var delay = catalogMaxAge;
     for (final kind in _catalogKinds) {
       final last = await db.lastCatalogSynced(source.id, kind);
-      if (last == null) return Duration.zero;
-      final remaining = last.add(catalogMaxAge).difference(_now());
+      final remaining = await _catalogKindDelay(kind, last);
       if (remaining <= Duration.zero) return Duration.zero;
       if (remaining < delay) delay = remaining;
     }
     return delay;
+  }
+
+  Future<Duration> _catalogKindDelay(ContentKind kind, DateTime? last) async {
+    if (last == null) return Duration.zero;
+    final remaining = last.add(catalogMaxAge).difference(_now());
+    if (remaining <= Duration.zero ||
+        await db.catalogRefreshPending(source.id, kind)) {
+      return Duration.zero;
+    }
+    return remaining;
   }
 
   void cancelCatalogSync() {
@@ -256,16 +271,10 @@ class LibraryRepository {
     Object? failure;
     try {
       if (currentSource is M3uSource) {
-        if (!forceRefresh && !backfilling) {
-          var fresh = true;
-          for (final kind in _catalogKinds) {
-            final last = await db.lastCatalogSynced(source.id, kind);
-            if (last == null || _now().difference(last) >= catalogMaxAge) {
-              fresh = false;
-              break;
-            }
-          }
-          if (fresh) return;
+        if (!forceRefresh &&
+            !backfilling &&
+            await catalogRefreshDelay() > Duration.zero) {
+          return;
         }
         await currentSource.connect();
         await db.replaceM3uCatalog(
@@ -289,7 +298,7 @@ class LibraryRepository {
             token: token,
           );
         } on LoadCancelledException {
-          token.cancel();
+          if (!token.isCancelled) rethrow;
           return;
         } on ProviderRequestBlocked catch (error) {
           failure = error;
@@ -362,8 +371,7 @@ class LibraryRepository {
           final expectedCacheIdentity = await _cacheIdentityForCurrentCall();
           final last = await db.lastCatalogSynced(source.id, kind);
           if (!forceRefresh &&
-              last != null &&
-              _now().difference(last) < catalogMaxAge) {
+              await _catalogKindDelay(kind, last) > Duration.zero) {
             return;
           }
           if (activeToken.isCancelled) throw const LoadCancelledException();
@@ -470,10 +478,7 @@ class LibraryRepository {
   /// superseding this one) can never leak into a call already under way.
   LoadToken? loadToken;
 
-  Future<LibrarySnapshot> load({
-    bool forceRefresh = false,
-    bool refreshGuide = true,
-  }) async {
+  Future<LibrarySnapshot> load({bool forceRefresh = false}) async {
     final token = loadToken;
     final LibrarySnapshot snapshot;
     if (forceRefresh) {
@@ -527,7 +532,7 @@ class LibraryRepository {
     // fetched rather than the one now cached. Nothing is lost by skipping:
     // `epg_synced_at` is only advanced by a refresh that actually landed, so
     // the next load still finds the guide stale and re-runs it.
-    if (refreshGuide && !(token?.isCancelled ?? false)) {
+    if (!(token?.isCancelled ?? false)) {
       await refreshEpg(snapshot.channels, forceRefresh: forceRefresh);
     } else {
       _pendingEpgRefresh = null;
@@ -564,9 +569,18 @@ class LibraryRepository {
   /// worth re-fetching.
   Future<bool> _epgNeedsRefresh(bool forceRefresh) async {
     if (forceRefresh) return true;
-    if (db.epgIngest.retryAfter(source.id)?.isAfter(_now()) == true) return false;
+    final now = _now();
+    if (db.epgIngest.retryAfter(source.id)?.isAfter(now) == true) return false;
     final last = await db.lastEpgSynced(source.id);
-    return last == null || _now().difference(last) > _epgMaxAge;
+    if (last == null || now.difference(last) > _epgMaxAge) return true;
+    // A provider can return the same short schedule repeatedly.
+    if (now.difference(last) < _epgLead) return false;
+    if (last != _coverageSync) {
+      _firstGuideEnd = await db.firstGuideEnd(source.id, last);
+      _coverageSync = last;
+    }
+    final end = _firstGuideEnd;
+    return end != null && !end.isAfter(now.add(_epgLead));
   }
 
   /// The background EPG refresh this repository last started, or null if it has
@@ -577,6 +591,8 @@ class LibraryRepository {
   Future<void>? get pendingEpgRefresh => _pendingEpgRefresh;
   Future<void>? _pendingEpgRefresh;
   Future<void>? _activeEpgRefresh;
+  final _epgInProgress = ValueNotifier(false);
+  ValueListenable<bool> get epgInProgress => _epgInProgress;
 
   Future<void> _scheduleEpgRefresh(
     List<Channel> channels, {
@@ -599,9 +615,12 @@ class LibraryRepository {
     );
     _pendingEpgRefresh = refresh;
     _activeEpgRefresh = refresh;
+    _epgInProgress.value = true;
     unawaited(
       refresh.whenComplete(() {
-        if (identical(_activeEpgRefresh, refresh)) _activeEpgRefresh = null;
+        if (!identical(_activeEpgRefresh, refresh)) return;
+        _activeEpgRefresh = null;
+        _epgInProgress.value = false;
       }),
     );
     return refresh;
@@ -792,7 +811,7 @@ class LibraryRepository {
       // automatic download; explicit refresh remains available.
       _lastEpgRefreshFailed = true;
       _lastEpgRefreshError = sourceLoadErrorMessage(error);
-      db.epgIngest.deferRetry(source.id, _now().add(const Duration(minutes: 15)));
+      db.epgIngest.deferRetry(source.id, _now().add(const Duration(minutes: 2)));
       DiagnosticsLog.instance.add(
         'epg',
         'EPG refresh failed; retaining cached guide: ${redactText(error.toString())}',
@@ -1041,6 +1060,8 @@ class LibraryRepository {
   }
 
   /// Playback can skip external child lookups while retaining cached metadata.
+  /// Browsers requesting a preview get the first local page and load more
+  /// through [loadMoreMediaFromSnapshot]. Other callers keep the full catalog.
   Future<MediaLibrarySnapshot> loadMedia(
     ContentKind kind, {
     String? categoryId,
@@ -1104,33 +1125,6 @@ class LibraryRepository {
     if (parent == null &&
         (kind == ContentKind.movie || kind == ContentKind.series)) {
       final cached = await db.lastCatalogSynced(source.id, kind);
-      List<MediaItem>? smallCatalog;
-      if (cached != null && !forceRefresh && onCachedPreview != null) {
-        final firstItems = await db.readMediaItems(
-          source.id,
-          kind,
-          categoryId: categoryId,
-          limit: _browsePreviewSize + 1,
-        );
-        if (firstItems.length <= _browsePreviewSize) {
-          smallCatalog = firstItems;
-        } else {
-          final categories = await db.readMediaCategories(source.id, kind);
-          await _ensureCacheIdentityCurrent(expectedCacheIdentity);
-          if (token?.isCancelled == true) throw const LoadCancelledException();
-          // Show the first posters while SQLite reads and merges the full index.
-          onCachedPreview(
-            MediaLibrarySnapshot(
-              kind: kind,
-              categoryId: categoryId,
-              categories: categories,
-              items: firstItems.sublist(0, _browsePreviewSize),
-              fromCache: true,
-              syncedAt: cached,
-            ),
-          );
-        }
-      }
       if (forceRefresh || cached == null) {
         await synchronizeMediaCatalog(
           kind,
@@ -1139,10 +1133,20 @@ class LibraryRepository {
         );
       }
       final categories = await db.readMediaCategories(source.id, kind);
-      final items = smallCatalog == null
-          ? await _readMergedMediaItems(kind, categoryId: categoryId)
-          : await mergeCachedMediaMetadata(smallCatalog);
       final syncedAt = await db.lastCatalogSynced(source.id, kind);
+      if (onCachedPreview != null) {
+        return _catalogPage(
+          kind,
+          categoryId,
+          categories,
+          syncedAt,
+          expectedCacheIdentity,
+          fromCache: !forceRefresh && cached != null,
+          token: token,
+          onCachedPreview: onCachedPreview,
+        );
+      }
+      final items = await _readMergedMediaItems(kind, categoryId: categoryId);
       await _ensureCacheIdentityCurrent(expectedCacheIdentity);
       return MediaLibrarySnapshot(
         kind: kind,
@@ -1431,6 +1435,50 @@ class LibraryRepository {
     return ordered.take(_fallbackCategoryLimit);
   }
 
+  Future<MediaLibrarySnapshot> _catalogPage(
+    ContentKind kind,
+    String? categoryId,
+    List<MediaCategory> categories,
+    DateTime? syncedAt,
+    String? expectedCacheIdentity, {
+    required bool fromCache,
+    LoadToken? token,
+    MediaLibrarySnapshot? previous,
+    void Function(MediaLibrarySnapshot)? onCachedPreview,
+  }) async {
+    final offset = previous?.nextCatalogOffset ?? 0;
+    final page = await db.readMediaItems(
+      source.id,
+      kind,
+      categoryId: categoryId,
+      limit: _browsePreviewSize + 1,
+      offset: offset,
+    );
+    await _ensureCacheIdentityCurrent(expectedCacheIdentity);
+    if (token?.isCancelled == true) throw const LoadCancelledException();
+    final more = page.length > _browsePreviewSize;
+    final batch = more ? page.sublist(0, _browsePreviewSize) : page;
+    final number = (previous?.loadedPages ?? 0) + 1;
+    final snapshot = MediaLibrarySnapshot(
+      kind: kind,
+      categoryId: categoryId,
+      categories: categories,
+      items: batch,
+      fromCache: fromCache,
+      syncedAt: syncedAt,
+      loadedPages: number,
+      totalPages: number,
+      nextCatalogOffset: more ? offset + batch.length : null,
+    );
+    if (more && fromCache) onCachedPreview?.call(snapshot);
+    final merged = await mergeCachedMediaMetadata(batch);
+    await _ensureCacheIdentityCurrent(expectedCacheIdentity);
+    return snapshot.copyWith(items: [
+      if (previous != null) ...previous.items,
+      ...merged,
+    ]);
+  }
+
   MediaLibrarySnapshot? _pagingSnapshot;
 
   /// Extends the caller's current list without reloading every cached media
@@ -1482,6 +1530,22 @@ class LibraryRepository {
     MediaLibrarySnapshot? current,
   }) async {
     final expectedCacheIdentity = await _cacheIdentityForCurrentCall();
+    if (current?.nextCatalogOffset != null && parent == null) {
+      final stamp = await db.lastCatalogSynced(source.id, kind);
+      final unchanged = stamp != null && stamp == current!.syncedAt;
+      return _catalogPage(
+        kind,
+        categoryId,
+        unchanged
+            ? current.categories
+            : await db.readMediaCategories(source.id, kind),
+        stamp,
+        expectedCacheIdentity,
+        fromCache: true,
+        previous: unchanged ? current : null,
+        token: token,
+      );
+    }
     // Reveal point — same reason as in [loadMedia]: `parent` reaches
     // `source.mediaItemsPage(parent:)`, which reads its locator.
     if (parent != null) parent = await db.revealMediaItem(parent);
@@ -2484,13 +2548,22 @@ class LibraryRepository {
     ContentKind kind,
     String query, {
     String? categoryId,
+    int? limit,
+    int offset = 0,
   }) async {
     if (query.trim().isEmpty) return const [];
     if (await db.lastCatalogSynced(source.id, kind) == null) {
       await synchronizeMediaCatalog(kind);
     }
     return mergeCachedMediaMetadata(
-      await db.searchMediaItems(source.id, kind, query, categoryId: categoryId),
+      await db.searchMediaItems(
+        source.id,
+        kind,
+        query,
+        categoryId: categoryId,
+        limit: limit,
+        offset: offset,
+      ),
     );
   }
 

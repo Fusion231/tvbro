@@ -40,6 +40,7 @@ class _SearchRepository implements LibraryRepository {
   final AppDatabase db = _SearchDatabase();
 
   final calls = <(ContentKind, String, String?)>[];
+  final pages = <(int?, int)>[];
   final pending = <(ContentKind, String), Completer<List<MediaItem>>>{};
 
   @override
@@ -47,8 +48,11 @@ class _SearchRepository implements LibraryRepository {
     ContentKind kind,
     String query, {
     String? categoryId,
+    int? limit,
+    int offset = 0,
   }) {
     calls.add((kind, query, categoryId));
+    pages.add((limit, offset));
     final result = Completer<List<MediaItem>>();
     pending[(kind, query)] = result;
     return result.future;
@@ -124,17 +128,17 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(search('s'));
-    await tester.pump(const Duration(milliseconds: 799));
+    await tester.pump(const Duration(milliseconds: 299));
     expect(repo.calls, isEmpty);
     await tester.pump(const Duration(milliseconds: 1));
     final singleLetterCalls = [(ContentKind.movie, 's', null)];
     expect(repo.calls, singleLetterCalls);
 
     await tester.pumpWidget(search('sp'));
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 200));
     expect(repo.calls, singleLetterCalls);
     await tester.pumpWidget(search('spa'));
-    await tester.pump(const Duration(milliseconds: 799));
+    await tester.pump(const Duration(milliseconds: 299));
     expect(repo.calls, singleLetterCalls);
     await tester.pump(const Duration(milliseconds: 1));
     final expectedCalls = [
@@ -148,17 +152,48 @@ void main() {
     expect(repo.calls, expectedCalls);
 
     await tester.pumpWidget(search('space'));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpWidget(search(''));
     await tester.pump(const Duration(milliseconds: 800));
     expect(repo.calls, expectedCalls);
 
     await tester.pumpWidget(search('space'));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 800));
     expect(repo.calls, expectedCalls);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden first page still allows reaching later results', (
+    tester,
+  ) async {
+    await tester.pumpWidget(search('movie'));
+    await tester.pump(const Duration(milliseconds: 300));
+    repo.pending[(ContentKind.movie, 'movie')]!.complete([
+      for (var i = 0; i < 65; i++)
+        MediaItem(
+          id: '$i', kind: ContentKind.movie, title: 'Movie $i',
+          categoryId: i < 64 ? 'hidden' : null,
+        ),
+    ]);
+    await tester.pump();
+    expect(find.text('No movies found'), findsNothing);
+    await tester.tap(find.text('Load more'));
+    await tester.pump();
+    expect(repo.pages, [(65, 0), (65, 64)]);
+    repo.pending[(ContentKind.movie, 'movie')]!.completeError(StateError('busy'));
+    await tester.pump();
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(find.text('Load more'), findsNothing);
+    expect(repo.pages.last, (65, 64));
+    repo.pending[(ContentKind.movie, 'movie')]!.complete(const [
+      MediaItem(id: '64', kind: ContentKind.movie, title: 'Movie 64'),
+    ]);
+    await tester.pump();
+    expect(find.text('Movie 64'), findsOneWidget);
+    expect(find.text('Load more'), findsNothing);
   });
 
   testWidgets('rechecks cached results when parental permissions change', (
@@ -174,16 +209,16 @@ void main() {
     await tester.pumpWidget(search('match', isMediaAllowed: isAllowed));
     await tester.pump(const Duration(milliseconds: 800));
     repo.pending[(ContentKind.movie, 'match')]!.complete([
-      for (var i = 0; i < 1000; i++)
+      for (var i = 0; i < 64; i++)
         MediaItem(id: 'movie-$i', title: 'Movie $i', kind: ContentKind.movie),
     ]);
     await tester.pump();
-    expect(permissionChecks, 1000);
+    expect(permissionChecks, 64);
 
     // A stable callback may read changed parental-control state.
     allowMovies = false;
     await tester.pumpWidget(search('match', isMediaAllowed: isAllowed));
-    expect(permissionChecks, 2000);
+    expect(permissionChecks, 128);
     expect(find.text('No movies found'), findsOneWidget);
     expect(find.text('Movie 0'), findsNothing);
     expect(repo.calls, hasLength(1));

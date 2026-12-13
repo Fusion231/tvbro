@@ -125,6 +125,7 @@ void main() {
   Future<void> pumpGrid(
     WidgetTester tester, {
     List<Channel> gridChannels = channels,
+    bool refreshing = false,
     DateTime Function()? clock,
   }) async {
     tester.view.physicalSize = const Size(1200, 800);
@@ -146,6 +147,7 @@ void main() {
           now: clock ?? () => now,
           repo: repo,
           channels: gridChannels,
+          epgRefreshing: refreshing,
           onPlayChannel: (_) {},
           onPlayArchive: (_, _) {},
         ),
@@ -158,6 +160,18 @@ void main() {
 
   Future<void> unmount(WidgetTester tester) =>
       tester.pumpWidget(const SizedBox());
+
+  testWidgets('only empty rows show progress during guide refresh', (tester) async {
+    const list = [...channels, Channel(id: 'e', name: 'No listings')];
+    await pumpGrid(tester, gridChannels: list, refreshing: true);
+    expect(find.text('Loading guide…'), findsOneWidget);
+    expect(find.text('No programme information'), findsNothing);
+    expect(detailTitle('A-now'), findsOneWidget);
+    await pumpGrid(tester, gridChannels: list);
+    expect(find.text('Loading guide…'), findsNothing);
+    expect(find.text('No programme information'), findsOneWidget);
+    await unmount(tester);
+  });
 
   testWidgets('the grid holds one focus node and no per-cell FocusableCards', (
     tester,

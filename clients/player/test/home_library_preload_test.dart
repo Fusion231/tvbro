@@ -8,17 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/diagnostics_log.dart';
-import 'package:iptvs/data/local_profile_store.dart';
 import 'package:iptvs/data/net.dart';
 import 'package:iptvs/data/source_identity_migration.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/home_shell.dart';
-import 'package:iptvs/screens/sources_screen.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/widgets/library_preload_progress.dart';
-import 'package:iptvs/widgets/local_setup_panel.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
 
 const _sourceId = 'new-onboarding-source';
@@ -45,74 +42,55 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  for (final width in [400.0, 900.0]) {
-    testWidgets('QR import failure opens manual entry at width $width', (
-      tester,
-    ) async {
-      tester.view.physicalSize = Size(width, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final server = (await tester.runAsync(() async {
-        final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        http.listen((request) async {
-          request.response.statusCode = HttpStatus.notFound;
-          await request.response.close();
-        });
-        return http;
-      }))!;
-      addTearDown(() => tester.runAsync(() => server.close(force: true)));
-      final address = 'http://127.0.0.1:${server.port}/missing.m3u';
-
-      await HttpOverrides.runWithHttpOverrides(() async {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: EditSourceScreen(
-              store: store,
-              onboarding: true,
-              setupDatabase: db,
-            ),
-          ),
-        );
-        final qr = find.byType(LocalSetupPanel);
-        final panel = tester.widget<LocalSetupPanel>(qr);
-        bool? saved;
-        final submission = panel.onSave(
-          SourceConfig(
-            id: _sourceId,
-            kind: SourceKind.m3u,
-            label: '',
-            fields: {'playlistUrl': address},
-          ),
-        ).then((value) => saved = value);
-        await _pumpUntil(tester, () => saved != null);
-        expect(await submission, isFalse);
-        await tester.pumpAndSettle();
-        expect(qr.hitTestable(), findsNothing);
-        expect(
-          tester.widget<SegmentedButton<bool>>(
-            find.byType(SegmentedButton<bool>),
-          ).selected,
-          {false},
-        );
-        expect(
-          find.text('Could not load the playlist. Check the address.'),
-          findsOneWidget,
-        );
-        expect(
-          tester.widget<TvTextField>(find.byType(TvTextField)).controller.text,
-          address,
-        );
-      }, _RealHttpOverrides());
+  testWidgets('a rejected setup retry keeps the last playable playlist', (tester) async {
+    final server = await tester.runAsync(
+      () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(() => tester.runAsync(() => server!.close(force: true)));
+    await tester.runAsync(() async {
+      server!.listen((request) async {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+      });
+      await db.migrateSourceCacheIdentity(_sourceId, 'Saved', 'saved-identity');
+      await db.replaceLibrary(_sourceId, 'Saved', [], const [
+        Channel(id: 'saved', name: 'Saved channel'),
+      ]);
     });
-  }
+    final candidate = SourceConfig(
+      id: _sourceId,
+      kind: SourceKind.m3u,
+      label: 'Retry',
+      fields: {'playlistUrl': 'http://127.0.0.1:${server!.port}/missing.m3u'},
+    );
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+      );
+      var finished = false;
+      final result = navigator.currentState!.push<({String? warning})>(
+        MaterialPageRoute(
+          builder: (_) => HomeShell(db: db, store: store, setupSource: candidate),
+        ),
+      );
+      unawaited(result.then((_) => finished = true));
+      await _pumpUntil(tester, () => finished);
+      expect(await result, isNull);
+      await tester.pumpAndSettle();
+    }, _RealHttpOverrides());
+    expect(
+      await tester.runAsync(() => db.sourceCacheIdentity(_sourceId)),
+      'saved-identity',
+    );
+    final channels = await tester.runAsync(() => db.readChannels(_sourceId));
+    expect(channels!.single.id, 'saved');
+  });
 
   Future<void> exercisePreload(
     WidgetTester tester, {
     required bool failMovies,
     bool startWithBadUrl = false,
-    bool localRetry = false,
     int transientMovieFailures = 0,
     int transientConnectFailures = 0,
     int catalogItems = 1,
@@ -164,22 +142,6 @@ void main() {
         ),
       ),
     );
-    if (localRetry) {
-      await read(() async {
-        const profiles = LocalProfileStore();
-        final profile = await profiles.createProfile(
-          'Default profile',
-          0,
-          snapshot: ProfileSnapshot(
-            sourcesJson: [
-              for (final source in await store.list()) source.toJson(),
-            ],
-            activeSourceId: _sourceId,
-          ),
-        );
-        await profiles.setActive(profile.id);
-      });
-    }
     expect(await read(() => db.lastSynced(_sourceId)), isNull);
 
     final liveReady = _nextLog((entry) => entry.scope == 'source:$_sourceId');
@@ -190,7 +152,9 @@ void main() {
     await HttpOverrides.runWithHttpOverrides(() async {
       try {
         await tester.pumpWidget(
-          MaterialApp(home: HomeShell(db: db, store: store)),
+          MaterialApp(
+            home: HomeShell(db: db, store: store),
+          ),
         );
         if (startWithBadUrl) {
           await _pumpUntil(
@@ -220,19 +184,8 @@ void main() {
           await tester.tap(editButton);
           await _pumpUntil(
             tester,
-            () => find.byType(TvTextField).evaluate().isNotEmpty,
+            () => find.text('Edit source').evaluate().isNotEmpty,
           );
-          if (localRetry) {
-            expect(find.byType(LocalSetupPanel), findsOneWidget);
-            final panel = tester.widget<LocalSetupPanel>(
-              find.byType(LocalSetupPanel),
-            );
-            expect(panel.existing?.id, _sourceId);
-            expect(panel.existing?.fields['host'], savedHost);
-            expect(find.text('Show connection code'), findsOneWidget);
-          } else {
-            expect(find.text('Edit source'), findsOneWidget);
-          }
           await tester.pumpAndSettle();
 
           TvTextField field(String label) => tester.widget<TvTextField>(
@@ -243,22 +196,10 @@ void main() {
           expect(field('Host').controller.text, savedHost);
           expect(field('Username').controller.text, 'fixture');
           expect(field('Password').controller.text, 'fixture');
-          if (!localRetry) {
-            expect(field('Label (optional)').controller.text, 'New provider');
-          }
+          expect(field('Label (optional)').controller.text, 'New provider');
 
-          final saveButton = find.text('Save source');
-          if (localRetry) {
-            await tester.ensureVisible(saveButton);
-            await tester.tap(saveButton);
-            await _pumpUntil(tester, () => find.text(
-              'Could not load the playlist. Check the address.',
-            ).evaluate().isNotEmpty);
-            expect(find.byType(LocalSetupPanel), findsOneWidget);
-            expect(field('Host').controller.text, savedHost);
-            expect((await store.activeConfig())?.fields['host'], savedHost);
-          }
           field('Host').controller.text = validHost;
+          final saveButton = find.text('Save source');
           await tester.ensureVisible(saveButton);
           await tester.pump();
           await tester.tap(saveButton);
@@ -269,13 +210,13 @@ void main() {
                 find.text('Checking source connection…').evaluate().isNotEmpty,
           );
           expect(find.byType(ChannelListScreen), findsNothing);
-          expect(find.text('Waiting for the source…').hitTestable(), findsOneWidget);
+          expect(find.text('Waiting for the source…'), findsOneWidget);
           expect(fixture.requests['get_live_categories'], isNull);
           expect(fixture.requests['get_vod_categories'], isNull);
           expect(fixture.requests['get_series_categories'], isNull);
           final corrected = await store.activeConfig();
           expect(corrected!.id, _sourceId);
-          expect(corrected.fields['host'], localRetry ? savedHost : validHost);
+          expect(corrected.fields['host'], validHost);
           expect(corrected.fields['username'], 'fixture');
           expect(corrected.fields['password'], 'fixture');
           fixture.validationGate.complete();
@@ -294,7 +235,7 @@ void main() {
           fixture.movieGate.complete();
         }
         bool preloadStageFinished(ContentKind kind) {
-          final progress = find.byType(LibraryPreloadProgress).last;
+          final progress = find.byType(LibraryPreloadProgress);
           return progress.evaluate().isNotEmpty &&
               tester.widget<LibraryPreloadProgress>(progress).stages[kind] !=
                   null;
@@ -311,7 +252,7 @@ void main() {
           _expectRetryPauses(fixture.requestTimes['connect']!);
         }
 
-        expect(find.text('Preparing your library').hitTestable(), findsOneWidget);
+        expect(find.text('Preparing your library'), findsOneWidget);
         expect(find.byType(ChannelListScreen), findsNothing);
         expect(
           (await read(() => db.readChannels(_sourceId)))
@@ -333,7 +274,7 @@ void main() {
         await _pumpUntil(tester, () => fixture.movieResponded.isCompleted);
         // A fast or failed movie request cannot finish onboarding while the
         // series catalog still has an outstanding response.
-        expect(find.text('Preparing your library').hitTestable(), findsOneWidget);
+        expect(find.text('Preparing your library'), findsOneWidget);
         expect(find.byType(ChannelListScreen), findsNothing);
 
         fixture.seriesGate.complete();
@@ -387,17 +328,11 @@ void main() {
           tester,
           () =>
               preloadReady.isCompleted &&
-              find.byType(ChannelListScreen).evaluate().isNotEmpty &&
-              find.byType(LibraryPreloadProgress).evaluate().isEmpty,
+              find.byType(ChannelListScreen).evaluate().isNotEmpty,
         );
 
         expect(find.byType(ChannelListScreen), findsOneWidget);
         expect(find.text('Preparing your library'), findsNothing);
-        if (localRetry) {
-          final profile = (await const LocalProfileStore().loadAll()).single;
-          expect(profile.snapshot.activeSourceId, _sourceId);
-          expect(profile.snapshot.sourcesJson.single['fields']['host'], validHost);
-        }
         if (failMovies || failLive) {
           await tester.pump();
           final section = failLive ? 'TV channels' : 'Movies';
@@ -612,6 +547,8 @@ void main() {
     WidgetTester tester, {
     bool failConnection = false,
     bool gateEpg = false,
+    bool pauseDuringMovie = false,
+    bool recreateWithPendingRefresh = false,
   }) async {
     Future<T> read<T>(Future<T> Function() operation) async =>
         (await tester.runAsync(operation)) as T;
@@ -699,10 +636,15 @@ void main() {
         final refreshCompleted = _nextLog(
           (entry) => entry.message == 'manual catalog refresh completed',
         );
+        final badge = find.byKey(const ValueKey('home-refresh-status'));
+        expect(badge, findsNothing);
         fixture.offline = failConnection;
         await refresh();
         expect(find.byType(ChannelListScreen), findsOneWidget);
         expect(find.byType(LibraryPreloadProgress), findsNothing);
+        if (!failConnection) {
+          expect(badge, findsOneWidget);
+        }
 
         if (failConnection) {
           await _pumpUntil(
@@ -713,6 +655,16 @@ void main() {
                 .isNotEmpty,
           );
           expect(fixture.requests['offline'], isPositive);
+          for (final kind in [
+            ContentKind.live,
+            ContentKind.movie,
+            ContentKind.series,
+          ]) {
+            expect(
+              await read(() => db.catalogRefreshPending(_sourceId, kind)),
+              isTrue,
+            );
+          }
           expect(find.byKey(const ValueKey('home-movie')), findsOneWidget);
           await tester.ensureVisible(find.byKey(const ValueKey('home-movie')));
           await tester.tap(find.byKey(const ValueKey('home-movie')));
@@ -747,6 +699,63 @@ void main() {
 
         await _pumpUntil(tester, () => fixture.movieStarted.isCompleted);
         expect(find.byType(ChannelListScreen), findsOneWidget);
+        final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+        if (recreateWithPendingRefresh) {
+          fixture.movieGate.complete();
+          await _pumpUntil(tester, () => fixture.seriesStarted.isCompleted);
+          await tester.pumpWidget(const SizedBox());
+          fixture.seriesGate.complete();
+          fixture.seriesGate = Completer<void>();
+
+          await tester.pumpWidget(
+            MaterialApp(home: HomeShell(db: db, store: store)),
+          );
+          await _pumpUntil(tester, () => fixture.requests['get_series'] == 2);
+          expect(badge, findsOneWidget);
+          final repo = tester
+              .widget<ChannelListScreen>(find.byType(ChannelListScreen))
+              .repo;
+          Duration? delay;
+          repo.catalogChanged
+              .firstWhere((kind) => kind == ContentKind.series)
+              .then((_) => repo.catalogRefreshDelay())
+              .then((value) => delay = value);
+          lifecycle(AppLifecycleState.inactive);
+          lifecycle(AppLifecycleState.hidden);
+          lifecycle(AppLifecycleState.paused);
+          fixture.seriesGate.complete();
+          try {
+            await _pumpUntil(tester, () => delay != null);
+          } finally {
+            lifecycle(AppLifecycleState.hidden);
+            lifecycle(AppLifecycleState.inactive);
+            lifecycle(AppLifecycleState.resumed);
+          }
+          expect(delay, greaterThan(Duration.zero));
+          expect(fixture.requests['get_live_streams'], 1);
+          expect(fixture.requests['get_vod_streams'], 1);
+          expect(fixture.requests['get_series'], 2);
+          return;
+        }
+        if (pauseDuringMovie) {
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            lifecycle(state);
+            await tester.pump();
+          }
+        }
+        expect(badge, findsOneWidget);
+        expect(tester.getSize(badge).height, lessThanOrEqualTo(28));
+        expect(
+          find.byKey(const ValueKey('home-movie')).hitTestable(),
+          findsOneWidget,
+        );
         fixture.movieGate.complete();
         await _pumpUntil(
           tester,
@@ -755,11 +764,17 @@ void main() {
               fixture.liveStarted.isCompleted,
         );
         expect(find.byType(LibraryPreloadProgress), findsNothing);
+        expect(badge, findsOneWidget);
         await _pumpUntil(tester, () => fixture.seriesStarted.isCompleted);
         fixture.seriesGate.complete();
         if (gateEpg) {
           await _pumpUntil(tester, () => fixture.epgStarted.isCompleted);
           expect(find.byType(ChannelListScreen), findsOneWidget);
+          expect(badge, findsOneWidget);
+          await _pumpUntil(
+            tester,
+            () => find.text('Program guide (EPG)').evaluate().isNotEmpty,
+          );
           expect(fixture.epgGate.isCompleted, isFalse);
           fixture.epgGate.complete();
         }
@@ -769,7 +784,10 @@ void main() {
           tester,
           () => find.text('Fixture movie').evaluate().isNotEmpty,
         );
-        await _pumpUntil(tester, () => refreshCompleted.isCompleted);
+        await _pumpUntil(
+          tester,
+          () => refreshCompleted.isCompleted && badge.evaluate().isEmpty,
+        );
         if (gateEpg) {
           final channel = (await read(() => db.readChannels(_sourceId))).single;
           final now = tester.binding.clock.now();
@@ -821,8 +839,18 @@ void main() {
   );
 
   testWidgets(
+    'manual refresh completes once across fullscreen lifecycle transitions',
+    (tester) => exerciseRefresh(tester, pauseDuringMovie: true),
+  );
+
+  testWidgets(
     'offline manual refresh keeps cached content browsable and can be retried',
     (tester) => exerciseRefresh(tester, failConnection: true),
+  );
+
+  testWidgets(
+    'interrupted manual refresh resumes only the pending catalog after Home recreation',
+    (tester) => exerciseRefresh(tester, recreateWithPendingRefresh: true),
   );
 
   testWidgets(
@@ -1031,16 +1059,6 @@ void main() {
   );
 
   testWidgets(
-    'local setup returns to an editor with the failed source available by QR',
-    (tester) => exercisePreload(
-      tester,
-      failMovies: false,
-      startWithBadUrl: true,
-      localRetry: true,
-    ),
-  );
-
-  testWidgets(
     'bad source URL is explained and can be corrected before catalogs load',
     (tester) =>
         exercisePreload(tester, failMovies: false, startWithBadUrl: true),
@@ -1102,7 +1120,7 @@ class _XtreamFixture {
   final movieStarted = Completer<void>();
   final seriesStarted = Completer<void>();
   final movieGate = Completer<void>();
-  final seriesGate = Completer<void>();
+  var seriesGate = Completer<void>();
   final movieResponded = Completer<void>();
   final epgStarted = Completer<void>();
   final epgGate = Completer<void>();

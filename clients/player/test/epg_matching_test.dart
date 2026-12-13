@@ -71,6 +71,72 @@ void main() {
   });
 
   group('buildTvgIdIndex variant matching', () {
+    test('rejects reused IDs and repairs a mislabeled HD sibling', () {
+      final index = buildTvgIdIndex([
+        _ch('news', 'PL| Polsat News HD', tvgId: 'PolsatNews.pl'),
+        _ch('hd', 'PL| Polsat News Polityka HD', tvgId: 'PolsatNews.pl'),
+        _ch('fhd', 'PL| Polsat News Polityka FHD', tvgId: 'Polsat.News.pl'),
+        _ch('tvc', 'PL| TVC', tvgId: 'Love Nature 4K'),
+        _ch('nature', 'PL| Love Nature 4K+', tvgId: 'Love Nature 4K'),
+        _ch('zero', 'ES| Sport', tvgId: '0'),
+        _ch('other', 'PT| News', tvgId: '0'),
+        for (var i = 0; i <= kMaxNameMatchGroup; i++)
+          _ch('gr$i', 'GR| Channel $i', tvgId: '01TV.fr'),
+        _ch('cy', 'CY| Extra Cyprus', tvgId: '01TV.fr'),
+        _ch('tnt', 'MXC| TNT Series', tvgId: 'mx.TNT Series'),
+        _ch('wrong', 'MXC| Warner', tvgId: 'mx.TNT Series'),
+      ]);
+      expect(index, {
+        'PolsatNews.pl': ['news'],
+        'Polsat.News.pl': ['fhd', 'hd'],
+        'Love Nature 4K': ['nature'],
+        'mx.TNT Series': ['tnt'],
+      });
+    });
+
+    test('separates numbered feeds and preserves packaging variants', () {
+      final index = buildTvgIdIndex([
+        _ch('one', 'AR| Saudia Sport 1 HD', tvgId: 'SaudiSport2.sa'),
+        _ch('two', 'AR| Saudia Sport 2 HD', tvgId: 'SaudiSport2.sa'),
+        _ch('rs1', 'RS| Eurosport 1 HD', tvgId: 'Eurosport.rs'),
+        _ch('rs2', 'RS| Eurosport 2 HD', tvgId: 'Eurosport.rs'),
+        _ch('hd', 'PL| Eurosport 1 HD', tvgId: 'Eurosport'),
+        _ch('uhd', 'PL| Eurosport UHD', tvgId: 'Eurosport'),
+        _ch('pl', 'PL-VIP| Nickelodeon RAW', tvgId: 'Nickelodeon'),
+        _ch('bg', 'BG| Nickelodeon', tvgId: 'Nickelodeon'),
+        _ch('pl-tv', 'PL| TVN', tvgId: 'TVN.pl'),
+        _ch('cl-tv', 'CHL| TVN', tvgId: 'TVN.pl'),
+        _ch('raw-tv', 'PLAY+| TVN ᴿᴬᵂ', tvgId: 'TVN.pl'),
+        _ch('s1', 'RO| Sport 1', tvgId: '901'),
+        _ch('s2', 'RO| Sport 2', tvgId: '901'),
+      ]);
+      expect(index, {
+        'SaudiSport2.sa': ['two'],
+        'Eurosport': ['hd', 'uhd'],
+        'TVN.pl': ['pl-tv', 'raw-tv'],
+        '901': ['s1', 's2'],
+      });
+    });
+
+    test('shares one Polish ID across RAW, plain, NA and 4K only', () {
+      final channels = [
+        _ch('raw', 'PL-VIP| TVP Seriale RAW', tvgId: 'TVPSeriale.pl'),
+        _ch('plain', 'PL| TVP Seriale', categoryId: 'serials'),
+        _ch('na', 'PL| TVP Seriale (NA)'),
+        _ch('4k', 'PL| TVP Seriale 4K'),
+        _ch('plus', 'PL| TVP Seriale+ HD'),
+        _ch('bg', 'BG| TVP Seriale HD'),
+        const Channel(
+          id: 'named',
+          name: 'PL| TVP Seriale FHD',
+          extra: {'tvgName': 'An explicit guide name'},
+        ),
+      ];
+      final index = buildTvgIdIndex(channels);
+      providerVariants(channels, index);
+      expect(index, {'TVPSeriale.pl': ['raw', 'plain', 'na', '4k']});
+    });
+
     test(
       'preserves independent IDs and skips ambiguous variants',
       () {
@@ -153,6 +219,25 @@ void main() {
   });
 
   group('XmltvChannelResolver', () {
+    test('regional guide names cannot cross borders via a bare alias', () {
+      final r = XmltvChannelResolver(
+        tvgIdToChannelIds: const {},
+        nameToChannelIds: buildChannelNameIndex([
+          _ch('pl', 'PL| TVN FHD'),
+          _ch('cl', 'CHL| TVN HD'),
+          _ch('film', 'PL| Tele 5'),
+          _ch('sport', 'PL| TV6'),
+          _ch('se', 'SWE| TV6'),
+        ]),
+      );
+      r.declareChannel('chile', ['CHL| TVN', 'TVN']);
+      r.declareChannel('de', ['DE| Tele 5', 'Tele 5']);
+      r.declareChannel('unknown', ['TV 6']);
+      expect(r.resolve('chile'), ['cl']);
+      expect(r.resolve('de'), isEmpty);
+      expect(r.resolve('unknown'), isEmpty);
+    });
+
     test('an exact tvg-id serves every variant, including RAW', () {
       final channels = [
         _ch('raw', 'Guide One RAW', tvgId: 'guide.one'),

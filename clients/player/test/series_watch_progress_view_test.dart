@@ -283,7 +283,7 @@ void main() {
         onPlayEpisode: (episode) => played = episode,
         onPlayEpisodeFromStart: (episode) => restarted = episode,
       );
-      await pumpUntil(tester, find.text('Resume S1E1 · Supporter'));
+      await pumpUntil(tester, find.text('Resume S1E1'));
       final detailsState = tester.state(find.byType(MediaDetailsSheet));
       expect(find.text('Watched episodes: 0'), findsOneWidget);
 
@@ -304,7 +304,7 @@ void main() {
       expect(tester.state(find.byType(MediaDetailsSheet)), same(detailsState));
       expect(find.text('Watched episodes: 1'), findsOneWidget);
       expect(find.text('Next episode: S1E2, Apple BipBop'), findsOneWidget);
-      expect(find.text('Resume S1E1 · Supporter'), findsNothing);
+      expect(find.text('Resume S1E1'), findsNothing);
       expect(restart, findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

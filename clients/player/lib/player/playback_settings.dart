@@ -78,7 +78,15 @@ extension _PlaybackSettings on _PlayerScreenState {
     if (identity != null) {
       try {
         await _preferenceWrites;
-        final saved = await _preferencesStore.read(identity.$1, identity.$2);
+        final previewRead = revision == 1
+            ? widget.takePreviewPlaybackPreferences?.call(
+                identity.$1,
+                identity.$2,
+              )
+            : null;
+        final saved =
+            (previewRead == null ? null : await previewRead) ??
+            await _preferencesStore.read(identity.$1, identity.$2);
         if (!mounted || revision != _settingsRevision) return;
         _preferences = saved;
       } catch (_) {

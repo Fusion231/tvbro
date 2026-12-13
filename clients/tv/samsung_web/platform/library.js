@@ -567,6 +567,68 @@
     if (typeof settings.subtitlesEnabled==='boolean') attempt(function () {return player.setSubtitlesEnabled(settings.subtitlesEnabled);});
     return Promise.all(tasks);
   }
+  function qualityOptions() {
+    if (!player.getQualityOptions) return [];
+    var rows;
+    try { rows = player.getQualityOptions(); } catch (_) { return []; }
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(function (row) {
+      return row && (row.value === 'auto' || typeof row.value === 'number' && isFinite(row.value) &&
+        Math.floor(row.value) === row.value && row.value > 0) && typeof row.label === 'string';
+    }).map(function (row) { return { value: row.value, label: row.label }; });
+  }
+  function setPlaybackQuality(value) {
+    if (!player.setQuality || !qualityOptions().some(function (row) { return row.value === value; })) {
+      return Promise.reject(error('Nieprawidłowa jakość odtwarzania.', 'quality_unavailable'));
+    }
+    var session = playing && copy(playing), owner = allowedProfile();
+    if (!session || !session.sourceId || !(session.item || session.channel)) {
+      return Promise.reject(error('Najpierw rozpocznij odtwarzanie.', 'quality_unavailable'));
+    }
+    return Promise.resolve(player.setQuality(value)).then(function (state) {
+      if (!playing || playing.key !== session.key) throw error('Odtwarzanie zostało zmienione.', 'cancelled');
+      var quality = state && (state.quality === 'auto' || typeof state.quality === 'number') ? state.quality : value;
+      var preferences = { quality: quality };
+      if (state && typeof state.qualityFallback === 'boolean') preferences.qualityFallback = state.qualityFallback;
+      return savePlaybackPreferences(session.sourceId, session.item || session.channel, preferences, owner).then(function () {
+        return { quality: quality, qualityFallback: !!(state && state.qualityFallback) };
+      });
+    });
+  }
+  function dvrContext() {
+    var owner = allowedProfile();
+    return { profileId: owner.id, profileSource: owner.source, sourceId: active && active.config.id };
+  }
+  function resolveDvrChannel(sourceId, channelId, profileId, scheduled) {
+    var owner = allowedProfile(), source = active, expected = revision;
+    if (owner.id !== profileId) return Promise.reject(error('Profil został zmieniony.', 'cancelled'));
+    if (!source || source.config.id !== sourceId || typeof channelId !== 'string' || !channelId) {
+      return Promise.reject(error('Nie znaleziono aktywnego kanału.', 'source_required'));
+    }
+    var channel = source.channels.filter(function (row) { return row.id === channelId; })[0];
+    if (!channel) return Promise.reject(error('Nie znaleziono aktywnego kanału.', 'channel_required'));
+    var access = scheduled === true ? Promise.resolve().then(function () {
+      var rules = parental();
+      if (!rules.verifier) return;
+      var protects = parsed(core.parentalRules('protects', JSON.stringify({
+        rules: rules, sourceId: source.config.id, id: channel.id,
+        kind: channel.kind || 'live', categoryId: channel.categoryId || null
+      })));
+      if (protects) throw error('Scheduled recordings cannot capture protected content.', 'pin_required');
+    }) : authorize({}, channel);
+    return access.then(function () {
+      check(expected);
+      if (active !== source || source.config.id !== sourceId) throw error('Profil został zmieniony.', 'cancelled');
+      return invoke('resolve', { channel: channel }, source);
+    }).then(function (stream) {
+      check(expected);
+      if (active !== source) throw error('Profil został zmieniony.', 'cancelled');
+      if (requiresHttpsProvider && stream && typeof stream.url === 'string' && /^http:/i.test(stream.url)) {
+        throw error(hostedHttpMessage, 'hosted_http_blocked');
+      }
+      return stream;
+    });
+  }
   function trackLanguage(row) {var info=row.extraInfo || {};return row.language || info.track_lang || info.lang || info.language || '';}
   function invoke(method, args, source) {
     source = source || active;
@@ -1245,7 +1307,7 @@
   }
   function armPreparedCatalogRefresh(source, expected) {
     cancelTimer(source.preparedRefreshTimer); source.preparedRefreshTimer = null;
-    if (!(cachePolicy.catalogMaxAgeMs > 0) || !source.catalogState || source.preparationBackgroundFlight) return;
+    if (source.preparationBackgroundDeferred || !(cachePolicy.catalogMaxAgeMs > 0) || !source.catalogState || source.preparationBackgroundFlight) return;
     var deadlines = [], retryAt = source.catalogRetryAt || {};
     catalogKinds.forEach(function (kind) {
       var retry = retryAt[kind] || 0, row = source.catalogState.kinds[kind], at = row && catalogSyncedAt(row.syncedAt);
@@ -1307,14 +1369,25 @@
       runPreparedBackground(source, expected, true);
     }, 0);
   }
-  function loadPreparedCatalog(source, expected, state, progress) {
+  function refreshPreparedBackground(args) {
+    var source = active, expected = revision;
+    if (!source || args.sourceId && args.sourceId !== source.config.id ||
+        !source.preparationBackgroundDeferred || source.preparationBackgroundScheduled || source.preparationBackgroundFlight) {
+      return Promise.resolve({ started: false });
+    }
+    source.preparationBackgroundDeferred = false;
+    schedulePreparedBackground(source, expected);
+    return Promise.resolve({ started: source.preparationBackgroundScheduled === true });
+  }
+  function loadPreparedCatalog(source, expected, state, progress, deferBackgroundRefresh) {
     syncCatalogState(source, state);
     var saved = catalogHasContent(source, state);
     if (saved) {
       return readPreparedLive(source, expected, state).then(function () {
         source.preparationChecked = true;
         if (progress) progress(null);
-        schedulePreparedBackground(source, expected);
+        source.preparationBackgroundDeferred = deferBackgroundRefresh === true;
+        if (!source.preparationBackgroundDeferred) schedulePreparedBackground(source, expected);
         return source.catalog;
       });
     }
@@ -1600,7 +1673,7 @@
             return Promise.all([keys, setupMetadata(source, expected)]).then(function () { return committed ? disk : null; });
           });
         }).then(function (disk) {
-          if (disk) return loadPreparedCatalog(source, expected, disk, progress);
+          if (disk) return loadPreparedCatalog(source, expected, disk, progress, args.deferBackgroundRefresh === true);
           if (fullCache) {
             return restoreCatalogBatch(source, expected, 2).then(function (state) {
               if (state) return state;
@@ -1613,7 +1686,7 @@
                 }
                 return catalogState(source, expected);
               });
-            }).then(function (state) { return loadPreparedCatalog(source, expected, state, progress); });
+            }).then(function (state) { return loadPreparedCatalog(source, expected, state, progress, args.deferBackgroundRefresh === true); });
           }
           return restoreCatalog(source, expected, 2).then(function (saved) {
             check(expected);
@@ -2097,7 +2170,7 @@
           (content.kind === 'movie' || content.kind === 'episode') && stream.isLive === false
           ? {headerPolicy:'xtream-vod-default'} : null;
         if (requiresHttpsProvider && active.config.kind === 'stalker') playbackContext = {headerPolicy:'stalker-browser'};
-        return options.openStream(stream, args.rect, {bufferPreset:buffer==='stable' && (bufferCapabilities.bufferPresets || ['default']).indexOf('stable')>=0?'stable':'default',quality:'auto'}, function () { return request === playRevision; }, playbackContext).then(function () {
+        return options.openStream(stream, args.rect, {bufferPreset:buffer==='stable' && (bufferCapabilities.bufferPresets || ['default']).indexOf('stable')>=0?'stable':'default',quality:preferences.quality || 'auto'}, function () { return request === playRevision; }, playbackContext).then(function () {
           if (request !== playRevision) throw error('Odtwarzanie anulowano.', 'cancelled');
           return restorePlaybackPreferences(preferences).then(function () {if (args.resumeMode === 'resume' && position.position > 0 && !stream.isLive) return player.seek(position.position);});
         }).then(function () {
@@ -2117,7 +2190,7 @@
     return { profiles: true, favorites: true, guide: true, catchup: true, movies: true, series: true,
       requiresHttpsProvider: requiresHttpsProvider,
       backupExport:!!(backupCodec && backupCodec.available() && options.canExportBackup),backupImport:!!(backupCodec && backupCodec.available() && options.canImportBackup),
-      resume: true, pairing: !!(cloud && cloud.configured), tracks: !!native.tracks,
+      resume: true, pairing: !!(cloud && cloud.configured), tracks: !!native.tracks, quality: native.qualitySelection === true,
       supporterTrial: options.supporterTrial === true,
       supporterTrialBrowser: options.supporterTrialBrowser === true,
       trailer: typeof options.openTrailer === 'function',
@@ -2641,6 +2714,7 @@
     }
     if (action === 'sources.list') return Promise.resolve(configList());
     if (action === 'sources.load') return selectSource(args);
+    if (action === 'sources.refresh') return refreshPreparedBackground(args);
     if (action === 'sources.catalog') return Promise.resolve(active && configList().some(function (source) {return source.id===active.config.id;}) ? catalogView(active) : null);
     if (action === 'organization.get') return authorize(args).then(function () {return organizationGet(args);});
     if (action === 'organization.set') {
@@ -2794,6 +2868,10 @@
     }
     if (action === 'player.rect') { var rect = args.rect; player.setRect(rect.x, rect.y, rect.width, rect.height); return Promise.resolve(); }
     if (action === 'player.tracks') return Promise.resolve(player.getTracks());
+    if (action === 'player.quality.options') return Promise.resolve(qualityOptions());
+    if (action === 'player.quality.set') return setPlaybackQuality(args.quality);
+    if (action === 'player.timeshift.range') return Promise.resolve(player.getTimeshiftRange ? player.getTimeshiftRange() : null);
+    if (action === 'player.diagnostics') return Promise.resolve(player.getDiagnostics ? player.getDiagnostics() : {});
     if (action === 'player.selectTrack') {
       var trackPlaying=playing && copy(playing),trackOwner=allowedProfile(),trackRevision=playRevision;
       var selection=args.type==='subtitle' && args.id==='off' ? player.setSubtitlesEnabled(false) : player.selectTrack(args.type==='subtitle'?'TEXT':'AUDIO',Number(args.id));
@@ -2945,6 +3023,8 @@
   return {
     stopPlayback: function () { try { return query('playback.stop', {}); } catch (error) { return Promise.reject(error); } },
     query: function (action, args) { return Promise.resolve().then(function () { return query(action, args || {}); }); },
+    dvrContext: dvrContext,
+    resolveDvrChannel: resolveDvrChannel,
     getState: function () { var state = options.getState(); state.currentItem = playing && (playing.item || playing.channel); state.loadingStage = loadingStage; state.importProgress = active && active.importProgress; state.catalogPreparation=active && active.preparation ? copy(active.preparation) : null; state.libraryRevision=libraryRevision; state.catalogRevision=catalogRevision; state.guideRevision=guideRevision; return state; },
     onState: function (state) {
       if (playing && playing.item) return saveProgress(state, state.playing || state.buffering).catch(options.onError);

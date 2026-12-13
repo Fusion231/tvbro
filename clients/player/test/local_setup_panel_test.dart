@@ -30,28 +30,31 @@ const _source = SourceConfig(
 );
 
 void main() {
-  test('an unavailable revoke API keeps credentials and allows a retry', () async {
-    FlutterSecureStorage.setMockInitialValues({});
-    const management = LocalPlaylistManagement();
-    final credentials = LocalPlaylistCredentials.generate();
-    await management.save('profile', credentials);
-    await expectLater(
-      HttpOverrides.runZoned(
-        () => management.revoke('profile'),
-        createHttpClient: (_) => _SetupHttp(managementStatus: 404),
-      ),
-      throwsA(isA<LocalSetupException>()),
-    );
-    expect((await management.read('profile'))?.token, credentials.token);
-    expect(
-      await HttpOverrides.runZoned(
-        () => management.revoke('profile'),
-        createHttpClient: (_) => _SetupHttp(),
-      ),
-      isTrue,
-    );
-    expect(await management.read('profile'), isNull);
-  });
+  test(
+    'an unavailable revoke API keeps credentials and allows a retry',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      const management = LocalPlaylistManagement();
+      final credentials = LocalPlaylistCredentials.generate();
+      await management.save('profile', credentials);
+      await expectLater(
+        HttpOverrides.runZoned(
+          () => management.revoke('profile'),
+          createHttpClient: (_) => _SetupHttp(managementStatus: 404),
+        ),
+        throwsA(isA<LocalSetupException>()),
+      );
+      expect((await management.read('profile'))?.token, credentials.token);
+      expect(
+        await HttpOverrides.runZoned(
+          () => management.revoke('profile'),
+          createHttpClient: (_) => _SetupHttp(),
+        ),
+        isTrue,
+      );
+      expect(await management.read('profile'), isNull);
+    },
+  );
 
   testWidgets('managed first setup archives the locally accepted URL', (
     tester,

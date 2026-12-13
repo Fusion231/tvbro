@@ -41,6 +41,9 @@
     beforeReconnect: function (url) { return transport.checkStream(url); },
     onProviderRejected: function (url, status) { transport.recordStreamRefusal(url, status); }
   });
+  if (!injected.player && !injected.playerModule && environment.TVBroSamsungWebVod) {
+    player = environment.TVBroSamsungWebVod.create(environment, player, function (url) { return transport.checkStream(url); });
+  }
   var cloud = cloudModule ? cloudModule.create({
     core: core,
     config: environment.TVBroSamsungConfig || {},
@@ -63,6 +66,7 @@
   var listeners = [];
   var activeStreamIsLive = true;
   var playerSnapshot = null;
+  var dvr, recordingActive = false, recordingStarting = false, recordingPlaying = null, recordingOpening = null, openings = 0;
 
   function readPlayerState() {
     var current = playerSnapshot || player.getState() || {};
@@ -141,13 +145,14 @@
     requiresHttpsProvider: requiresHttpsProvider,
     onProgress: function () {
       if (!library) return;
-      var state = publicState();
-      listeners.slice().forEach(function (listener) { listener(state); });
+      notifyListeners();
     },
     getState: readPlayerState,
     stop: function () { return player.stop(); },
     openStream: function (stream, rect, preferences, current, context) {
+      if (recordingOpening || recordingStarting || dvr && dvr.isRecording()) return Promise.reject(recordingBusy());
       activeStreamIsLive = stream.isLive !== false;
+      recordingPlaying = null;
       rect = rect || {
         x: 0,
         y: 0,
@@ -155,16 +160,75 @@
         height: environment.innerHeight || 1080
       };
       player.setRect(rect.x, rect.y, rect.width, rect.height);
+      openings++;
       return transport.checkStream(stream.url).then(function () {
         if (current && !current()) { var cancelled = new Error('Odtwarzanie anulowano.'); cancelled.code = 'cancelled'; throw cancelled; }
         var playerOptions = { headers: stream.headers || {}, isLive: activeStreamIsLive,
           bufferPreset: preferences && preferences.bufferPreset || 'default' };
+        if (preferences && preferences.quality && preferences.quality !== 'auto') playerOptions.quality = preferences.quality;
         if (context && (context.headerPolicy === 'xtream-vod-default' || context.headerPolicy === 'stalker-browser')) playerOptions.headerPolicy = context.headerPolicy;
         return player.open(stream.url, playerOptions);
+      }).then(function (value) {
+        openings--; return value;
+      }, function (error) {
+        openings--; throw error;
       });
     },
     onError: function () {}
   });
+
+  function recordingError(code, message) {
+    var error = new Error(message); error.code = code; return error;
+  }
+  function recordingBusy() { return recordingError('dvr_busy', 'A recording is using the provider connection.'); }
+
+  var recordingKey = 'samsung_recordings_v1';
+  var recordingFiles = !injected.playerModule && environment.TVBroSamsungDvrFiles &&
+    environment.TVBroSamsungDvrFiles.create(environment);
+  if (recordingFiles && recordingFiles.available() && environment.TVBroSamsungDvr &&
+      typeof library.dvrContext === 'function' && typeof library.resolveDvrChannel === 'function' &&
+      typeof player.openRecording === 'function') {
+    dvr = environment.TVBroSamsungDvr.create({
+      storage: recordingFiles,
+      onCapture: function (active) { recordingActive = active; notifyListeners(); },
+      getState: function () { return JSON.parse(userState.get(recordingKey) || '{}'); },
+      saveState: function (data) { return userState.set(recordingKey, JSON.stringify(data)); },
+      context: function () {
+        if (environment.document && environment.document.hidden) return null;
+        try {
+          var context = library.dvrContext();
+          return context && context.profileId ? { id: (context.profileSource || 'local') + ':' + context.profileId } : null;
+        } catch (_) { return null; }
+      },
+      canRepeat: function () {
+        return library.query('settings.get', { includeSupporter: true }).then(function (settings) { return settings.autoSyncAllowed === true; });
+      },
+      beforeCapture: function (scheduled) {
+        if (openings) throw recordingBusy();
+        var state = readPlayerState();
+        var playbackActive = state.playing || state.buffering || state.nativeState === 'PAUSED';
+        if (scheduled && playbackActive) throw recordingBusy();
+        if (playbackActive) return library.stopPlayback().then(function () { recordingPlaying = null; });
+      },
+      resolve: function (sourceId, channelId, owner, scheduled) {
+        return library.resolveDvrChannel(sourceId, channelId, owner.slice(owner.indexOf(':') + 1), scheduled);
+      },
+      request: function (url, config) {
+        return transport.request({ url: url, workload: 'recording', headers: config.headers,
+          streamBody: config.stream === true,
+          maximumBodyBytes: config.limit, maximumDecodedBytes: config.limit, totalTimeoutMs: 12000,
+          idleTimeoutMs: 8000 }, { binaryResponse: config.binary }).then(function (response) {
+          var data = typeof response === 'string' ? JSON.parse(response) : response;
+          if (config.binary && data && typeof data.bodyBase64 === 'string' && data.bodyBase64.length <= Math.ceil(config.limit / 3) * 4) {
+            var raw = environment.atob(data.bodyBase64), bytes = new Uint8Array(raw.length);
+            for (var index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index);
+            data.bodyBuffer = bytes.buffer;
+          }
+          return data;
+        });
+      }
+    });
+  }
 
   function friendly(error) {
     var messages = { pin_required: 'Podaj PIN.', pin_invalid: 'Nieprawidłowy PIN.',
@@ -178,6 +242,18 @@
       secure_store_list_failed: 'Nie udało się odczytać listy danych zapisanych na telewizorze. Spróbuj ponownie uruchomić aplikację. [PAMIĘĆ:LISTA]',
       secure_store_read_failed: 'Nie udało się odczytać danych profilu z pamięci telewizora. Spróbuj ponownie uruchomić aplikację. [PAMIĘĆ:ODCZYT]',
       secure_store_write_failed: 'Nie udało się zapisać danych profilu w pamięci telewizora. Poprzedni zapis został zachowany. [PAMIĘĆ:ZAPIS]',
+      dvr_busy: 'Nagrywanie korzysta z połączenia dostawcy. Zatrzymaj bieżące odtwarzanie lub nagrywanie i spróbuj ponownie.',
+      dvr_channel: 'Kanał do nagrania jest niedostępny w aktywnym źródle lub profilu.',
+      dvr_format: error && error.message,
+      dvr_gap: 'Nagranie przerwano z powodu przerwy w strumieniu.',
+      dvr_network: error && error.message,
+      dvr_overlap: 'Harmonogramy nagrań nakładają się.',
+      dvr_repeat: 'Powtarzanie nagrań wymaga funkcji wspierającego.',
+      dvr_schedule: 'Wybierz przyszły termin i czas zakończenia po rozpoczęciu nagrania.',
+      dvr_space: 'Za mało wolnego miejsca na nagranie.',
+      dvr_storage: 'Nie można otworzyć pamięci nagrań w telewizorze.',
+      dvr_unavailable: 'Nagranie lub pamięć nagrań jest niedostępna.',
+      vod_speed_unavailable: 'Wybrana prędkość odtwarzania jest niedostępna dla tego filmu.',
       trailer_unavailable: 'Could not open the trailer or YouTube.',
       epg_timeout: 'Przekroczono czas pobierania programu TV. [EPG:TIMEOUT]',
       epg_network: 'Nie można połączyć się z dostawcą programu TV. [EPG:NETWORK]',
@@ -222,14 +298,20 @@
   }
 
   function publicState() {
-    return library.getState();
+    var state = library.getState();
+    if (dvr) state.recordingActive = recordingActive;
+    return state;
+  }
+
+  function notifyListeners() {
+    var state = publicState();
+    listeners.slice().forEach(function (listener) { listener(state); });
   }
 
   player.onState(function (snapshot) {
     playerSnapshot = snapshot || player.getState() || {};
     library.onState(readPlayerState());
-    var state = publicState();
-    listeners.slice().forEach(function (listener) { listener(state); });
+    notifyListeners();
   });
 
   function syncIfEnabled(action) {
@@ -247,8 +329,12 @@
     environment.document.addEventListener('visibilitychange', function () {
       if (environment.document.hidden) {
         library.query('cache.flush').catch(function () {});
+        if (dvr && dvr.isRecording()) dvr.stop(true).catch(function () {});
         library.stopPlayback().then(function () { return syncIfEnabled('pairing.flush'); }).catch(function () {});
-      } else syncIfEnabled('pairing.autoSync');
+      } else {
+        if (dvr) dvr.tick().catch(function () {});
+        syncIfEnabled('pairing.autoSync');
+      }
     });
   }
   if (typeof environment.addEventListener === 'function') {
@@ -276,13 +362,63 @@
             return launchHttpsUrl(offer && offer.url, trialBrowserUnavailable);
           });
         }
+        if (action === 'player.rates') return typeof player.getSpeedOptions === 'function'
+          ? player.getSpeedOptions() : player.getCapabilities().playbackSpeeds || [];
+        if (action.indexOf('dvr.') === 0) {
+          if (!dvr) throw recordingError('dvr_unavailable', 'Recording is unavailable.');
+          if (action === 'dvr.list') return dvr.list();
+          if (action === 'dvr.start') {
+            if (recordingOpening || recordingStarting || dvr.isRecording()) throw recordingBusy();
+            recordingStarting = true;
+            return dvr.start(args).then(function (value) {
+              recordingStarting = false; return value;
+            }, function (error) { recordingStarting = false; throw error; });
+          }
+          if (action === 'dvr.stop') return dvr.stop();
+          if (action === 'dvr.schedule') return dvr.schedule(args);
+          if (action === 'dvr.cancel') return dvr.cancel(args.id);
+          if (action === 'dvr.remove') {
+            if (recordingPlaying === args.id || recordingOpening && recordingOpening.id === args.id) throw recordingBusy();
+            return dvr.remove(args.id);
+          }
+          throw recordingError('dvr_unavailable', 'Recording action is unavailable.');
+        }
+        if (action === 'playback.play' && args.recordingId) {
+          if (!dvr) throw recordingError('dvr_unavailable', 'Recording is unavailable.');
+          if (recordingOpening || recordingStarting || dvr.isRecording()) throw recordingBusy();
+          var opening = recordingOpening = {id: args.recordingId, cancelled: false};
+          openings++;
+          return Promise.all([dvr.playbackUrl(opening.id), recordingFiles.directoryUrl()]).then(function (paths) {
+            if (opening.cancelled) throw recordingError('cancelled', 'Playback was cancelled.');
+            return library.stopPlayback().then(function () {
+              if (opening.cancelled) throw recordingError('cancelled', 'Playback was cancelled.');
+              activeStreamIsLive = false;
+              if (args.rect) player.setRect(args.rect.x, args.rect.y, args.rect.width, args.rect.height);
+              return player.openRecording(paths[0], paths[1]);
+            });
+          }).then(function (state) {
+            openings--; recordingOpening = null;
+            if (opening.cancelled) throw recordingError('cancelled', 'Playback was cancelled.');
+            recordingPlaying = opening.id; return state;
+          }, function (error) {
+            openings--; recordingOpening = null; throw error;
+          });
+        }
+        if (action === 'playback.stop' && recordingOpening) recordingOpening.cancelled = true;
+        if (dvr && (recordingStarting || dvr.isRecording()) &&
+            /^(playback\.(play|preview)|sources\.(load|cancel|add|update|remove|demo)|profiles\.(select|create|delete)|pairing\.(pull|selectProfile|download|unpair))$/.test(action)) throw recordingBusy();
         if (action === 'backup.files.list' || action === 'backup.import.read' || action === 'backup.export.save') {
           if (!backupFiles) { var unavailable = new Error('Backup files are unavailable.'); unavailable.code = 'backup_unavailable'; throw unavailable; }
           if (action === 'backup.files.list') return args.path ? backupFiles.listDirectory(args.path) : backupFiles.listStorages().then(function (storages) { return { storages: storages }; });
           if (action === 'backup.import.read') return backupFiles.chooseImport(args.path).then(function (bytes) { return { bytes: bytes }; });
           return backupFiles.saveExport(args.bytes, args.filename, args.directoryPath);
         }
-        return library.query(action, args);
+        return library.query(action, args).then(function (value) {
+          if (action === 'playback.stop') recordingPlaying = null;
+          if (dvr && value && value.capabilities) value.capabilities.recording = true;
+          if (action === 'sources.load' && dvr) dvr.tick().catch(function () {});
+          return value;
+        });
       });
     },
     getState: publicState,
@@ -299,7 +435,7 @@
     seek: function (seconds) { return safe(function () { return player.seek(seconds); }); },
     exit: function () {
       return safe(function () {
-        return Promise.all([library.query('cache.flush'), library.query('playback.stop')]).then(function () {
+        return Promise.all([library.query('cache.flush'), library.query('playback.stop'), dvr ? dvr.stop(true) : null]).then(function () {
           if (typeof injected.exit === 'function') return injected.exit();
           if (!environment.tizen || !environment.tizen.application ||
               typeof environment.tizen.application.getCurrentApplication !== 'function') {

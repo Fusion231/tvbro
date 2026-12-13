@@ -366,11 +366,11 @@ void main() {
 
     expect(episodeText('Watched').hitTestable(), findsOneWidget);
     expect(
-      episodeText('Resume from 12:34 · Supporter').hitTestable(),
+      episodeText('Resume from 12:34').hitTestable(),
       findsOneWidget,
     );
     expect(episodeStatus(0, 'Watched'), findsOneWidget);
-    expect(episodeStatus(1, 'Resume from 12:34 · Supporter'), findsOneWidget);
+    expect(episodeStatus(1, 'Resume from 12:34'), findsOneWidget);
     final progress = find.descendant(
       of: _episodeList(1),
       matching: find.byType(LinearProgressIndicator),
@@ -396,7 +396,7 @@ void main() {
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
     expect(episodeText('Watched').hitTestable(), findsNWidgets(2));
-    expect(episodeText('Resume from 12:34 · Supporter'), findsNothing);
+    expect(episodeText('Resume from 12:34'), findsNothing);
     expect(episodeStatus(1, 'Watched'), findsOneWidget);
     expect(
       tester
@@ -427,7 +427,7 @@ void main() {
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
     expect(find.text('Watched'), findsNothing);
-    expect(find.text('Resume from 15:00 · Supporter'), findsOneWidget);
+    expect(find.text('Resume from 15:00'), findsOneWidget);
     expect(_outerScroll(tester).offset, closeTo(offset, 0.1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

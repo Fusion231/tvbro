@@ -90,7 +90,9 @@ class _AccountScreenState extends State<AccountScreen> {
           ? null
           : await const LocalPlaylistManagement().read(profileId);
       if (mounted) {
-        setState(() => _browserProfileId = connection == null ? null : profileId);
+        setState(
+          () => _browserProfileId = connection == null ? null : profileId,
+        );
       }
     } on Exception {
       // The one-time editor remains available when device storage is unavailable.
@@ -383,7 +385,8 @@ class _AccountScreenState extends State<AccountScreen> {
                             IntrinsicHeight(child: cards)
                           else
                             cards,
-                          if (_browserProfileId case final String profileId when editing == null) ...[
+                          if (_browserProfileId case final String profileId
+                              when editing == null) ...[
                             const SizedBox(height: 14),
                             Align(
                               alignment: AlignmentDirectional.centerEnd,
@@ -407,7 +410,6 @@ class _AccountScreenState extends State<AccountScreen> {
                                         if (_editing != null) _closeEditor();
                                         await widget.onCloudSettings();
                                         if (mounted) {
-                                          widget.onSourcesChanged?.call();
                                           Navigator.of(this.context).pop();
                                         }
                                       },

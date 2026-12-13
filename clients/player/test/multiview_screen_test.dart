@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
@@ -112,6 +113,40 @@ void main() {
     final stored = await const FlutterSecureStorage().readAll();
     expect(stored.values.single, isNot(contains('provider.test')));
   });
+
+  testWidgets('Android Back leaves while a pane is still closing', (
+    tester,
+  ) async {
+    final first = Channel(id: '1', name: 'Sport');
+    final second = Channel(id: '2', name: 'News');
+    final controller = _Controller(first, secondary: second);
+    final closed = Completer<void>();
+    controller.pendingClose = closed.future;
+    addTearDown(controller.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(body: Text('Library')),
+      ),
+    );
+    final popped = navigator.currentState!.push<int>(
+      MaterialPageRoute(
+        builder: (_) =>
+            MultiViewScreen(controller: controller, channels: [first, second]),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(controller.closedSlots, [1]);
+    expect(find.text('Library'), findsOneWidget);
+    expect(await popped, 0);
+    closed.complete();
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
     'opening from Home immediately picks content for the first pane',
@@ -1164,6 +1199,7 @@ class _Controller extends MultiViewController {
   final List<(int, MediaItem)> mediaOpens = [];
   (Duration?, StreamInfo?)? handoff;
   final List<int> closedSlots = [];
+  Future<void>? pendingClose;
   final List<MultiViewOpenStatus?> _errors = [null, null];
   int? _audioSlot = 0;
   int? _openingSlot;
@@ -1248,6 +1284,7 @@ class _Controller extends MultiViewController {
   @override
   Future<void> closeSlot(int slot) async {
     closedSlots.add(slot);
+    if (pendingClose case final pending?) await pending;
     _channels.remove(slot);
     _media.remove(slot);
     notifyListeners();

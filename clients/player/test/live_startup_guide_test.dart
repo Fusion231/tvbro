@@ -20,6 +20,9 @@ typedef _NowNext = ({Map<String, Programme> now, Map<String, Programme> next});
 
 class _StartupDatabase implements AppDatabase {
   @override
+  bool get hasLegacyFavoritesAccess => false;
+
+  @override
   Stream<String> get epgChanged => const Stream.empty();
 
   @override
@@ -83,10 +86,7 @@ class _StartupRepository extends LibraryRepository {
   final pendingStreams = <String, Completer<StreamInfo>>{};
 
   @override
-  Future<LibrarySnapshot> load({
-    bool forceRefresh = false,
-    bool refreshGuide = true,
-  }) async =>
+  Future<LibrarySnapshot> load({bool forceRefresh = false}) async =>
       pendingCatalog?.future ??
       LibrarySnapshot(
         categories: const [],

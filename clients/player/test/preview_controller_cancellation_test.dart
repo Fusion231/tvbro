@@ -8,6 +8,7 @@ import 'package:iptvs/data/provider_stream_gate.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/net.dart';
 import 'package:iptvs/player/buffer_preset.dart';
+import 'package:iptvs/player/playback_preferences.dart';
 import 'package:iptvs/player/player_screen.dart';
 import 'package:iptvs/screens/live_preview_controller.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -41,6 +42,72 @@ void main() {
     ProviderStreamGate.instance.debugReset();
     ProviderRequestGate.instance.debugReset();
   });
+
+  test(
+    'a resumed native preview warms current preferences for its next handoff',
+    () async {
+      const nativeChannel = MethodChannel('iptvs/native_preview');
+      const storageChannel = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final allowRead = Completer<void>();
+      final reads = <String>[];
+      var storedPreferences = '{"quality":"720:2500000"}';
+      messenger.setMockMethodCallHandler(nativeChannel, (_) async => null);
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        if (call.method == 'write') {
+          storedPreferences = call.arguments['value'] as String;
+          return null;
+        }
+        expect(call.method, 'read');
+        reads.add(call.arguments['key'] as String);
+        final value = storedPreferences;
+        await allowRead.future;
+        return value;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(nativeChannel, null);
+        messenger.setMockMethodCallHandler(storageChannel, null);
+      });
+
+      final repo = _PendingPreviewRepository();
+      final preview = LivePreviewController(repo: repo)
+        ..adoptFullscreenChannel(
+          const Channel(id: 'a', name: 'Channel A'),
+          from: repo,
+          bufferPreset: BufferPreset.normal,
+        )
+        ..stream = const StreamInfo(url: 'https://provider.test/live')
+        ..nativeActive = true;
+      addTearDown(preview.dispose);
+
+      Future<PlaybackPreferences?>? firstRead;
+      final key = PlaybackPreferencesStore.key('demo', 'live:a');
+      try {
+        await preview.play().timeout(const Duration(seconds: 1));
+        expect(reads, [key]);
+        expect(preview.takePlaybackPreferences('other', 'live:a'), isNull);
+        expect(preview.takePlaybackPreferences('demo', 'live:b'), isNull);
+        firstRead = preview.takePlaybackPreferences('demo', 'live:a');
+        expect(preview.takePlaybackPreferences('demo', 'live:a'), isNull);
+      } finally {
+        allowRead.complete();
+      }
+      expect((await firstRead)?.quality, '720:2500000');
+
+      await PlaybackPreferencesStore().write(
+        'demo',
+        'live:a',
+        const PlaybackPreferences(quality: '480:1000000'),
+      );
+      await preview.play();
+      final secondRead = preview.takePlaybackPreferences('demo', 'live:a');
+      expect((await secondRead)?.quality, '480:1000000');
+      expect(reads, [key, key]);
+    },
+  );
 
   test('failed provider resolution clears loading and explains the connection failure', () async {
     final repo = _PendingPreviewRepository();

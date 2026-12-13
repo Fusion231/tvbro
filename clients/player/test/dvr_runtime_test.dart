@@ -6,6 +6,7 @@ import 'package:iptvs/data/local_profile_store.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/dvr/dvr_schedule.dart';
 import 'package:iptvs/dvr/dvr_service.dart';
+import 'package:iptvs/player/playback_preferences.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/source_config.dart';
 
@@ -63,6 +64,16 @@ void main() {
       expect(db.readSource, config.id);
     },
   );
+  test('reads the saved quality preference for a scheduled channel', () async {
+    final preferences = PlaybackPreferencesStore();
+    await preferences.write(
+      'source',
+      'live:channel',
+      const PlaybackPreferences(quality: '720:2500000'),
+    );
+
+    expect(await recordingQualityPreference('source', 'channel'), '720:2500000');
+  });
   const source = SourceConfig(
     id: 'original',
     kind: SourceKind.demo,

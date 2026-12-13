@@ -18,6 +18,7 @@ void main() {
     bool television = false,
     PreferredSizeWidget? appBar,
     HomeNetworkStatus? networkStatus,
+    Widget? status,
     ValueChanged<ContentKind>? onSelected,
     VoidCallback? onFavoritesSelected,
   }) async {
@@ -47,12 +48,53 @@ void main() {
             favoritesFocusNode: favoritesFocusNode,
             onFavoritesSelected: onFavoritesSelected ?? () {},
             networkStatus: networkStatus,
+            status: status,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
     return (sections: focusNodes, favorites: favoritesFocusNode);
+  }
+
+  for (final size in const [Size(640, 360), Size(960, 540), Size(360, 800)]) {
+    testWidgets('refresh keeps the original Home height at $size', (tester) async {
+      final refreshing = ValueNotifier(false);
+      addTearDown(refreshing.dispose);
+      await pumpHome(
+        tester,
+        size: size,
+        television: size.width > 500,
+        status: ValueListenableBuilder<bool>(
+          valueListenable: refreshing,
+          builder: (_, active, _) => active
+              ? const HomeRefreshBadge('Saving the library…')
+              : const SizedBox.shrink(),
+        ),
+      );
+      final tv = find.byKey(const ValueKey('home-live'));
+      final original = tester.getRect(tv);
+      final heading = tester.getRect(find.text('What would you like to watch?'));
+      if (size.width > 500) {
+        expect(
+          heading.top - tester.getBottomLeft(find.byType(AppBar)).dy,
+          size.height == 360 ? 16 : 30,
+        );
+      }
+      refreshing.value = true;
+      await tester.pump();
+      expect(tester.getRect(tv), original);
+      if (size.width > 500) {
+        final badge = tester.getRect(find.byType(HomeRefreshBadge));
+        expect(badge.top, greaterThanOrEqualTo(heading.top));
+        expect(badge.bottom, lessThanOrEqualTo(heading.bottom));
+        expect(badge.left, greaterThanOrEqualTo(heading.center.dx));
+      }
+      refreshing.value = false;
+      await tester.pump();
+      expect(tester.getRect(tv), original);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final size in const [

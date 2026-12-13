@@ -3,7 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show
@@ -19,6 +19,7 @@ import '../data/device_class.dart';
 import '../data/app_database.dart' show PlaybackPosition;
 import '../data/diagnostics_log.dart';
 import '../data/library_repository.dart';
+import '../data/provider_stream_gate.dart';
 import '../data/load_token.dart';
 import '../data/net.dart' show sourceLoadErrorMessage;
 import '../data/dvr_runtime.dart';
@@ -434,6 +435,7 @@ class ChannelListScreen extends StatefulWidget {
   final SourceStore store;
   final VoidCallback? onManageSources;
   final Future<void> Function()? onRefreshSource;
+  final ValueListenable<String?>? refreshStatus;
   final Future<void> Function()? onOpenRecordings;
   final VoidCallback? onSourcePreferencesChanged;
   final Future<void> Function()? onBeforeSourcePreferences;
@@ -458,6 +460,7 @@ class ChannelListScreen extends StatefulWidget {
     required this.store,
     this.onManageSources,
     this.onRefreshSource,
+    this.refreshStatus,
     this.onOpenRecordings,
     this.onSourcePreferencesChanged,
     this.onBeforeSourcePreferences,
@@ -1048,6 +1051,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         });
     _dataListenable = Listenable.merge([
       _live,
+      widget.repo.epgInProgress,
       _favorites,
       _globalFavorites,
       ..._mediaControllers.values,
@@ -1190,7 +1194,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _tvBrowseResumed = state == AppLifecycleState.resumed;
-    if (_tvBrowseResumed) unawaited(_recheckVisibleFavorites());
+    if (_tvBrowseResumed) {
+      unawaited(_recheckVisibleFavorites());
+      _reloadChangedCatalogs();
+    }
     _syncEpgRefreshActivity();
     _resetTvIdleTimer();
     if (state != AppLifecycleState.paused) return;
@@ -1217,8 +1224,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         ? position.viewportDimension
         : MediaQuery.sizeOf(context).height;
     const buffer = 12;
-    final start = (first - buffer).clamp(0, visible.length);
-    final end = (first + (height / extent).ceil() + buffer).clamp(
+    // Advance in blocks so a single remote step reuses the loaded guide.
+    final block = first ~/ buffer * buffer;
+    final start = (block - buffer).clamp(0, visible.length);
+    final end = (block + (height / extent).ceil() + 2 * buffer).clamp(
       0,
       visible.length,
     );
@@ -1326,7 +1335,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     _catalogReloadQueued = true;
     scheduleMicrotask(() {
       _catalogReloadQueued = false;
-      if (!mounted) return;
+      if (!mounted || !_tvBrowseResumed) return;
       for (final kind in _pendingCatalogChanges.toList()) {
         if (kind == ContentKind.live) {
           if (!_liveLoadStarted) {
@@ -1541,8 +1550,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
 
   Future<bool> _confirmFavoriteAccess(bool promptForSupporter) async {
     if (!mounted) return false;
-    if (!favoritesRequireSupporter) return true;
     final repo = widget.repo;
+    if (!favoritesRequireSupporter || repo.db.hasLegacyFavoritesAccess) {
+      return true;
+    }
     final access = widget.supporterAccess ?? SupporterAccess.instance;
     final allowed = promptForSupporter
         ? await requireSupporter(
@@ -2295,6 +2306,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       _resolving = true;
     });
 
+    final foreignGuide = foreign ? LiveController(repo: repo) : null;
     MultiViewController? controller;
     Channel? restoreChannel;
     final restoreMuted = _preview.channelId != null || _preview.nativeActive
@@ -2426,6 +2438,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           return repo.resolve(channel);
         },
         bufferPreset: bufferPresetFromName(config.bufferPresetName),
+        confirmStreamLimit: (limit) async =>
+            isCurrent() &&
+            await showProviderStreamWarning(context, ProviderStreamLimitReached(limit)) &&
+            isCurrent(),
         resolveMedia: (item) {
           if (!isCurrent() || !_mediaAllowed(item, config)) {
             throw StateError('The selected title is unavailable.');
@@ -2446,6 +2462,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               )
             : await controller.open(0, primary!);
         if (!isCurrent()) return;
+        if (opened.status == MultiViewOpenStatus.cancelled) {
+          restorePreview = false;
+          return;
+        }
         if (!opened.opened) {
           restorePreview =
               opened.status != MultiViewOpenStatus.providerRefused &&
@@ -2465,6 +2485,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           reverseTransitionDuration: Duration.zero,
           pageBuilder: (_, _, _) => MultiViewScreen(
             controller: controller!,
+            guide: foreignGuide ?? _live,
             channels: channels,
             categories: foreign ? const [] : _visibleCategories,
             startEmpty: openDrawerOnDemand,
@@ -2508,7 +2529,6 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                         repo.source.id,
                         ContentKind.live,
                       );
-                      final guide = await repo.nowNext();
                       if (!isCurrent()) {
                         throw StateError('The selected source is unavailable.');
                       }
@@ -2525,8 +2545,8 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                             if (!hidden.contains(category.id)) category,
                         ],
                         favoriteIds: favorites,
-                        now: guide.now,
-                        next: guide.next,
+                        now: const <String, Programme>{},
+                        next: const <String, Programme>{},
                       );
                     }
                     if (!_liveLoadStarted ||
@@ -2599,15 +2619,19 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         );
       }
     } finally {
+      foreignGuide?.dispose();
       if (controller != null) {
-        try {
-          await controller.close();
-        } catch (_) {}
+        final transportsClosed = await controller.closeForLibraryReturn();
+        restorePreview = restorePreview && transportsClosed;
         controller.dispose();
       }
-      if (_isLiveOpenCurrent(generation)) {
+      if (mounted && _isLiveOpenCurrent(generation)) {
         final channel = restoreChannel;
-        if (previewStopped && restorePreview && channel != null && isCurrent()) {
+        if (previewStopped &&
+            restorePreview &&
+            channel != null &&
+            isCurrent() &&
+            ModalRoute.isCurrentOf(context) == true) {
           try {
             final stillAllowed = _unhiddenLiveChannels()
                 .where((candidate) => candidate.id == channel.id)
@@ -2634,12 +2658,14 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             }
           }
         }
-        if (_isLiveOpenCurrent(generation)) {
+        if (mounted && _isLiveOpenCurrent(generation)) {
           setState(() {
             _multiViewOpening = false;
             _resolving = false;
           });
-          if (fromHome && _showHome) _multiViewHomeFocus.requestFocus();
+          if (fromHome && _showHome && ModalRoute.isCurrentOf(context) == true) {
+            _multiViewHomeFocus.requestFocus();
+          }
         }
       }
     }
@@ -2881,6 +2907,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               ),
               epgNow: epg.now,
               epgNext: epg.next,
+              hasLegacyFavoritesAccess: repo.db.hasLegacyFavoritesAccess,
               favoriteInitial: foreign
                   ? true
                   : _isFavorite(ContentKind.live, channel.id),
@@ -3201,8 +3228,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             ? _preview.controller
             : null,
         adoptNativePreview: adoptNative,
-        providerStreamOwner:
-            decision.adoptsEmbeddedPreview || adoptNative
+        takePreviewPlaybackPreferences: adoptNative
+            ? _preview.takePlaybackPreferences
+            : null,
+        providerStreamOwner: decision.adoptsEmbeddedPreview || adoptNative
             ? _preview.providerStreamOwner
             : null,
         // Wayland+HDR: open straight to native mpv (the preview was stopped and
@@ -3229,6 +3258,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         // `FavoritesController` holds only the active source's ids, so a
         // foreign row's star has to be answered — and written — against its own
         // source. A cross-source row is by definition favorited.
+        hasLegacyFavoritesAccess: playRepo.db.hasLegacyFavoritesAccess,
         favoriteInitial: foreign
             ? true
             : _isFavorite(ContentKind.live, channel.id),
@@ -3509,6 +3539,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             repo: repo,
             channels: channels,
             channelsLoading: _live.loading,
+            epgRefreshing: _epgRefreshing,
             onPlayChannel: (channel) => unawaited(
               // The grid's Up/Down already walks this list; the player's
               // should walk the same one.
@@ -3888,13 +3919,19 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         final prepared = await showMediaLoading(
           context,
           message: tr('Loading stream…'),
-          load: () async => (
-            episodes: episodes ?? await loadPlaybackEpisodes(repo, current),
-            stream: await repo.resolveMedia(current),
-          ),
+          load: (token) async {
+            final playlist = episodes ??
+                await loadPlaybackEpisodes(repo, current, token: token);
+            if (token.isCancelled) throw const LoadCancelledException();
+            final stream = await repo.resolveMedia(current);
+            return (
+              episodes: playlist,
+              stream: stream,
+              showMultiView: await multiViewAccess,
+            );
+          },
         );
         if (!mounted || prepared == null) return;
-        final showMultiView = await multiViewAccess;
         if (!_isLiveOpenCurrent(generation)) return;
         episodes = prepared.episodes;
         if (config.id == widget.config.id) {
@@ -3908,7 +3945,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           builder: (_) => PlayerScreen(
             title: current.title,
             stream: prepared.stream,
-            showMultiView: showMultiView,
+            showMultiView: prepared.showMultiView,
             episodes: prepared.episodes,
             loadEpisodeWindow:
                 current.kind == ContentKind.episode &&
@@ -4106,13 +4143,15 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         barrierColor: Colors.black.withValues(alpha: 0.62),
         useSafeArea: false,
         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
-        animationStyle: AnimationStyle(
-          duration: appMotion(context, const Duration(milliseconds: 180)),
-          reverseDuration: appMotion(
-            context,
-            const Duration(milliseconds: 140),
-          ),
-        ),
+        animationStyle: isTelevision
+            ? AnimationStyle.noAnimation
+            : AnimationStyle(
+                duration: appMotion(context, const Duration(milliseconds: 180)),
+                reverseDuration: appMotion(
+                  context,
+                  const Duration(milliseconds: 140),
+                ),
+              ),
         builder: (context) => MediaDetailsSheet(
           repo: repo,
           item: item,
@@ -4373,6 +4412,9 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     compactWideLayout: defaultTargetPlatform == TargetPlatform.android,
     textScale: mounted ? MediaQuery.textScalerOf(context).scale(1) : 1.0,
   );
+
+  bool get _epgRefreshing =>
+      _live.epgRefreshing || widget.repo.epgInProgress.value;
 
   bool get _liveRowsShowEpg => liveRowsShowEpg(
     categoryId: _categoryId,
@@ -4977,11 +5019,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                           ? const HomeNetworkStatus()
                           : null,
                       header: widget.homeHeader,
-                      status: M3uSeriesBackfillBanner(
-                        repo: widget.repo,
-                        onRetryCompleted: () =>
-                            _tabFocusNodes[_tab]?.requestFocus(),
-                      ),
+                      status: _homeStatus(),
                       recentlyWatched: RecentlyWatchedView(
                         key: ValueKey((widget.repo, _homeVisit)),
                         repo: widget.repo,
@@ -5057,6 +5095,22 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           child: child,
         ),
       ),
+    );
+  }
+
+  Widget _homeStatus() {
+    final backfill = M3uSeriesBackfillBanner(
+      repo: widget.repo,
+      compact: true,
+      onRetryCompleted: () => _tabFocusNodes[_tab]?.requestFocus(),
+    );
+    final status = widget.refreshStatus;
+    if (status == null) return backfill;
+    return ValueListenableBuilder<String?>(
+      valueListenable: status,
+      child: backfill,
+      builder: (_, message, child) =>
+          message == null ? child! : HomeRefreshBadge(tr(message)),
     );
   }
 
@@ -5495,6 +5549,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     return LiveTabView(
       header: _toolbarInLivePane ? _buildSectionToolbar(context) : null,
       loading: _live.loading,
+      epgRefreshing: !crossSourceView && _epgRefreshing,
       error: _live.error,
       onRetry: () => _loadLive(forceRefresh: true),
       visible: visible,
@@ -5563,6 +5618,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               builder: (context, _) => EpgGridScreen(
                 repo: widget.repo,
                 channels: visible,
+                epgRefreshing: _epgRefreshing,
                 isPlayingChannel: (channel) =>
                     _preview.stream != null &&
                     !_preview.loading &&

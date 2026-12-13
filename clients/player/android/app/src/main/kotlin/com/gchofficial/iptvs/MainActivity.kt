@@ -1,5 +1,6 @@
 package com.gchofficial.iptvs
 
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -543,6 +544,12 @@ class MainActivity : FlutterActivity() {
         )
         deviceChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "deviceClass" -> result.success(
+                    mapOf(
+                        "television" to isTelevision(),
+                        "lowRam" to (getSystemService(ActivityManager::class.java)?.isLowRamDevice == true),
+                    ),
+                )
                 "isTelevision" -> result.success(isTelevision())
                 "openNetworkSettings" -> result.success(openNetworkSettings())
                 "stableIdentity" -> {

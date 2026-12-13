@@ -9,7 +9,6 @@ import 'package:crypto/crypto.dart';
 import '../data/load_token.dart';
 import '../data/diagnostics_log.dart';
 import '../data/epg_download_cache.dart';
-import '../data/import_progress.dart';
 import '../data/net.dart';
 import '../data/secret_locator_vault.dart' show hasSealedLocator;
 import 'epg_guides.dart';
@@ -58,8 +57,8 @@ class M3uSource
   final String? epgUrl;
 
   /// Extra XMLTV guides layered *under* [epgUrl]/`url-tvg`, in priority order.
-  /// [mergeEpgGuides] lets them fill missing channels and current gaps in the
-  /// higher-priority guide.
+  /// [mergeEpgGuides] lets them fill missing channels, gaps around the current
+  /// time, and extend a higher-priority schedule after its last programme.
   final List<String> extraEpgUrls;
   final Duration epgOffset;
 
@@ -362,6 +361,9 @@ class M3uSource
     if (urls.isEmpty) return const [];
     final tvgIds = buildTvgIdIndex(channels);
     final aliases = buildTvgNameIndex(channels);
+    final variants = primaryUrls.isEmpty
+        ? const <String, List<String>>{}
+        : providerVariants(channels, tvgIds);
     final primaryNames = primaryUrls.isEmpty
         ? const <String, List<String>>{}
         : buildPrimaryEpgNameIndex(channels, explicitNames: aliases);
@@ -406,6 +408,7 @@ class M3uSource
             cachedDownload: (uri, file) =>
                 _downloadToFile(uri, file, token: token),
             tvgIdToChannelIds: tvgIds,
+            variants: primaryUrls.contains(urls[i]) ? variants : const {},
             nameToChannelIds: primaryUrls.contains(urls[i])
                 ? primaryNames
                 : names,
@@ -672,7 +675,7 @@ class M3uSource
           parser.addLine(line);
         }
         parser.finish();
-        return parser.takeBatch();
+        return parser.takeBatch(preserveSeriesIds: true);
       });
     } else {
       final bytes = await download(
@@ -721,7 +724,6 @@ class M3uSource
 
     Stream<M3uParsed> batches(HttpClientResponse response) async* {
       var batchCharacters = 0;
-      var entries = 0;
       await for (final line in operation.readPlaylistLines(
         response,
         limitBodyBytes: limitBodyBytes,
@@ -731,24 +733,12 @@ class M3uSource
         batchCharacters += line.length;
         if (parser.batchLength == 500 ||
             (parser.batchLength > 0 && batchCharacters >= 1024 * 1024)) {
-          entries += parser.batchLength;
           yield parser.takeBatch();
-          reportImportProgress(
-            ImportProgressStage.processing,
-            playlistEntries: entries,
-          );
           batchCharacters = 0;
         }
       }
       parser.finish();
-      if (parser.batchLength != 0) {
-        entries += parser.batchLength;
-        yield parser.takeBatch();
-        reportImportProgress(
-          ImportProgressStage.processing,
-          playlistEntries: entries,
-        );
-      }
+      if (parser.batchLength != 0) yield parser.takeBatch();
     }
 
     Future<void>? reading;
@@ -957,6 +947,7 @@ class M3uParsed {
   final CatchupCapability catchupCapability;
   final int rejectedRows;
   final M3uMediaCatalog media;
+  final M3uSeriesIdentities? seriesIdentities;
   const M3uParsed(
     this.channels,
     this.categories,
@@ -964,6 +955,7 @@ class M3uParsed {
     this.catchupCapability = CatchupCapability.unsupported,
     this.rejectedRows = 0,
     this.media = const M3uMediaCatalog(),
+    this.seriesIdentities,
   ]);
 }
 
@@ -981,13 +973,14 @@ M3uParsed parseM3uPlaylist(String content) {
     parser.addLine(line);
   }
   parser.finish();
-  return parser.takeBatch();
+  return parser.takeBatch(preserveSeriesIds: true);
 }
 
 class _M3uPlaylistParser {
   var channels = <Channel>[];
   var categoryTitles = <String>{};
-  var mediaBuilder = M3uMediaBuilder();
+  final seriesIdentities = M3uSeriesIdentities();
+  late var mediaBuilder = M3uMediaBuilder(seriesIdentities);
   String? headerEpgUrl;
   CatchupCapability capability = CatchupCapability.unsupported;
 
@@ -1167,7 +1160,7 @@ class _M3uPlaylistParser {
     }
   }
 
-  M3uParsed takeBatch() {
+  M3uParsed takeBatch({bool preserveSeriesIds = false}) {
     final batch = M3uParsed(
       channels,
       categoryTitles
@@ -1176,11 +1169,12 @@ class _M3uPlaylistParser {
       headerEpgUrl,
       capability,
       rejectedRows,
-      mediaBuilder.build(),
+      mediaBuilder.build(preserveSeriesIds: preserveSeriesIds),
+      preserveSeriesIds ? null : seriesIdentities,
     );
     channels = <Channel>[];
     categoryTitles.clear();
-    mediaBuilder = M3uMediaBuilder();
+    mediaBuilder = M3uMediaBuilder(seriesIdentities);
     batchLength = 0;
     return batch;
   }
@@ -1209,8 +1203,19 @@ String? _headerEpgAttribute(String line) {
   return values.isEmpty ? null : values.join(',');
 }
 
+// A comma inside metadata is data. Quotes after the delimiter belong to the title.
+final _entryField = RegExp(
+  r'''=\s*(?:".*?"|'.*?')(?=\s*,|\s+[\w-]+\s*=|\s*$)|,''',
+);
+final _embeddedGroup = RegExp(r'\sgroup-title="', caseSensitive: false);
+
 String _entryTitle(String extinf) {
-  final lastQuote = extinf.lastIndexOf('"');
-  final comma = extinf.indexOf(',', lastQuote == -1 ? 0 : lastQuote);
-  return comma == -1 ? '' : extinf.substring(comma + 1).trim();
+  for (final field in _entryField.allMatches(extinf)) {
+    if (extinf[field.start] != ',') continue;
+    // Some exports embed a second copy of the metadata in tvg-name.
+    if (extinf.indexOf(_embeddedGroup, field.end) < 0) {
+      return extinf.substring(field.end).trim();
+    }
+  }
+  return '';
 }

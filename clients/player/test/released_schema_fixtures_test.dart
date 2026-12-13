@@ -106,7 +106,7 @@ void main() {
     );
   }
 
-  test('retiring TMDB refreshes only the affected media catalogue', () async {
+  test('v19 keeps offline titles until the affected catalogue refreshes', () async {
     final path = '${tempDir.path}/retired-metadata.db';
     final fresh = await AppDatabase.openAt(path);
     await fresh.close();
@@ -127,13 +127,27 @@ void main() {
     await old.close();
 
     final upgraded = await AppDatabase.openAt(path);
-    await upgraded.close();
-    final raw = await databaseFactoryFfi.openDatabase(path);
     try {
-      expect(await raw.query('media_items', columns: ['id']), [{'id': 'show'}]);
-      expect(await raw.query('catalog_sync', columns: ['kind']), [{'kind': 'series'}]);
+      expect(await upgraded.catalogRefreshPending('source', ContentKind.movie), isTrue);
+      expect(await upgraded.catalogRefreshPending('source', ContentKind.series), isFalse);
+      for (final (kind, id) in [
+        (ContentKind.movie, 'enriched-film'),
+        (ContentKind.series, 'show'),
+      ]) {
+        expect(await upgraded.lastCatalogSynced('source', kind), isNotNull);
+        expect((await upgraded.readMediaItems('source', kind)).single.id, id);
+      }
+      await upgraded.replaceMediaLibrary(
+        'source', ContentKind.movie, [], const [
+          MediaItem(id: 'enriched-film', title: 'Provider title', kind: ContentKind.movie),
+        ],
+        completeCatalog: true,
+      );
+      expect(await upgraded.catalogRefreshPending('source', ContentKind.movie), isFalse);
+      expect((await upgraded.readMediaItems('source', ContentKind.movie)).single.title,
+          'Provider title');
     } finally {
-      await raw.close();
+      await upgraded.close();
     }
   });
 

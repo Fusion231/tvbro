@@ -37,6 +37,7 @@ void main() {
     await repo.load();
     await source.firstStarted.future;
     final firstRefresh = repo.pendingEpgRefresh;
+    expect(repo.epgInProgress.value, isTrue);
 
     final snapshot = await repo.load();
 
@@ -47,6 +48,7 @@ void main() {
 
     source.firstGate.complete();
     await firstRefresh;
+    expect(repo.epgInProgress.value, isFalse);
     expect((await repo.nowNext()).now['a']?.title, 'Guide 1');
 
     // A completed refresh must not remain an active handoff forever.
@@ -56,6 +58,7 @@ void main() {
   });
 
   test('a cached guide is refreshed after six hours or on demand', () async {
+    source.at = DateTime.now().add(const Duration(hours: 8));
     source.firstGate.complete();
     await repo.load();
     await repo.pendingEpgRefresh;
@@ -82,6 +85,67 @@ void main() {
     await cached.load(forceRefresh: true);
     await cached.pendingEpgRefresh;
     expect(source.tokens, hasLength(3));
+  });
+
+  test('refreshes early when just one channel runs out', () async {
+    source.firstGate.complete();
+    await repo.load();
+    await repo.pendingEpgRefresh;
+    final start = DateTime.now();
+    await db.replaceEpg(source.id, [
+      for (final id in ['a', 'b'])
+        Programme(
+          channelId: id,
+          start: start,
+          stop: start.add(Duration(hours: id == 'a' ? 2 : 24)),
+          title: id,
+        ),
+    ]);
+    var now = start.add(const Duration(minutes: 89));
+    final cached = LibraryRepository(source: source, db: db, now: () => now);
+    await cached.load();
+    expect(cached.pendingEpgRefresh, isNull);
+    now = start.add(const Duration(minutes: 91));
+    await cached.load();
+    expect(cached.pendingEpgRefresh, isNotNull);
+    await cached.pendingEpgRefresh;
+    now = (await db.lastEpgSynced(source.id))!.add(const Duration(minutes: 1));
+    await cached.load();
+    expect(cached.pendingEpgRefresh, isNull);
+    expect(source.tokens, hasLength(2));
+  });
+
+  test('a provider returning only expired listings gets another chance', () async {
+    source.at = DateTime.now().subtract(const Duration(days: 1));
+    source.firstGate.complete();
+    await repo.load();
+    await repo.pendingEpgRefresh;
+    final last = (await db.lastEpgSynced(source.id))!;
+    final cached = LibraryRepository(
+      source: source,
+      db: db,
+      now: () => last.add(const Duration(minutes: 31)),
+    );
+    await cached.load();
+    await cached.pendingEpgRefresh;
+    expect(source.tokens, hasLength(2));
+  });
+
+  test('an automatic retry waits two minutes after failure', () async {
+    source = _GatedEpgSource(fails: true)..firstGate.complete();
+    var now = DateTime.now();
+    repo = LibraryRepository(source: source, db: db, now: () => now);
+    await repo.load();
+    await repo.pendingEpgRefresh;
+    expect(repo.lastEpgRefreshFailed, isTrue);
+    expect(repo.epgInProgress.value, isFalse);
+    now = now.add(const Duration(minutes: 1));
+    await repo.load();
+    expect(repo.pendingEpgRefresh, isNull);
+    now = now.add(const Duration(minutes: 1));
+    await repo.load();
+    await repo.pendingEpgRefresh;
+    expect(source.tokens, hasLength(2));
   });
 
   test('returning to TV after a day downloads the expired guide', () async {

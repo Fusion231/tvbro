@@ -128,7 +128,60 @@
     "Could not load the source.": "Nie udało się wczytać źródła.",
     "No channels, movies or series were found in this source.": "To źródło nie zwróciło kanałów TV, filmów ani seriali.",
     "Could not start the preview.": "Nie udało się uruchomić podglądu.",
+    "Choose a channel to preview live TV.": "Wybierz kanał, aby uruchomić podgląd TV na żywo.",
+    "OK — start preview": "OK — uruchom podgląd",
+    "OK — open fullscreen": "OK — otwórz na pełnym ekranie",
     "Could not load TV guide.": "Nie można wczytać programu TV.",
+    "No programme information for these channels.": "Brak informacji o programie dla tych kanałów.",
+    "No channels match.": "Brak pasujących kanałów.",
+    "Retry": "Ponów",
+    "Retry details": "Ponów pobieranie szczegółów",
+    "Video quality": "Jakość wideo",
+    "Seeking to {position}": "Przewijanie do {position}",
+    "Arrows — choose controls · OK — activate · Back — hide controls": "Strzałki — wybór przycisku · OK — wybierz · Wstecz — ukryj przyciski",
+    "← / → — seek · ↑ / ↓ — controls · OK — controls · Back — return to TV": "← / → — przewijanie · ↑ / ↓ — przyciski · OK — przyciski · Wstecz — powrót do TV",
+    "↑ / ↓ — browse channels · ← / → — controls · OK — show controls · Back — return to TV": "↑ / ↓ — wybór kanału · ← / → — przyciski · OK — pokaż przyciski · Wstecz — powrót do TV",
+    "↑ / ↓ — browse channels · ← — channel list · → — previous channel · OK — show controls · Back — return to TV": "↑ / ↓ — wybór kanału · ← — lista kanałów · → — poprzedni kanał · OK — pokaż przyciski · Wstecz — powrót do TV",
+    "{position} behind live": "{position} za transmisją na żywo",
+    "Go live": "Przejdź do transmisji na żywo",
+    "Recordings": "Nagrania",
+    "Record selected channel": "Nagraj wybrany kanał",
+    "Record live TV": "Nagraj TV na żywo",
+    "Record this programme": "Nagraj ten program",
+    "Schedule recording": "Zaplanuj nagranie",
+    "Repeat weekly": "Powtarzaj co tydzień",
+    "Weekly repeats require Supporter.": "Cotygodniowe powtarzanie wymaga Supportera.",
+    "Keep TVBro open on this TV while recording. Closing the app or letting the TV sleep can stop an active recording.": "Podczas nagrywania pozostaw TVBro otwarte na tym telewizorze. Zamknięcie aplikacji lub uśpienie telewizora może przerwać nagrywanie.",
+    "Loading recordings…": "Wczytywanie nagrań…",
+    "Could not load recordings.": "Nie udało się wczytać nagrań.",
+    "No recordings or schedules.": "Brak nagrań i zaplanowanych programów.",
+    "Storage used: {used} / {limit}": "Zajęte miejsce: {used} / {limit}",
+    "Recording": "Nagrywanie",
+    "Scheduled": "Zaplanowano",
+    "Saved": "Zapisano",
+    "Failed": "Niepowodzenie",
+    "Interrupted": "Przerwano",
+    "Missed": "Pominięto",
+    "Conflict": "Konflikt",
+    "Cancelled": "Anulowano",
+    "Stop": "Zatrzymaj",
+    "Remove": "Usuń",
+    "Cancel schedule": "Anuluj plan",
+    "Recording started.": "Rozpoczęto nagrywanie.",
+    "Recording scheduled.": "Zaplanowano nagranie.",
+    "Weekly recording scheduled.": "Zaplanowano cotygodniowe nagrywanie.",
+    "Weekly": "Co tydzień",
+    "Recording stopped.": "Zatrzymano nagrywanie.",
+    "Recording removed.": "Usunięto nagranie.",
+    "Schedule cancelled.": "Anulowano plan nagrywania.",
+    "Could not start recording.": "Nie udało się rozpocząć nagrywania.",
+    "Could not schedule recording.": "Nie udało się zaplanować nagrania.",
+    "Could not stop recording.": "Nie udało się zatrzymać nagrywania.",
+    "Could not remove recording.": "Nie udało się usunąć nagrania.",
+    "Could not cancel the schedule.": "Nie udało się anulować planu.",
+    "Delete recording?": "Usunąć nagranie?",
+    "Delete recording": "Usuń nagranie",
+    "Cancel": "Anuluj",
     "Could not start playback.": "Nie udało się uruchomić odtwarzania.",
     "Could not stop playback.": "Nie udało się zatrzymać odtwarzania.",
     "Playback failed.": "Błąd odtwarzania.",
@@ -335,11 +388,14 @@
   Object.keys(canonicalMessages).forEach(function (key) { trustedUiKeys[canonicalMessages[key]] = key; });
   Object.keys(uiMessages).forEach(function (key) { if (!trustedUiKeys[uiMessages[key]]) trustedUiKeys[uiMessages[key]] = key; });
   var pageSize = 80;
+  var livePageSize = 40;
+  var homeHistoryPageSize = 12;
   var guideRowHeight = 52, guideWindowSize = 40;
   var view = {
     screen: 'sources', kind: 'm3u', busy: false, profiles: [], profile: null,
     sources: [], settings: {}, caps: {}, history: [], favorites: [], source: null,
-    categories: [], channels: [], filtered: [], category: null, page: 0,
+    categories: [], channels: [], filtered: [], category: null, page: 0, liveFocusIndex: 0, historyPage: 0,
+    recordings: [], schedules: [], recordingQuota: null, recordingRequest: 0, recordingActive: false,
     player: false, playerReady: false, preview: false, chrome: true, channel: null, item: null,
     sourceId: null, playingState: {}, request: 0, playbackRequest: 0,
     mediaRequest: 0, guideRequest: 0, nowNextRequest: 0, statusStage: null, mediaKind: 'movie', mediaCategory: null,
@@ -359,12 +415,14 @@
   var playerZapTimer = null, playerZapFeedbackTimer = null, playerZapPending = null, playerZapDigits = '', previousPlayer = null, readyPlayer = null;
   var guideScrollTimer = null, guideClockTimer = null, guidePaintScheduled = false, guideRenderState = null, channelNowNextTimer = null;
   var previewStart = null, playerStart = null, playerContent = null, nowNextStart = null, mediaStart = null, detailsStart = null;
-  var seekIntent = null, seekTimer = null, seekFlight = null, seekHold = null, scrub = null;
+  var seekIntent = null, seekTimer = null, seekFlight = null, seekHold = null, seekFeedbackTimer = null, scrub = null;
+  var timeshiftRange = null, timeshiftRequest = 0, timeshiftFlight = null, timeshiftAt = 0;
   var episodeNavigation = null, completedEpisodeRequest = null;
   var childrenStart = null, guideStart = null;
   var suspendedDetails = null;
   var seriesList = null, seriesScrollScheduled = false;
-  var mediaMetadataRequest = null, mediaMetadata = Object.create(null);
+  var mediaMetadataRequest = null, mediaMetadataSource = null, mediaMetadataProfile = null;
+  var mediaMetadata = Object.create(null), mediaMetadataOrder = [], mediaEnrichmentQueue = [], mediaEnrichmentActive = false, mediaEnrichmentBlocked = false;
   var artworkScheduled = false;
   var artworkFlights = Object.create(null), artworkInFlight = 0;
   var artworkHosts = Object.create(null), artworkFailures = Object.create(null);
@@ -726,6 +784,7 @@
     if (cancel && record.onCancel) record.onCancel();
     if (!dialogs.length && view.player && !record.followsPlayback) showChrome(true);
     resetPreviewIdleTimer();
+    if (view.screen === 'media' && !dialogs.length) pumpMediaEnrichment();
   }
   function closeAllDialogs() { while (dialogs.length) closeDialog(true); }
   function dialogButton(record, label, action, primary) { var node = button(label, 'button' + (primary ? ' button-primary' : ''), action); record.actions.appendChild(node); return node; }
@@ -846,7 +905,7 @@
     cancelPreviewIdleTimer();
     if (view.screen === 'pairing' && name !== 'pairing') { stopPairingWatch(); ++view.pairingRequest; }
     if (name !== 'catalog') { window.clearTimeout(searchTimer); searchTimer = null; window.clearTimeout(guideScrollTimer); guideScrollTimer = null; window.clearTimeout(channelNowNextTimer); channelNowNextTimer = null; ++view.guideRequest; }
-    if (name !== 'media') { window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null; ++view.mediaRequest; }
+    if (name !== 'media') { window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null; ++view.mediaRequest; resetMediaMetadata(null, null, null); }
     if (name !== view.screen) detailsStart = null;
     var screens = document.querySelectorAll('[data-screen]');
     for (var i = 0; i < screens.length; i++) screens[i].hidden = screens[i].getAttribute('data-screen') !== name;
@@ -878,6 +937,7 @@
     view.languageSelected = data.languageSelected === true; view.languageCode = data.languageCode || 'en';
     view.languages = array(data.languages); applyUiLanguage(view.languageCode);
     ['movie', 'series', 'favorites'].forEach(function (kind) { byId('home-' + kind).hidden = !cap(kind === 'movie' ? 'movies' : kind); });
+    byId('home-recordings').hidden = !cap('recording'); updateRecordingControls();
     ['m3u', 'xtream', 'stalker'].forEach(function (kind) { byId('kind-' + kind).hidden = (view.caps.sourceKinds || []).indexOf(kind) < 0; });
     if ((view.caps.sourceKinds || []).indexOf(view.kind) < 0) view.kind = (view.caps.sourceKinds || [])[0] || 'm3u';
     byId('show-guide').hidden = !cap('guide'); byId('preview-panel').hidden = !cap('preview'); renderFields(); renderSources();
@@ -1404,7 +1464,7 @@
     busy(true); status(t("Loading source…") + ' ' + sourceName(config));
     return afterLoadingPaint().then(function () {
       if (request !== view.request) throw cancelled();
-      return query('sources.load', { id: config.id });
+      return query('sources.load', { id: config.id, deferBackgroundRefresh: true });
     }).then(function (catalog) {
       if (request !== view.request) return;
       clearPlaybackPresentation(); setCatalog(catalog, config); busy(false); if (view.screen === screen) showHome();
@@ -1415,6 +1475,7 @@
       if (catalog.cachePersisted === false) notices.push(t("Could not save the channel list on this TV. It may need to download again next time."));
       if (catalog.expiry && catalog.expiry.notice) notices.push(t(catalog.expiry.notice === 'expired' ? 'Your playlist has expired.' : 'Your playlist expires on {date}.', {date:new Date(catalog.expiry.date).toLocaleDateString()}));
       if (notices.length) status(notices.join(' '), catalog.cachePersisted === false || catalog.expiry && catalog.expiry.notice === 'expired');
+      query('sources.refresh', {sourceId:config.id}).catch(function (error) { if (request === view.request) report(error); });
     }).catch(function (error) {
       if (request !== view.request) return;
       busy(false); report(error, t("Could not load the source."));
@@ -1462,7 +1523,8 @@
   function setCatalog(catalog, config) {
     view.source = catalog.source || config; view.categories = array(catalog.categories); view.channels = array(catalog.channels);
     if (catalog.capabilities) view.caps = catalog.capabilities;
-    view.category = null; view.page = 0; view.nowNext = {}; view.nowNextAt = Object.create(null); view.guideFrom = 0; view.guideStartIndex = 0; view.guideFilter = null;
+    byId('home-recordings').hidden = !cap('recording'); updateRecordingControls();
+    view.category = null; view.page = 0; view.liveFocusIndex = 0; view.nowNext = {}; view.nowNextAt = Object.create(null); view.guideFrom = 0; view.guideStartIndex = 0; view.guideFilter = null;
     view.guideData = Object.create(null); view.guideDataOrder = []; view.guideDataRange = ''; byId('channel-search').value = '';
     view.guideScrollRow = -1; guideRenderState = null;
     text(byId('source-title'), sourceName(view.source)); text(byId('home-source'), sourceName(view.source));
@@ -1482,7 +1544,24 @@
     showScreen('catalog'); renderCategories(); renderChannels();
     var pane = byId('category-list').parentNode;
     focus(firstLiveChannel() || pane.lastCategory || pane.querySelector('[aria-pressed="true"]'));
-    if (!usesLiveGuide()) loadNowNext(view.filtered.slice(view.page * pageSize, (view.page + 1) * pageSize));
+    if (!usesLiveGuide()) loadNowNext(view.filtered.slice(view.page * livePageSize, (view.page + 1) * livePageSize));
+  }
+  function focusedLiveChannel() {
+    var active = document.activeElement, id = active && active.getAttribute && active.getAttribute('data-channel-id');
+    if (id !== null && id !== undefined) {
+      for (var i = 0; i < view.filtered.length; i++) if (String(view.filtered[i].id) === String(id)) return view.filtered[i];
+    }
+    var index = Math.max(0, Math.min(Number(view.liveFocusIndex) || 0, Math.max(0, view.filtered.length - 1)));
+    return view.filtered[index] || null;
+  }
+  function recordCurrentChannel() {
+    if (view.recordingActive) return Promise.resolve();
+    var channel = view.player && view.playingState.isLive ? view.channel : focusedLiveChannel();
+    return channel ? startRecording(channel) : Promise.resolve();
+  }
+  function updateRecordingControls() {
+    if (byId('record-current-channel')) byId('record-current-channel').hidden = !cap('recording') || view.recordingActive;
+    if (byId('player-record')) byId('player-record').hidden = view.recordingActive || !cap('recording');
   }
   function usesLiveGuide() { return cap('guide') && view.guideVisible; }
   function firstLiveChannel() { return usesLiveGuide() ? byId('guide-grid').querySelector('.guide-channel[data-nav]') : byId('channel-list').querySelector('button'); }
@@ -1493,7 +1572,7 @@
       window.clearTimeout(searchTimer); searchTimer = null;
       list.parentNode.browseFocus = null;
       view.category = id; view.page = 0; renderChannels(); focus(firstLiveChannel());
-      if (!usesLiveGuide()) loadNowNext(view.filtered.slice(0, pageSize));
+      if (!usesLiveGuide()) loadNowNext(view.filtered.slice(0, livePageSize));
     });
   }
   function renderCategoryMenu(list, categories, selectedId, allLabel, select) {
@@ -1544,11 +1623,12 @@
         return (view.category === null || (members ? members[channel.id] === true : channel.categoryId === view.category)) && (!term || String(channel.name).toLowerCase().indexOf(term) >= 0 || String(channel.number || '').indexOf(term) >= 0);
       });
       view.filteredCatalog = view.channels; view.guideFilter = filter;
+      view.liveFocusIndex = 0;
       if (!retainGuidePosition) { view.guideStartIndex = 0; view.guideScrollRow = -1; byId('guide-grid').scrollTop = 0; }
       else {view.guideStartIndex = Math.min(view.guideStartIndex,Math.max(0,view.filtered.length - guideWindowSize));byId('guide-grid').scrollTop = Math.min(byId('guide-grid').scrollTop,Math.max(0,view.filtered.length - 1) * guideRowHeight);}
     }
-    var pages = Math.max(1, Math.ceil(view.filtered.length / pageSize)); view.page = Math.max(0, Math.min(view.page, pages - 1));
-    clear(parent); var start = view.page * pageSize, end = Math.min(start + pageSize, view.filtered.length);
+    var pages = Math.max(1, Math.ceil(view.filtered.length / livePageSize)); view.page = Math.max(0, Math.min(view.page, pages - 1));
+    clear(parent); var start = view.page * livePageSize, end = Math.min(start + livePageSize, view.filtered.length);
     if (!usesLiveGuide()) for (var i = start; i < end; i++) appendChannel(view.filtered[i], i, parent);
     byId('channel-empty').hidden = !!view.filtered.length; byId('channel-list').hidden = !view.filtered.length;
     byId('previous-page').disabled = view.page === 0; byId('next-page').disabled = view.page + 1 >= pages;
@@ -1561,7 +1641,7 @@
     else playContent({ channel: channel, sourceId: view.source.id });
   }
   function appendChannel(channel, index, parent) {
-    var node = button('', 'button channel-row' + (view.channel && view.channel.id === channel.id && view.preview ? ' is-playing' : ''), function () { activateChannel(channel); }); node.id = 'channel-row-' + index; node.setAttribute('data-channel-id', channel.id); node.appendChild(element('span', 'channel-number', channel.number || index + 1));
+    var node = button('', 'button channel-row' + (view.channel && view.channel.id === channel.id && view.preview ? ' is-playing' : ''), function () { activateChannel(channel); }); node.id = 'channel-row-' + index; node.setAttribute('data-channel-id', channel.id); node.setAttribute('data-live-index', String(index)); node.appendChild(element('span', 'channel-number', channel.number || index + 1));
     if (channel.logo) image(channel.logo, 'channel-logo', node);
     var copy = element('span', 'channel-copy'); copy.appendChild(element('span', 'channel-name', channel.name));
     var programme = view.nowNext[channel.id] && view.nowNext[channel.id].now;
@@ -1579,7 +1659,7 @@
     var guideRows = byId('guide-grid').querySelectorAll('.guide-channel[data-channel-id]');
     for (var j = 0; j < guideRows.length; j++) guideRows[j].classList.toggle('is-playing', !!(view.preview && view.channel && String(view.channel.id) === guideRows[j].getAttribute('data-channel-id')));
   }
-  function page(delta) { window.clearTimeout(searchTimer); searchTimer = null; view.page += delta; renderChannels(); focus(byId('channel-list').querySelector('button')); loadNowNext(view.filtered.slice(view.page * pageSize, (view.page + 1) * pageSize)); }
+  function page(delta) { window.clearTimeout(searchTimer); searchTimer = null; view.page += delta; renderChannels(); focus(byId('channel-list').querySelector('button')); loadNowNext(view.filtered.slice(view.page * livePageSize, (view.page + 1) * livePageSize)); }
   function loadNowNext(channels) {
     channels = visibleNowNextChannels(channels);
     var loadedAt = view.nowNextAt || (view.nowNextAt = Object.create(null)), now = Date.now();
@@ -1615,7 +1695,7 @@
     var request = view.request, pageIndex = view.page;
     channelNowNextTimer = window.setTimeout(function () {
       channelNowNextTimer = null;
-      if (request === view.request && pageIndex === view.page && view.screen === 'catalog' && !usesLiveGuide() && !view.player) loadNowNext(view.filtered.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize));
+      if (request === view.request && pageIndex === view.page && view.screen === 'catalog' && !usesLiveGuide() && !view.player) loadNowNext(view.filtered.slice(pageIndex * livePageSize, (pageIndex + 1) * livePageSize));
     }, 180);
   }
   function renderNowNext() {
@@ -1633,6 +1713,13 @@
     if (window.TVBroSamsungViewport) window.TVBroSamsungViewport.setPreviewRect(rect);
   }
   function cancelPreviewIdleTimer() { window.clearTimeout(previewIdleTimer); previewIdleTimer = null; }
+  function showPreviewIdle() {
+    byId('preview-placeholder').hidden = false;
+    text(byId('preview-placeholder'), t('Choose a channel to preview live TV.'));
+    text(byId('preview-title'), t('Preview'));
+    text(byId('preview-status'), '');
+    text(byId('preview-hint'), t('OK — start preview'));
+  }
   function idlePreviewChannel() {
     var state = view.playingState || {};
     return view.screen === 'catalog' && view.preview && !view.player && !view.busy &&
@@ -1685,7 +1772,7 @@
     var request = ++view.playbackRequest; view.channel = channel; view.item = null; view.sourceId = view.source.id; view.preview = true; view.player = false; updateLockButtons();
     var start = { request: request, sourceId: view.sourceId, channelId: channel.id, pending: true, ready: false }; previewStart = start;
     document.body.classList.add('preview-open'); nativeRect(previewRect()); text(byId('preview-title'), channel.name); text(byId('preview-status'), t("Loading stream…"));
-    byId('preview-placeholder').hidden = true; text(byId('preview-hint'), t('OK · Fullscreen')); renderNowNext();
+    byId('preview-placeholder').hidden = true; text(byId('preview-hint'), t('OK — open fullscreen')); renderNowNext();
     refreshChannelRows();
     start.promise = query('playback.preview', { channel: channel, sourceId: view.sourceId, rect: previewRect() }).then(function () {
       if (request !== view.playbackRequest) return; start.ready = true; rememberReadyPlayer(channel, view.sourceId); updatePlayer(platform.getState()); refreshChannelRows();
@@ -1696,24 +1783,41 @@
   function suspendPreview() {
     cancelPreviewIdleTimer();
     ++view.playbackRequest; previewStart = null; query('playback.stop').catch(report); view.preview = false; document.body.classList.remove('preview-open'); refreshChannelRows();
-    byId('preview-placeholder').hidden = false; text(byId('preview-hint'), t('OK · Preview'));
+    showPreviewIdle();
   }
   function clearPlaybackPresentation() {
     cancelSeekIntent();
+    ++timeshiftRequest; timeshiftRange = null; timeshiftFlight = null; timeshiftAt = 0;
     cancelPlayerZap();
     cancelPreviewIdleTimer();
     ++view.playbackRequest; previewStart = null; playerContent = null; view.player = false; view.playerReady = false; view.preview = false; view.channel = null; view.item = null;
     window.clearTimeout(hideTimer); hideTimer = null; document.body.classList.remove('player-open'); document.body.classList.remove('preview-open');
-    byId('player-view').hidden = true; byId('preview-placeholder').hidden = false; text(byId('preview-hint'), t('OK · Preview'));
+    byId('player-view').hidden = true; showPreviewIdle();
   }
   function showChrome(value) {
     if (!value && scrub) return;
     var previous = view.chrome; view.chrome = value; byId('player-chrome').hidden = !value; window.clearTimeout(hideTimer); hideTimer = null;
+    if (value) hideSeekFeedback();
     if (value && !previous) focus(byId('play-pause'));
+    if (value && view.playerReady) refreshTimeshiftRange();
     if (value && view.playerReady && view.playingState.playing && !view.playingState.buffering && !dialogs.length) hideTimer = window.setTimeout(function () { hideTimer = null; if (!scrub) showChrome(false); }, 5000);
+  }
+  function hideSeekFeedback() {
+    window.clearTimeout(seekFeedbackTimer); seekFeedbackTimer = null;
+    var node = byId('player-seek-feedback'); node.hidden = true; text(node, '');
+  }
+  function showSeekFeedback(target) {
+    if (view.chrome) { hideSeekFeedback(); return; }
+    var node = byId('player-seek-feedback'); text(node, t('Seeking to {position}', {position:time(target)})); node.hidden = false;
+    window.clearTimeout(seekFeedbackTimer);
+    seekFeedbackTimer = window.setTimeout(function () {
+      seekFeedbackTimer = null;
+      if (!seekHold) { node.hidden = true; text(node, ''); }
+    }, 900);
   }
   function playContent(args) {
     cancelSeekIntent();
+    ++timeshiftRequest; timeshiftRange = null; timeshiftFlight = null; timeshiftAt = 0;
     cancelPlayerZap();
     cancelPreviewIdleTimer();
     var sourceId = args.sourceId || view.source && view.source.id;
@@ -1738,7 +1842,7 @@
     view.player = true; view.playerReady = false; view.playerOrigin = view.screen; byId('player-view').hidden = false; byId('player-view').setAttribute('aria-busy', 'true');
     nativeRect(fullRect()); document.body.classList.add('player-open'); document.body.classList.remove('preview-open');
     text(byId('player-title'), args.channel ? args.channel.name : args.item.title); text(byId('player-status'), t("Loading stream…"));
-    byId('player-favorite').hidden = !cap('favorites'); byId('player-settings').hidden = !(cap('tracks') || cap('rate') || cap('aspect'));
+    byId('player-favorite').hidden = !cap('favorites'); byId('player-settings').hidden = !(cap('tracks') || cap('rate') || cap('aspect') || cap('quality'));
     byId('player-episodes').hidden = !view.episodes || !args.item || args.item.kind !== 'episode'; renderNowNext(); showChrome(!args.keepChromeHidden); if (!args.keepChromeHidden) focus(byId('play-pause'));
     start.promise = query('playback.play', Object.assign({}, args, { sourceId: view.sourceId, rect: fullRect() })).then(function () {
       if (request !== view.playbackRequest) return;
@@ -1798,23 +1902,64 @@
   }
   function cancelSeekIntent() {
     stopSeekHold();
-    window.clearTimeout(seekTimer); seekTimer = null; seekIntent = null; scrub = null;
+    window.clearTimeout(seekTimer); seekTimer = null; seekIntent = null; scrub = null; hideSeekFeedback();
   }
-  function seekDuration(state) {
-    var duration = Number(state && state.duration);
-    return !state || state.isLive || !isFinite(duration) || duration <= 0 ? 0 : duration;
+  function seekBounds(state) {
+    if (!state) return null;
+    if (state.isLive) {
+      var live = timeshiftRange, start = Number(live && live.start), end = Number(live && live.end);
+      return isFinite(start) && isFinite(end) && start >= 0 && end > start ? {start:start,end:end,duration:end-start,live:true} : null;
+    }
+    var duration = Number(state.duration);
+    return isFinite(duration) && duration > 0 ? {start:0,end:duration,duration:duration,live:false} : null;
+  }
+  function seekMaximum(bounds) { return bounds && bounds.live ? Math.max(bounds.start, bounds.end - Math.min(0.5, (bounds.end - bounds.start) / 2)) : bounds ? bounds.end : 0; }
+  function seekDuration(state) { var bounds = seekBounds(state); return bounds ? bounds.duration : 0; }
+  function refreshTimeshiftRange() {
+    var args = playerContent && playerContent.args;
+    var eligible = view.player && view.playerReady && view.playingState.isLive && args && args.channel && !args.item && !args.recordingId;
+    if (!eligible || !view.chrome && !seekIntent && !scrub) {
+      if (!eligible && timeshiftRange) { timeshiftRange = null; updatePlayerTimeline(view.playingState); }
+      return Promise.resolve(null);
+    }
+    var now = Date.now();
+    if (timeshiftFlight) return timeshiftFlight;
+    if (now - timeshiftAt < 1000) return Promise.resolve(timeshiftRange);
+    var request = ++timeshiftRequest, playback = view.playbackRequest;
+    timeshiftAt = now;
+    timeshiftFlight = query('player.timeshift.range').then(function (range) {
+      if (request !== timeshiftRequest || playback !== view.playbackRequest || !view.player) return null;
+      if (seekIntent || scrub) return timeshiftRange;
+      var start = Number(range && range.start), end = Number(range && range.end);
+      timeshiftRange = isFinite(start) && isFinite(end) && start >= 0 && end > start ? {start:start,end:end} : null;
+      updatePlayerTimeline(view.playingState); updatePlayerHint(view.playingState);
+      return timeshiftRange;
+    }).catch(function () {
+      if (request === timeshiftRequest && playback === view.playbackRequest && !seekIntent && !scrub) {
+        timeshiftRange = null; updatePlayerTimeline(view.playingState);
+      }
+      return null;
+    }).then(function (range) { if (request === timeshiftRequest) timeshiftFlight = null; return range; });
+    return timeshiftFlight;
+  }
+  function goLive() {
+    return refreshTimeshiftRange().then(function (range) {
+      if (!range || !view.player || !view.playingState.isLive) return;
+      seekIntent = {request:view.playbackRequest,target:seekMaximum({start:range.start,end:range.end,live:true})};
+      window.clearTimeout(seekTimer); seekTimer = null; updatePlayerTimeline(view.playingState); flushSeekIntent();
+    });
   }
   function setScrubTarget(target) {
-    var state = platform.getState(), duration = seekDuration(state), position = Number(target);
-    if (!view.player || !duration || !isFinite(position)) return false;
-    scrub = {request:view.playbackRequest,target:Math.max(0,Math.min(duration,position))};
+    var state = platform.getState(), bounds = seekBounds(state), position = Number(target);
+    if (!view.player || !bounds || !isFinite(position)) return false;
+    scrub = {request:view.playbackRequest,target:Math.max(bounds.start,Math.min(seekMaximum(bounds),position))};
     showChrome(true); updatePlayerTimeline(state); return true;
   }
   function adjustScrub(delta) {
-    var state = platform.getState(), duration = seekDuration(state);
-    if (!view.player || !duration) return false;
+    var state = platform.getState(), bounds = seekBounds(state);
+    if (!view.player || !bounds) return false;
     var position = scrub && scrub.request === view.playbackRequest ? scrub.target : Number(state.position);
-    if (!isFinite(position)) position = 0;
+    if (!isFinite(position)) position = bounds.start;
     return setScrubTarget(position + delta);
   }
   function cancelScrub() {
@@ -1823,22 +1968,22 @@
   }
   function commitScrub() {
     if (!scrub) return false;
-    var pending = scrub, state = platform.getState(), duration = seekDuration(state);
+    var pending = scrub, state = platform.getState(), bounds = seekBounds(state);
     scrub = null;
-    if (pending.request !== view.playbackRequest || !view.player || !duration) {
+    if (pending.request !== view.playbackRequest || !view.player || !bounds) {
       updatePlayerTimeline(state); return false;
     }
-    seekIntent = {request:view.playbackRequest,target:Math.max(0,Math.min(duration,pending.target))};
+    seekIntent = {request:view.playbackRequest,target:Math.max(bounds.start,Math.min(seekMaximum(bounds),pending.target))};
     window.clearTimeout(seekTimer); seekTimer = null;
     updatePlayerTimeline(state); flushSeekIntent(); return true;
   }
   function seekBarClick(event) {
-    var track = byId('player-progress-track'), bounds = track.getBoundingClientRect(), duration = seekDuration(platform.getState());
-    if (!view.player || !duration || !(bounds.width > 0) || !isFinite(Number(event.clientX))) return;
+    var track = byId('player-progress-track'), trackBounds = track.getBoundingClientRect(), range = seekBounds(platform.getState());
+    if (!view.player || !range || !(trackBounds.width > 0) || !isFinite(Number(event.clientX))) return;
     if (event.detail === 0 && !Number(event.clientX) && !Number(event.clientY)) return;
     if (event.preventDefault) event.preventDefault();
     focus(track);
-    setScrubTarget((Number(event.clientX) - bounds.left) * duration / bounds.width);
+    setScrubTarget(range.start + (Number(event.clientX) - trackBounds.left) * range.duration / trackBounds.width);
     commitScrub();
   }
   function stopSeekHold() {
@@ -1885,10 +2030,11 @@
     });
   }
   function seek(delta) {
-    var state = platform.getState(), duration = seekDuration(state); if (!duration) { showChrome(true); return; }
+    var state = platform.getState(), bounds = seekBounds(state); if (!bounds) { showChrome(true); return; }
     if (view.chrome) showChrome(true);
-    if (!seekIntent || seekIntent.request !== view.playbackRequest) seekIntent = {request:view.playbackRequest,target:Number(state.position) || 0};
-    seekIntent.target = Math.max(0, Math.min(duration, seekIntent.target + delta));
+    if (!seekIntent || seekIntent.request !== view.playbackRequest) seekIntent = {request:view.playbackRequest,target:isFinite(Number(state.position)) ? Number(state.position) : bounds.start};
+    seekIntent.target = Math.max(bounds.start, Math.min(seekMaximum(bounds), seekIntent.target + delta));
+    showSeekFeedback(seekIntent.target); updatePlayerTimeline(state);
     window.clearTimeout(seekTimer);
     seekTimer = window.setTimeout(flushSeekIntent, 120);
   }
@@ -2032,32 +2178,44 @@
   function updatePlayerTimeline(state) {
     state = state || {};
     text(byId('player-clock'), clock(Date.now()));
-    var duration = seekDuration(state), position = Number(state.position);
-    if (!isFinite(position)) position = 0;
-    position = Math.max(0, Math.min(duration, position));
+    var bounds = seekBounds(state), duration = bounds ? bounds.duration : 0, position = Number(state.position);
+    if (!isFinite(position)) position = bounds ? bounds.start : 0;
+    if (bounds) position = Math.max(bounds.start, Math.min(seekMaximum(bounds), position));
     if (!duration || scrub && scrub.request !== view.playbackRequest) scrub = null;
-    if (scrub && scrub.request === view.playbackRequest) position = Math.max(0, Math.min(duration, scrub.target));
-    else if (seekIntent && seekIntent.request === view.playbackRequest) position = Math.max(0, Math.min(duration, seekIntent.target));
+    if (bounds && scrub && scrub.request === view.playbackRequest) position = Math.max(bounds.start, Math.min(seekMaximum(bounds), scrub.target));
+    else if (bounds && seekIntent && seekIntent.request === view.playbackRequest) position = Math.max(bounds.start, Math.min(seekMaximum(bounds), seekIntent.target));
     var progress = byId('player-progress'), track = byId('player-progress-track'); progress.hidden = !duration;
     track.disabled = !duration; track.tabIndex = duration ? 0 : -1;
     track.setAttribute('aria-disabled', duration ? 'false' : 'true');
-    track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', String(duration));
-    track.setAttribute('aria-valuenow', String(position)); track.setAttribute('aria-valuetext', duration ? time(position) + ' / ' + time(duration) : '');
-    byId('player-progress-fill').style.width = (duration ? position * 100 / duration : 0) + '%';
-    text(byId('player-time'), duration ? time(position) + ' / ' + time(duration) : '');
+    track.setAttribute('aria-valuemin', String(bounds ? bounds.start : 0)); track.setAttribute('aria-valuemax', String(bounds ? bounds.end : 0));
+    var liveBehind = bounds && bounds.live ? Math.max(0, bounds.end - position) : 0;
+    var label = bounds && bounds.live ? liveBehind <= 1 ? t('LIVE') : t('{position} behind live', {position:time(liveBehind)}) : duration ? time(position) + ' / ' + time(bounds.end) : '';
+    track.setAttribute('aria-valuenow', String(position)); track.setAttribute('aria-valuetext', label);
+    byId('player-progress-fill').style.width = (duration && bounds ? (position - bounds.start) * 100 / duration : 0) + '%';
+    text(byId('player-time'), label);
+    byId('player-live-edge').hidden = !(bounds && bounds.live);
+    byId('player-go-live').hidden = !(bounds && bounds.live && liveBehind > 2);
     byId('player-channels').hidden = !state.isLive || !playerChannels().length;
     byId('player-previous').hidden = !state.isLive || !playerChannels().length;
     byId('player-previous').disabled = !previousPlayer || previousPlayer.sourceId !== view.sourceId || previousPlayer.profileId !== (view.profile && view.profile.id) || channelIndex(playerChannels(), previousPlayer.channel) < 0;
     byId('player-audio').hidden = !cap('tracks'); byId('player-subtitles').hidden = !cap('tracks');
+    var args = playerContent && playerContent.args;
+    byId('player-record').hidden = view.recordingActive || !cap('recording') || !state.isLive || !view.channel || !args || !args.channel || !!args.recordingId;
   }
   function updatePlayerHint(state) {
     var onSlider = scrub || document.activeElement === byId('player-progress-track');
-    text(byId('player-hint'), state.isLive ? t('OK — controls · ↑ / ↓ — browse channels · ← / → — channel list · 0–9 — channel number') :
-      onSlider ? t('← / → — adjust · OK — seek · Back — cancel') : t('OK — controls · Back — hide controls · Hold seek — keep seeking'));
+    text(byId('player-hint'), onSlider ? t('← / → — adjust · OK — seek · Back — cancel') : view.chrome ?
+      t('Arrows — choose controls · OK — activate · Back — hide controls') : state.isLive ?
+        t('↑ / ↓ — browse channels · ← — channel list · → — previous channel · OK — show controls · Back — return to TV') :
+        t('← / → — seek · ↑ / ↓ — controls · OK — controls · Back — return to TV'));
   }
   function time(seconds) { var n = Math.max(0, Math.floor(Number(seconds) || 0)), m = Math.floor(n / 60); return m + ':' + (n % 60 < 10 ? '0' : '') + (n % 60); }
   function clock(value) { var d = new Date(value); return isNaN(d.getTime()) ? '' : ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
   function updatePlayer(state) {
+    if (state && typeof state.recordingActive === 'boolean' && view.recordingActive !== state.recordingActive) {
+      view.recordingActive = state.recordingActive; updateRecordingControls();
+      if (view.screen === 'recordings') loadRecordings();
+    }
     if (state && typeof state.catalogRevision === 'number' && state.catalogRevision !== view.catalogRevision) {
       var changedCatalog = view.catalogRevision != null; view.catalogRevision = state.catalogRevision;
       if (changedCatalog) refreshLibraryPresentation(true);
@@ -2067,7 +2225,7 @@
       if (state.guideRevision > 0 && view.screen === 'catalog') {
         view.nowNextAt = Object.create(null);
         if (usesLiveGuide()) fetchGuide(true);
-        else loadNowNext(view.filtered.slice(view.page * pageSize, (view.page + 1) * pageSize));
+        else loadNowNext(view.filtered.slice(view.page * livePageSize, (view.page + 1) * livePageSize));
       }
     }
     if (state && typeof state.libraryRevision === 'number' && state.libraryRevision !== view.libraryRevision) {
@@ -2099,12 +2257,13 @@
     } else if (!warningKey) view.catalogPreparationWarningKey = '';
     var previousState = view.playingState || {};
     state = state || {}; view.playingState = state; text(byId('play-pause'), state.playing ? t("Pause") : t("Play"));
+    if (view.player && state.isLive && view.chrome) refreshTimeshiftRange();
     var duration = seekDuration(state);
     byId('seek-back').hidden = !!state.isLive; byId('seek-forward').hidden = !!state.isLive;
     byId('seek-back').disabled = !duration; byId('seek-forward').disabled = !duration; byId('player-live-badge').hidden = !state.isLive;
     updatePlayerHint(state);
     updatePlayerTimeline(state);
-    var label = state.error ? message(state.error, t("Playback failed.")) : state.buffering ? t("Buffering…") : duration ? time(state.position) + ' / ' + time(duration) : state.playing ? t("Live") : t("Paused");
+    var label = state.error ? message(state.error, t("Playback failed.")) : state.buffering ? t("Buffering…") : state.isLive ? t("Live") : duration ? time(state.position) + ' / ' + time(duration) : state.playing ? t("Live") : t("Paused");
     if (view.playerReady) text(byId('player-status'), label); text(byId('preview-status'), label);
     // Loading and rebuffering must preserve the viewer's choice: hidden live
     // controls keep the arrows available for the next channel change.
@@ -2180,7 +2339,174 @@
     if (entry.channel || entry.item) return { channel: entry.channel || undefined, item: entry.item || undefined, sourceId: entry.sourceId };
     return entry.kind && entry.kind !== 'live' ? { item: entry, sourceId: entry.sourceId || view.source && view.source.id } : { channel: entry, sourceId: entry.sourceId || view.source && view.source.id };
   }
-  function renderHistory(parent, entries) { clear(parent); entries.slice(0, 12).forEach(function (entry) { parent.appendChild(mediaCard(entry)); }); }
+  function renderHistory(parent, entries) {
+    if (parent === byId('home-history-list')) { view.history = array(entries); renderHomeHistory(); return; }
+    clear(parent); entries.slice(0, homeHistoryPageSize).forEach(function (entry) { parent.appendChild(mediaCard(entry)); });
+  }
+  function renderHomeHistory() {
+    var list = byId('home-history-list'), entries = array(view.history), active = document.activeElement;
+    var retainedIndex = list.contains(active) && active.getAttribute('data-history-index') !== null ? Number(active.getAttribute('data-history-index')) : -1;
+    var pages = Math.max(1, Math.ceil(entries.length / homeHistoryPageSize));
+    view.historyPage = Math.max(0, Math.min(Number(view.historyPage) || 0, pages - 1));
+    var start = view.historyPage * homeHistoryPageSize, end = Math.min(start + homeHistoryPageSize, entries.length);
+    clear(list);
+    for (var index = start; index < end; index++) {
+      var card = mediaCard(entries[index]); card.id = 'home-history-row-' + index; card.setAttribute('data-history-index', String(index)); list.appendChild(card);
+    }
+    var controls = byId('home-history-controls');
+    controls.hidden = entries.length <= homeHistoryPageSize;
+    byId('home-history-previous').disabled = view.historyPage <= 0;
+    byId('home-history-next').disabled = view.historyPage + 1 >= pages;
+    text(byId('home-history-page'), (view.historyPage + 1) + ' / ' + pages);
+    if (retainedIndex >= start && retainedIndex < end) focus(byId('home-history-row-' + retainedIndex));
+  }
+  function pageHistory(delta) {
+    var pages = Math.max(1, Math.ceil(array(view.history).length / homeHistoryPageSize));
+    var next = Math.max(0, Math.min(pages - 1, (Number(view.historyPage) || 0) + delta));
+    if (next === view.historyPage) return;
+    view.historyPage = next; renderHomeHistory();
+    focus(byId('home-history-row-' + (next * homeHistoryPageSize)) || (delta < 0 ? byId('home-history-previous') : byId('home-history-next')));
+  }
+  function moveHomeHistory(key, active) {
+    if (dialogs.length || view.player || view.screen !== 'home' || key !== 37 && key !== 39) return false;
+    var value = active && active.getAttribute && active.getAttribute('data-history-index');
+    if (value === null || value === undefined) return false;
+    var index = Number(value), next = index + (key === 37 ? -1 : 1);
+    if (!isFinite(index) || next < 0 || next >= array(view.history).length) return false;
+    var nextPage = Math.floor(next / homeHistoryPageSize);
+    if (nextPage !== view.historyPage) { view.historyPage = nextPage; renderHomeHistory(); }
+    focus(byId('home-history-row-' + next)); return true;
+  }
+  function showRecordings() {
+    if (!cap('recording')) return;
+    view.recordingReturnFocus = document.activeElement;
+    showScreen('recordings'); focus(byId('recordings-refresh'));
+    return loadRecordings().then(function () {
+      if (view.screen !== 'recordings') return;
+      focus(byId('recordings-list').querySelector('button') || byId('recordings-schedules').querySelector('button') || byId('recordings-refresh'));
+    });
+  }
+  function recordingBytes(value) {
+    var bytes = Number(value); if (!isFinite(bytes) || bytes < 0) return '';
+    var units = ['B','KB','MB','GB','TB'], unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+    var amount = unit ? Number(bytes.toFixed(1)) : Math.round(bytes);
+    return amount + ' ' + units[unit];
+  }
+  function recordingTime(value) {
+    var date = new Date(value); return isNaN(date.getTime()) ? '' : date.toLocaleString(uiLanguage);
+  }
+  function recordingStatus(value) {
+    var labels = {recording:'Recording',scheduled:'Scheduled',complete:'Saved',saved:'Saved',failed:'Failed',interrupted:'Interrupted',missed:'Missed',conflict:'Conflict',cancelled:'Cancelled'};
+    return t(labels[value] || 'Saved');
+  }
+  function renderRecordings() {
+    var recordings = array(view.recordings), schedules = array(view.schedules), list = byId('recordings-list'), planned = byId('recordings-schedules');
+    clear(list); clear(planned);
+    recordings.forEach(function (recording) {
+      var row = element('div', 'recording-row');
+      var play = button(recording.title || t('Recording'), 'button recording-row-title', function () { playRecording(recording); });
+      play.disabled = recording.status === 'recording' || Number(recording.bytes) === 0;
+      row.appendChild(play);
+      row.appendChild(element('span', 'recording-row-meta', recordingStatus(recording.status)));
+      if (recording.bytes != null) row.appendChild(element('span', 'recording-row-meta', recordingBytes(recording.bytes)));
+      if (recording.startedAt) row.appendChild(element('span', 'recording-row-meta', recordingTime(recording.startedAt)));
+      if (recording.status === 'recording') row.appendChild(button(t('Stop'), 'button', function () { stopRecording(recording.id); }));
+      else row.appendChild(button(t('Remove'), 'button', function () { removeRecording(recording); }));
+      list.appendChild(row);
+    });
+    schedules.forEach(function (schedule) {
+      var row = element('div', 'recording-row');
+      row.appendChild(element('span', 'recording-row-title', schedule.title || t('Scheduled')));
+      row.appendChild(element('span', 'recording-row-meta', recordingStatus(schedule.status)));
+      if (schedule.startAt) row.appendChild(element('span', 'recording-row-meta', recordingTime(schedule.startAt)));
+      if (schedule.repeat && schedule.repeat.length) row.appendChild(element('span', 'recording-row-meta', t('Weekly')));
+      row.appendChild(button(t('Cancel schedule'), 'button', function () { cancelScheduledRecording(schedule.id); }));
+      planned.appendChild(row);
+    });
+    var quota = view.recordingQuota, used = quota && Number(quota.usedBytes), limit = quota && Number(quota.limitBytes);
+    text(byId('recordings-quota'), quota && isFinite(used) && isFinite(limit) ? t('Storage used: {used} / {limit}', {used:recordingBytes(used),limit:recordingBytes(limit)}) : '');
+    byId('recordings-empty').hidden = !!(recordings.length || schedules.length);
+  }
+  function loadRecordings() {
+    var request = ++view.recordingRequest, screen = view.screen;
+    text(byId('recordings-status'), t('Loading recordings…')); byId('recordings-retry').hidden = true;
+    return query('dvr.list').then(function (data) {
+      if (request !== view.recordingRequest || screen !== view.screen) return;
+      view.recordings = array(data && data.recordings); view.schedules = array(data && data.schedules); view.recordingQuota = data && data.quota || null;
+      view.recordingActive = view.recordings.some(function (row) { return row.status === 'recording'; }); updateRecordingControls();
+      renderRecordings(); text(byId('recordings-status'), '');
+    }).catch(function (error) {
+      if (request === view.recordingRequest && screen === view.screen) {
+        text(byId('recordings-status'), message(error, t('Could not load recordings.'))); byId('recordings-retry').hidden = false;
+      }
+    });
+  }
+  function playRecording(recording) {
+    return playContent({item:{id:recording.id,title:recording.title,kind:'movie'},sourceId:view.source && view.source.id,recordingId:recording.id});
+  }
+  function startRecording(channel, title, record) {
+    if (!cap('recording') || !channel || !view.source) return Promise.resolve();
+    if (view.recordingActive) return Promise.resolve();
+    return query('dvr.start', {sourceId:view.source.id,channelId:channel.id,title:title || channel.title || channel.name}).then(function (data) {
+      view.recordingActive = !!(data && data.status === 'recording'); updateRecordingControls(); updatePlayerTimeline(view.playingState);
+      status(t('Recording started.'));
+      if (record && !record.closed) closeDialog(false, record);
+      if (view.screen === 'recordings') return loadRecordings();
+      return data;
+    }).catch(function (error) {
+      if (record && !record.closed) text(record.error, message(error, t('Could not start recording.')));
+      else report(error, t('Could not start recording.'));
+    });
+  }
+  function scheduleProgramme(channel, programme, repeat, record) {
+    if (!cap('recording') || !channel || !programme || !view.source) return Promise.resolve();
+    var startAt = new Date(programme.start), endAt = new Date(programme.stop);
+    if (isNaN(startAt.getTime()) || isNaN(endAt.getTime()) || endAt <= startAt) {
+      if (record) text(record.error, t('Could not schedule recording.'));
+      else status(t('Could not schedule recording.'), true);
+      return Promise.resolve();
+    }
+    var args = {sourceId:view.source.id,channelId:channel.id,title:programme.title,startAt:startAt.getTime(),endAt:endAt.getTime()};
+    if (repeat) args.repeat = [startAt.getDay()];
+    return query('dvr.schedule', args).then(function (data) {
+      status(t(repeat ? 'Weekly recording scheduled.' : 'Recording scheduled.'));
+      if (record && !record.closed) closeDialog(false, record);
+      if (view.screen === 'recordings') return loadRecordings();
+      return data;
+    }).catch(function (error) {
+      if (record && !record.closed) text(record.error, message(error, t('Could not schedule recording.')));
+      else report(error, t('Could not schedule recording.'));
+    });
+  }
+  function stopRecording(id) {
+    return query('dvr.stop', {id:id}).then(function (data) {
+      view.recordingActive = false; updateRecordingControls(); updatePlayerTimeline(view.playingState);
+      status(t('Recording stopped.'));
+      if (view.screen === 'recordings') return loadRecordings();
+      return data;
+    }).catch(function (error) { report(error, t('Could not stop recording.')); });
+  }
+  function cancelScheduledRecording(id) {
+    return query('dvr.cancel', {id:id}).then(function (data) {
+      status(t('Schedule cancelled.'));
+      if (view.screen === 'recordings') return loadRecordings();
+      return data;
+    }).catch(function (error) { report(error, t('Could not cancel the schedule.')); });
+  }
+  function removeRecording(recording) { return confirmRecordingRemoval(recording); }
+  function confirmRecordingRemoval(recording) {
+    var record = dialog(t('Delete recording?'));
+    record.body.appendChild(element('p', 'muted', recording.title || t('Recording')));
+    dialogButton(record, t('Delete recording'), function () {
+      query('dvr.remove', {id:recording.id}).then(function () {
+        closeDialog(false, record); status(t('Recording removed.'));
+        if (view.screen === 'recordings') return loadRecordings();
+      }).catch(function (error) { if (!record.closed) text(record.error, message(error, t('Could not remove recording.'))); });
+    }, true);
+    dialogButton(record, t('Cancel'), function () { closeDialog(true, record); });
+    focus(record.actions.firstChild); return record;
+  }
   function mediaCard(entry) {
     var args = contentArgs(entry), item = args.item || args.channel, node = button('', 'media-card', function () { openEntry(entry); });
     renderMediaCard(node, item);
@@ -2192,47 +2518,91 @@
     node.appendChild(element('span', 'media-card-title', item.title || item.name));
     if (item.year || item.rating) node.appendChild(element('span', 'media-card-meta', [item.year, item.rating].filter(function (value) { return value != null && value !== ''; }).join(' · ')));
   }
+  function resetMediaMetadata(request, source, profile) {
+    mediaMetadataRequest = request; mediaMetadataSource = source; mediaMetadataProfile = profile;
+    mediaMetadata = Object.create(null); mediaMetadataOrder = []; mediaEnrichmentQueue = []; mediaEnrichmentBlocked = false;
+  }
+  function rememberMediaMetadata(key, state, failed) {
+    if (mediaMetadata[key] !== state) return;
+    state.status = failed ? 'failed' : 'done'; state.card = null; state.item = null;
+    mediaMetadata[key] = failed ? state : true;
+    var previous = mediaMetadataOrder.indexOf(key); if (previous >= 0) mediaMetadataOrder.splice(previous, 1);
+    mediaMetadataOrder.push(key);
+    while (mediaMetadataOrder.length > 128) {
+      var expired = mediaMetadataOrder.shift(), entry = mediaMetadata[expired];
+      if (entry === true || entry && entry.status === 'failed') delete mediaMetadata[expired];
+    }
+  }
+  function pumpMediaEnrichment() {
+    if (view.screen !== 'media' || !view.source) { resetMediaMetadata(null, null, null); return; }
+    if (mediaMetadataRequest !== view.mediaRequest || mediaMetadataSource !== view.source || mediaMetadataProfile !== view.profile) {
+      resetMediaMetadata(view.mediaRequest, view.source, view.profile);
+    }
+    if (mediaEnrichmentActive || mediaEnrichmentBlocked || dialogs.length || detailsStart || !mediaEnrichmentQueue.length) return;
+    var request = mediaMetadataRequest, source = mediaMetadataSource, profile = mediaMetadataProfile;
+    var batch = mediaEnrichmentQueue.splice(0, 4), layout = seriesList && seriesList.layout;
+    var firstChanged = layout ? layout.count : 0;
+    batch.forEach(function (state) { state.status = 'active'; state.item = state.card.item; });
+    mediaEnrichmentActive = true;
+    function current() { return request === view.mediaRequest && source === view.source && profile === view.profile && view.screen === 'media'; }
+    query('media.enrich', {items:batch.map(function (state) { return state.item; })}).then(function (items) {
+      if (!current()) return;
+      var updated = Object.create(null);
+      array(items).forEach(function (item) { updated[JSON.stringify([item.kind,item.id])] = item; });
+      batch.forEach(function (state) {
+        var mounted = state.card, originalItem = state.item, value = updated[state.key];
+        if (mediaMetadata[state.key] !== state || !mounted || !originalItem) return;
+        var hadMeta = !!(mounted.item.year || mounted.item.rating);
+        rememberMediaMetadata(state.key, state);
+        if (!value) return;
+        var repaint = ['poster','title','year','rating'].some(function (field) { return Object.prototype.hasOwnProperty.call(value,field) && value[field] !== mounted.item[field]; });
+        Object.keys(value).forEach(function (field) { originalItem[field] = value[field]; mounted.item[field] = value[field]; });
+        if (mounted.seriesIndex < firstChanged && hadMeta !== !!(mounted.item.year || mounted.item.rating)) firstChanged = mounted.seriesIndex;
+        if (repaint && mounted.node.parentNode) renderMediaCard(mounted.node, mounted.item);
+      });
+      if (layout && firstChanged < layout.count) { layout.count = firstChanged; seriesList.window = null; scheduleSeriesScroll(); }
+    }).catch(function () {
+      if (current()) {
+        batch.forEach(function (state) {
+          rememberMediaMetadata(state.key, state, true);
+        });
+        mediaEnrichmentBlocked = true;
+      }
+    }).then(function () {
+      batch.forEach(function (state) { if (mediaMetadata[state.key] !== true) { state.card = null; state.item = null; } });
+      mediaEnrichmentActive = false; pumpMediaEnrichment();
+    });
+  }
   function enrichMediaCards(cards) {
     var request = view.mediaRequest, source = view.source, profile = view.profile;
     if (view.screen !== 'media' || !source) return;
-    if (mediaMetadataRequest !== request) { mediaMetadataRequest = request; mediaMetadata = Object.create(null); }
-    var targets = cards.filter(function (card) {
-      var item = card.item, key = JSON.stringify([item.kind,item.id]);
-      if (item.kind !== 'movie' && item.kind !== 'series') return false;
-      if (mediaMetadata[key]) { if (mediaMetadata[key] !== true) mediaMetadata[key] = card; return false; }
-      mediaMetadata[key] = card; return true;
+    if (mediaMetadataRequest !== request || mediaMetadataSource !== source || mediaMetadataProfile !== profile) resetMediaMetadata(request, source, profile);
+    mediaEnrichmentBlocked = false;
+    var visibleCards = Object.create(null);
+    cards.forEach(function (card) {
+      var item = card.item;
+      if (item.kind === 'movie' || item.kind === 'series') visibleCards[JSON.stringify([item.kind,item.id])] = card;
     });
-    if (!targets.length) return;
-    function current() { return request === view.mediaRequest && source === view.source && profile === view.profile && view.screen === 'media'; }
-    function nextBatch() {
-      // Small batches repaint early even with the public API's request pacing.
-      var batch = targets.splice(0,4);
-      query('media.enrich', {items:batch.map(function (card) { return card.item; })}).then(function (items) {
-        if (!current()) return;
-        var updated = Object.create(null), layout = seriesList && seriesList.layout;
-        var firstChanged = layout ? layout.count : 0;
-        array(items).forEach(function (item) { updated[JSON.stringify([item.kind,item.id])] = item; });
-        batch.forEach(function (card) {
-          var key = JSON.stringify([card.item.kind,card.item.id]), mounted = mediaMetadata[key], value = updated[key]; mediaMetadata[key] = true;
-          if (!value) return;
-          var hadMeta = !!(mounted.item.year || mounted.item.rating);
-          var repaint = ['poster','title','year','rating'].some(function (field) { return Object.prototype.hasOwnProperty.call(value,field) && value[field] !== mounted.item[field]; });
-          Object.keys(value).forEach(function (field) { card.item[field] = value[field]; mounted.item[field] = value[field]; });
-          if (mounted.seriesIndex < firstChanged && hadMeta !== !!(mounted.item.year || mounted.item.rating)) firstChanged = mounted.seriesIndex;
-          if (repaint && mounted.node.parentNode) renderMediaCard(mounted.node, mounted.item);
-        });
-        if (layout && firstChanged < layout.count) { layout.count = firstChanged; seriesList.window = null; scheduleSeriesScroll(); }
-        if (targets.length) nextBatch();
-      }).catch(function () {
-        if (current()) batch.concat(targets).forEach(function (card) { mediaMetadata[JSON.stringify([card.item.kind,card.item.id])] = true; });
-      });
-    }
-    nextBatch();
+    mediaEnrichmentQueue = mediaEnrichmentQueue.filter(function (state) {
+      var card = visibleCards[state.key];
+      if (!card) { if (mediaMetadata[state.key] === state) delete mediaMetadata[state.key]; return false; }
+      state.card = card; delete visibleCards[state.key]; return true;
+    });
+    Object.keys(visibleCards).forEach(function (key) {
+      var card = visibleCards[key], state = mediaMetadata[key];
+      if (state === true) return;
+      if (state && state.status === 'active') { state.card = card; return; }
+      if (state && state.status === 'queued') { state.card = card; return; }
+      if (state && state.status === 'failed') { state.status = 'queued'; state.card = card; mediaEnrichmentQueue.push(state); return; }
+      state = {key:key,status:'queued',card:card}; mediaMetadata[key] = state; mediaEnrichmentQueue.push(state);
+    });
+    pumpMediaEnrichment();
   }
   function showMedia(kind, favoritesData) {
     if (!view.source && kind !== 'favorites' || view.screen === 'media' && view.mediaKind === kind) return;
     if (kind === 'favorites' && !favoritesData) {
       var profileRequest = view.request, mediaRequest = ++view.mediaRequest;
+      resetMediaMetadata(mediaRequest, view.source, view.profile);
       function currentRequest() { return profileRequest === view.request && mediaRequest === view.mediaRequest; }
       return query('favorites.list').then(function (data) {
         if (currentRequest()) showMedia(kind, data);
@@ -2242,6 +2612,7 @@
     }
     window.clearTimeout(mediaSearchTimer); mediaSearchTimer = null;
     var request = ++view.mediaRequest, sourceRequest = view.request;
+    resetMediaMetadata(request, view.source, view.profile);
     function current() { return request === view.mediaRequest && sourceRequest === view.request && view.mediaKind === kind && view.screen === 'media'; }
     view.mediaKind = kind; view.mediaCategory = null; view.mediaPage = 1; view.mediaSlice = 0; byId('media-search').value = '';
     byId('media-view').setAttribute('data-kind', kind);
@@ -2279,6 +2650,7 @@
     var key = JSON.stringify([view.request, source && source.id, args]);
     if (mediaStart && mediaStart.key === key && mediaStart.request === view.mediaRequest) return mediaStart.promise;
     var request = ++view.mediaRequest, start = { key: key, request: request }; mediaStart = start;
+    resetMediaMetadata(request, source, view.profile);
     function current() { return request === view.mediaRequest && source === view.source && view.screen === 'media' && args.kind === view.mediaKind && args.categoryId === view.mediaCategory && args.page === view.mediaPage && args.query === byId('media-search').value; }
     if (args.kind === 'series') {
       seriesList = {request:request,source:source,categoryId:args.categoryId,query:args.query,shown:0,keys:Object.create(null),ready:false,loading:true,failed:false,paused:false};
@@ -2479,7 +2851,10 @@
         if (!current()) throw cancelled();
         showLive();
         return playContent(args);
-      }).catch(function (error) { if (current()) report(error); }).then(function () { if (detailsStart === start) detailsStart = null; });
+      }).catch(function (error) { if (current()) report(error); }).then(function () {
+        if (detailsStart === start) detailsStart = null;
+        pumpMediaEnrichment();
+      });
       return start.promise;
     }
     status(t("Loading details…"), false, true);
@@ -2488,7 +2863,7 @@
       status('');
       var pending = Promise.resolve().then(function () { return query('media.details', {item:args.item}); });
       showDetails(args.item, args.sourceId, args.item, pending);
-    }).catch(function (error) { if (current()) report(error); }).then(function () { if (detailsStart === start) detailsStart = null; });
+    }).catch(function (error) { if (current()) report(error); }).then(function () { if (detailsStart === start) detailsStart = null; pumpMediaEnrichment(); });
     return start.promise;
   }
   function showDetails(item, sourceId, originalItem, pending) {
@@ -2576,7 +2951,19 @@
     var sourceHints = element('p', 'muted'), sourceTitle = element('p', 'muted');
     footer.appendChild(sourceHints); footer.appendChild(sourceTitle);
     var metadataStatus = element('p', 'muted details-metadata-status');
-    metadataStatus.setAttribute('role', 'status'); footer.appendChild(metadataStatus); footer.appendChild(refresh);
+    metadataStatus.setAttribute('role', 'status'); footer.appendChild(metadataStatus);
+    var metadataRetry = button(t('Retry details'), 'button details-metadata-retry', function () {
+      if (metadataRetry.disabled) return;
+      metadataRetry.disabled = true; metadataRetry.hidden = true; text(metadataStatus, t('Loading provider details…'));
+      query('media.details', {item:originalItem || item}).then(function (updated) {
+        if (!detailsCurrent(record)) return;
+        item = updated || item; record.item = item; paintDetails();
+      }).catch(function (error) {
+        if (detailsCurrent(record)) { text(metadataStatus, message(error, t('Could not refresh details.'))); metadataRetry.hidden = false; }
+      }).then(function () { metadataRetry.disabled = false; });
+    });
+    metadataRetry.hidden = true; record.metadataStatus = metadataStatus; record.metadataRetry = metadataRetry;
+    footer.appendChild(metadataRetry); footer.appendChild(refresh);
     function paintDetails() {
       var artwork = item.backdrop || item.poster;
       if (artwork !== backdropUrl) {
@@ -2612,8 +2999,8 @@
       pending.then(function (updated) {
         if (!detailsCurrent(record)) return;
         item = updated || item; record.item = item; paintDetails();
-      }).catch(function () {
-        if (detailsCurrent(record)) text(metadataStatus, t('Could not refresh details.'));
+      }).catch(function (error) {
+        if (detailsCurrent(record)) { text(metadataStatus, message(error, t('Could not refresh details.'))); metadataRetry.hidden = false; }
       });
     }
     focus(primary); return record;
@@ -2996,18 +3383,35 @@
     if (record) text(record.error, message(error, t('Could not update favorites.'))); else report(error);
   }
   function showGuide() {
+    var active = document.activeElement, value = active && active.getAttribute && (active.getAttribute('data-live-index') || active.getAttribute('data-guide-index'));
+    if (value !== null && value !== undefined) view.liveFocusIndex = Math.max(0, Number(value) || 0);
+    var index = Math.max(0, Math.min(view.liveFocusIndex || 0, Math.max(0, view.filtered.length - 1)));
     view.guideVisible = !usesLiveGuide();
-    if (usesLiveGuide()) syncLiveGuide(); else renderChannels();
-    focus(firstLiveChannel() || byId('show-guide'));
-    if (!usesLiveGuide()) loadNowNext(view.filtered.slice(view.page * pageSize, (view.page + 1) * pageSize));
+    if (usesLiveGuide()) {
+      byId('guide-grid').scrollTop = index * guideRowHeight;
+      view.guideStartIndex = Math.max(0, Math.min(Math.max(0, view.filtered.length - guideWindowSize), index - 6));
+      syncLiveGuide();
+      var guideRow = guideRenderState && guideRenderState.records[String(view.filtered[index] && view.filtered[index].id)];
+      focus(guideRow && guideRow.row.firstChild || firstLiveChannel() || byId('show-guide'));
+    } else {
+      view.page = Math.floor(index / livePageSize);
+      renderChannels();
+      focus(byId('channel-row-' + index) || firstLiveChannel() || byId('show-guide'));
+      loadNowNext(view.filtered.slice(view.page * livePageSize, (view.page + 1) * livePageSize));
+    }
   }
   function syncLiveGuide() {
     var visible = usesLiveGuide(); byId('guide-panel').hidden = !visible; byId('channel-panel').hidden = visible;
     text(byId('show-guide'), t(visible ? 'Channel list' : 'TV guide')); byId('show-guide').setAttribute('aria-pressed', visible ? 'true' : 'false');
     if (visible && view.screen === 'catalog') {
+      clear(byId('channel-list'));
       if (!view.guideFrom) view.guideFrom = Date.now() - Date.now() % 1800000;
       fetchGuide();
-    } else ++view.guideRequest;
+    } else {
+      ++view.guideRequest;
+      var rows = byId('guide-rows');
+      if (rows) { clear(rows); guideRenderState = null; }
+    }
   }
   function guideWindowChannels() {
     var grid = byId('guide-grid'), firstVisible = Math.floor(grid.scrollTop / guideRowHeight);
@@ -3026,6 +3430,19 @@
     });
     while (view.guideDataOrder.length > 240) delete view.guideData[view.guideDataOrder.shift()];
   }
+  function setGuideFeedback(stage, value) {
+    var row = byId('guide-feedback-row'), node = byId('guide-feedback'), retry = byId('guide-retry');
+    text(node, value ? t(value) : ''); node.hidden = !value; row.hidden = !value;
+    retry.hidden = stage !== 'error';
+  }
+  function guideHasInfo(channels) {
+    for (var i = 0; i < channels.length; i++) {
+      var id = channels[i].id, data = view.guideData[id], nowNext = view.nowNext[id];
+      if (data && data.length || nowNext && (nowNext.now || nowNext.next)) return true;
+    }
+    return false;
+  }
+  function retryGuide() { return fetchGuide(true); }
   function groupGuideProgrammes(programmes) {
     var grouped = Object.create(null);
     programmes.forEach(function (programme) {
@@ -3063,22 +3480,35 @@
     // per-channel provider requests for forty off-screen guide rows.
     var firstVisible = Math.floor(byId('guide-grid').scrollTop / guideRowHeight);
     var visibleCount = Math.max(1, Math.min(12, Math.ceil(byId('guide-grid').clientHeight / guideRowHeight) + 1));
-    selected = view.filtered.slice(firstVisible, firstVisible + visibleCount);
-    if (!selected.length) { ++view.guideRequest; status(''); return Promise.resolve(); }
+    var visibleChannels = view.filtered.slice(firstVisible, firstVisible + visibleCount);
+    selected = visibleChannels;
+    if (!selected.length) {
+      ++view.guideRequest; setGuideFeedback('empty', '');
+      text(byId('guide-empty'), t('No channels match.')); byId('guide-empty').hidden = false;
+      return Promise.resolve();
+    }
     if (!forceRefresh) selected = selected.filter(function (channel) { return !Object.prototype.hasOwnProperty.call(view.guideData, channel.id); });
-    if (!selected.length) return Promise.resolve();
+    if (!selected.length) {
+      var cachedInfo = guideHasInfo(visibleChannels);
+      setGuideFeedback(cachedInfo ? 'ready' : 'empty', cachedInfo ? '' : 'No programme information for these channels.');
+      return Promise.resolve();
+    }
     var key = JSON.stringify([view.request, source && source.id, selected.map(function (channel) { return channel.id; }), from, to]);
     if (guideStart && guideStart.key === key && guideStart.request === view.guideRequest) return guideStart.promise;
     var request = ++view.guideRequest, start = { key: key, request: request }; guideStart = start;
-    status(t("Loading guide…"), false, true);
+    setGuideFeedback('pending', 'Loading guide…');
     start.promise = query('guide', { channels: selected, from: new Date(from).toISOString(), to: new Date(to).toISOString() }).then(function (data) {
       if (request !== view.guideRequest || source !== view.source || view.screen !== 'catalog' || !usesLiveGuide()) return;
       var programmes = array(data.programmes); rememberGuideProgrammes(selected, programmes);
       view.nowNext = Object.assign({}, view.nowNext);
       selected.forEach(function (channel) { delete view.nowNext[channel.id]; });
       Object.assign(view.nowNext, data.nowNext || {});
-      renderGuide(guideWindowChannels(), from, to); renderNowNext(); status('');
-    }).catch(function (error) { if (request === view.guideRequest && view.screen === 'catalog' && usesLiveGuide()) report(error, t('Could not load TV guide.')); }).then(function () { if (guideStart === start) guideStart = null; });
+      renderGuide(guideWindowChannels(), from, to); renderNowNext();
+      var hasInfo = guideHasInfo(selected);
+      setGuideFeedback(hasInfo ? 'ready' : 'empty', hasInfo ? '' : 'No programme information for these channels.');
+    }).catch(function () {
+      if (request === view.guideRequest && view.screen === 'catalog' && usesLiveGuide()) setGuideFeedback('error', 'Could not load TV guide.');
+    }).then(function () { if (guideStart === start) guideStart = null; });
     return start.promise;
   }
   function renderGuide(channels, from, to) {
@@ -3130,7 +3560,7 @@
         if (record.line.style.left !== nowLeft) record.line.style.left = nowLeft;
       } else if (record.line) { record.timeline.removeChild(record.line); record.line = null; }
       if (rows.children[index] !== record.row) rows.insertBefore(record.row, rows.children[index] || null);
-    }); byId('guide-empty').hidden = !!view.filtered.length;
+    }); text(byId('guide-empty'), t('No channels match.')); byId('guide-empty').hidden = !!view.filtered.length;
     guideRenderState.records = records;
     if (retained && (!grid.contains(active) || document.activeElement !== active)) {
       var candidates = grid.querySelectorAll('[data-channel-id]'), target = null;
@@ -3157,13 +3587,18 @@
     channelButton.appendChild(element('span', 'guide-channel-name', channel.name)); row.appendChild(channelButton);
     programmes.forEach(function (p) {
       var start = Date.parse(p.start), end = Date.parse(p.stop); if (!(end > from && start < to)) return;
-      var node = button(clock(p.start) + ' ' + p.title, 'guide-programme' + (p.canCatchup ? ' is-catchup' : ''), function () { if (start <= Date.now() && end > Date.now()) activateChannel(channel); else showProgramme(p, channel); });
+      var node = button('', 'guide-programme' + (p.canCatchup ? ' is-catchup' : ''), function () { if (start <= Date.now() && end > Date.now()) activateChannel(channel); else showProgramme(p, channel); });
+      var label = element('span', 'guide-programme-label');
+      label.appendChild(element('span', 'guide-programme-time', clock(p.start)));
+      label.appendChild(element('span', 'guide-programme-title', p.title)); node.appendChild(label);
       node.setAttribute('data-channel-id', channel.id); node.setAttribute('data-programme-start', p.start); node.setAttribute('data-guide-index', String(index));
       node.style.left = (Math.max(start, from) - from) / (to - from) * 100 + '%'; node.style.width = (Math.min(end, to) - Math.max(start, from)) / (to - from) * 100 + '%'; timeline.appendChild(node);
       programmeNodes.push({ node: node, start: start, end: end });
     });
     if (!programmeNodes.length) {
-      var empty = button(t('No programme information'), 'guide-programme is-empty', function () { activateChannel(channel); }); empty.setAttribute('data-channel-id', channel.id); empty.setAttribute('data-guide-index', String(index)); timeline.appendChild(empty);
+      var empty = button('', 'guide-programme is-empty', function () { activateChannel(channel); });
+      empty.appendChild(element('span', 'guide-programme-label', t('No programme information')));
+      empty.setAttribute('data-channel-id', channel.id); empty.setAttribute('data-guide-index', String(index)); timeline.appendChild(empty);
     }
     row.appendChild(timeline);
     return { channel: channel, index: index, programmes: programmes, row: row, timeline: timeline, programmeNodes: programmeNodes, line: null };
@@ -3173,6 +3608,17 @@
     record.body.appendChild(element('p', 'details-description', programme.description || ''));
     if (programme.canCatchup) dialogButton(record, t("Watch catch-up"), function () { closeAllDialogs(); playContent({ channel: channel, programme: programme, sourceId: view.source.id }); }, true);
     dialogButton(record, t("Play live"), function () { closeAllDialogs(); playContent({ channel: channel, sourceId: view.source.id }); }, !programme.canCatchup);
+    if (cap('recording')) {
+      var start = Date.parse(programme.start), stop = Date.parse(programme.stop), now = Date.now();
+      if (isFinite(start) && isFinite(stop) && stop > now) {
+        if (start <= now && !view.recordingActive) dialogButton(record, t('Record this programme'), function () { startRecording(channel, programme.title, record); });
+        else {
+          dialogButton(record, t('Schedule recording'), function () { scheduleProgramme(channel, programme, false, record); });
+          record.body.appendChild(element('p', 'muted', t('Weekly repeats require Supporter.')));
+          dialogButton(record, t('Repeat weekly'), function () { scheduleProgramme(channel, programme, true, record); });
+        }
+      }
+    }
     if (cap('favorites')) dialogButton(record, t("♡ Favorite channel"), function () { toggleFavorite({ channel: channel, sourceId: view.source.id }, record); });
     dialogButton(record, t("Back"), function () { closeDialog(true); }); focus(record.actions.firstChild);
   }
@@ -3247,6 +3693,7 @@
   function settingRow(parent, key, icon, label, value, action) {
     var row = button('', 'setting-row', action), mark = element('span', 'setting-icon', icon);
     row.setAttribute('data-setting-key', key); mark.setAttribute('aria-hidden', 'true');
+    row.setAttribute('aria-label', label + (value ? ' · ' + value : ''));
     row.appendChild(mark); row.appendChild(element('span', 'setting-label', label));
     if (value) row.appendChild(element('span', 'setting-value', value));
     var arrow = element('span', 'setting-arrow');
@@ -3594,14 +4041,32 @@
       list.appendChild(button(t("Audio track"), 'button', function () { trackOptions('audio'); }));
       list.appendChild(button(t("Subtitles"), 'button', function () { trackOptions('subtitle'); }));
     }
-    if (cap('rate') && !view.playingState.isLive) list.appendChild(button(t("Playback speed"), 'button', function () {
-      optionDialog(t("Playback speed"), (view.caps.playbackRates || []).map(function (rate) { return { value: rate, label: rate + '×' }; }), view.playingState.speed || view.playingState.rate || 1, function (rate) { return query('player.rate', { rate: rate }); });
-    }));
+    if (cap('rate') && !view.playingState.isLive) list.appendChild(button(t("Playback speed"), 'button', playbackRateOptions));
+    if (cap('quality')) list.appendChild(button(t('Video quality'), 'button', playerQualityOptions));
     if (cap('aspect')) list.appendChild(button(t("Aspect ratio"), 'button', function () {
       var nativeMode = view.playingState.displayMode, selected = nativeMode === 'PLAYER_DISPLAY_MODE_FULL_SCREEN' ? 'fill' : nativeMode === 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO' ? 'auto' : nativeMode === 'PLAYER_DISPLAY_MODE_LETTER_BOX' ? 'fit' : view.playingState.aspect;
       optionDialog(t("Aspect ratio"), (view.caps.aspectModes || []).map(function (mode) { return { value: mode.id, label: uiLabel(mode.label) }; }), selected, function (fit) { return query('player.aspect', { fit: fit }); });
     }));
     dialogButton(record, t("Back"), function () { closeDialog(true); }); focus(list.querySelector('button') || record.actions.firstChild);
+  }
+  function playbackRateOptions() {
+    var fallback = array(view.caps.playbackRates).filter(function (rate) { return Number(rate) > 0 && isFinite(Number(rate)); });
+    return query('player.rates').then(function (rows) {
+      var rates = array(rows).map(Number).filter(function (rate) { return rate > 0 && isFinite(rate); });
+      return rates.length ? rates : fallback;
+    }, function () { return fallback; }).then(function (rates) {
+      optionDialog(t('Playback speed'), rates.map(function (rate) { return {value:rate,label:rate + '×'}; }),
+        view.playingState.speed || view.playingState.rate || 1,
+        function (rate) { return query('player.rate', {rate:rate}); });
+    }).catch(report);
+  }
+  function playerQualityOptions() {
+    return query('player.quality.options').then(function (rows) {
+      var options = array(rows).filter(function (row) { return row && row.value != null && row.label; })
+        .map(function (row) { return {value:row.value,label:t(row.label)}; });
+      var selected = view.playingState.quality || options.filter(function (row) { return row.value === 'auto'; }).map(function (row) { return row.value; })[0];
+      optionDialog(t('Video quality'), options, selected, function (quality) { return query('player.quality.set', {quality:quality}); });
+    }).catch(report);
   }
   function trackOptions(type) {
     query('player.tracks').then(function (tracks) {
@@ -3846,7 +4311,9 @@
     var active = document.activeElement;
     if (moveSeries(key, active)) return;
     if (moveDetails(key, active)) return;
+    if (moveLiveChannelList(key, active)) return;
     if (moveGuideRow(key, active)) return;
+    if (moveHomeHistory(key, active)) return;
     var categoryList = !dialogs.length && !view.player && (view.screen === 'catalog' ? byId('category-list') : view.screen === 'media' && view.mediaKind !== 'favorites' && byId('media-categories'));
     if (categoryList && moveCategory(key, active, categoryList, repeat)) return;
     var root = dialogs.length ? dialogs[dialogs.length - 1].node : view.player ? byId('player-chrome') : view.setupLoad ? byId('setup-progress') : view.screen === 'settings' ? byId('settings-view') : byId('app-shell');
@@ -3889,6 +4356,24 @@
     }
     focus(best);
   }
+  function moveLiveChannelList(key, active) {
+    if (dialogs.length || view.player || view.screen !== 'catalog' || usesLiveGuide() || key !== 38 && key !== 40) return false;
+    var list = byId('channel-list'), value = active && active.getAttribute && active.getAttribute('data-live-index');
+    if (!active || !list.contains(active) || value === null) return false;
+    var index = Number(value);
+    if (!isFinite(index) || Math.floor(index) !== index) return false;
+    var next = index + (key === 38 ? -1 : 1);
+    view.liveFocusIndex = index;
+    if (next < 0 || next >= view.filtered.length) return false;
+    view.liveFocusIndex = next;
+    var nextPage = Math.floor(next / livePageSize);
+    if (nextPage !== view.page) {
+      view.page = nextPage; renderChannels();
+      focus(byId('channel-row-' + next));
+      loadNowNext(view.filtered.slice(view.page * livePageSize, (view.page + 1) * livePageSize));
+    } else focus(byId('channel-row-' + next));
+    return true;
+  }
   function moveGuideRow(key, active) {
     if (dialogs.length || view.player || view.screen !== 'catalog' || !usesLiveGuide() || key !== 38 && key !== 40) return false;
     var grid = byId('guide-grid');
@@ -3896,6 +4381,7 @@
     var index = Number(active.getAttribute('data-guide-index')) + (key === 38 ? -1 : 1);
     if (index < 0) return false;
     if (index >= view.filtered.length) return true;
+    view.liveFocusIndex = index;
     var channel = view.filtered[index], record = guideRenderState && guideRenderState.records[String(channel.id)];
     if (!record || record.index !== index) {
       view.guideStartIndex = Math.max(0, Math.min(Math.max(0, view.filtered.length - guideWindowSize), index - 6));
@@ -3946,6 +4432,7 @@
     if (view.player) { if (playerZapPending || playerZapDigits) cancelPlayerZap(); else if (!view.playerReady) returnFromPlayer(); else if (view.chrome) showChrome(false); else returnFromPlayer(); return; }
     if (view.screen === 'catalog' && byId('channel-search').value) { window.clearTimeout(searchTimer); searchTimer = null; byId('channel-search').value = ''; view.page = 0; renderChannels(); focus(byId('channel-search')); return; }
     if (view.screen === 'media' && byId('media-search').value) { clearMediaSearch(); return; }
+    if (view.screen === 'recordings') { var trigger = view.recordingReturnFocus; showHome('home-recordings'); focus(visible(trigger) ? trigger : byId('home-recordings')); return; }
     if (view.screen === 'catalog' || view.screen === 'media') { showHome(view.screen === 'media' ? 'home-' + view.mediaKind : 'home-live'); return; }
     if (view.screen === 'settings') { leaveSettings(); return; }
     if (view.screen === 'sources' && view.editSource) { cancelSourceEdit(); focus(byId('kind-' + view.kind)); return; }
@@ -4040,7 +4527,12 @@
         if (step) { cancelPlayerZap(); channelPanel.moveSelection(step); }
       } else if (!dialogs.length && view.player && !view.chrome) {
         if (playerChannels().length) {
-          if (!event.repeat || step) openPlayerChannels(true, step);
+          if (step) { if (!event.repeat) openPlayerChannels(true, step); }
+          else if (!event.repeat && key === 37) openPlayerChannels(true, 0);
+          else if (!event.repeat && key === 39) {
+            if (previousPlayer && previousPlayer.sourceId === view.sourceId && previousPlayer.profileId === (view.profile && view.profile.id) && channelIndex(playerChannels(), previousPlayer.channel) >= 0) previousPlayerChannel();
+            else { showChrome(true); focus(byId('play-pause')); }
+          }
         } else if (key === 37 || key === 39) { if (!event.repeat) startSeekHold(key, key === 37 ? -10 : 10); }
         else { showChrome(true); focus(byId('play-pause')); }
       }
@@ -4100,7 +4592,10 @@
   ['m3u', 'xtream', 'stalker'].forEach(function (kind) { bind('kind-' + kind, function () { view.kind = kind; renderFields(); focus(byId('source-label')); }); });
   bind('cancel-source-edit', function () { cancelSourceEdit(); focus(byId('kind-' + view.kind)); });
   ['live', 'movie', 'series', 'favorites'].forEach(function (kind) { bind('home-' + kind, function () { if (kind === 'live') showLive(); else showMedia(kind); }); });
+  bind('home-recordings', showRecordings); bind('record-current-channel', recordCurrentChannel);
+  bind('recordings-refresh', loadRecordings); bind('recordings-retry', loadRecordings);
   bind('previous-page', function () { page(-1); }); bind('next-page', function () { page(1); });
+  bind('home-history-previous', function () { pageHistory(-1); }); bind('home-history-next', function () { pageHistory(1); });
   byId('channel-search').addEventListener('input', function () { window.clearTimeout(searchTimer); var request = view.request; searchTimer = window.setTimeout(function () { searchTimer = null; if (request !== view.request || view.screen !== 'catalog') return; view.page = 0; renderChannels(); }, 180); });
   bind('clear-channel-search', function () { window.clearTimeout(searchTimer); searchTimer = null; byId('channel-search').value = ''; view.page = 0; focus(byId('channel-search')); renderChannels(); });
   byId('media-search').addEventListener('input', function () { window.clearTimeout(mediaSearchTimer); var request = view.request, kind = view.mediaKind; mediaSearchTimer = window.setTimeout(function () { mediaSearchTimer = null; if (request !== view.request || kind !== view.mediaKind || view.screen !== 'media') return; view.mediaPage = 1; view.mediaSlice = 0; if (view.mediaKind === 'favorites') renderFavoriteItems(); else fetchMedia(); }, 250); });
@@ -4109,14 +4604,15 @@
   byId('media-items').addEventListener('focusin', scheduleSeriesScroll); bind('media-retry', loadSeriesMore);
   bind('return-catalog', returnFromPlayer); bind('stop-player', function () { stopPlayback(true); }); bind('play-pause', function () { control(playPause); });
   bind('seek-back', function () { seek(-10); }); bind('seek-forward', function () { seek(10); });
-  bind('player-progress-track', seekBarClick);
+  bind('player-progress-track', seekBarClick); bind('player-go-live', goLive);
   bind('hide-player-controls', function () { stopSeekHold(); showChrome(false); });
   bind('previous-episode', function () { changeEpisode(-1); }); bind('next-episode', function () { changeEpisode(1); });
   bind('player-favorite', function () { toggleFavorite({ channel: view.channel || undefined, item: view.item || undefined, sourceId: view.sourceId }); });
+  bind('player-record', recordCurrentChannel);
   bind('player-settings', playerSettings); bind('player-episodes', function () { if (view.episodes) showChildren(view.episodes.parent, view.episodes.sourceId); });
   bind('player-channels', openPlayerChannels); bind('player-previous', previousPlayerChannel);
   bind('player-audio', function () { trackOptions('audio'); }); bind('player-subtitles', function () { trackOptions('subtitle'); });
-  bind('show-guide', showGuide); bind('guide-search', searchProgrammes); bind('guide-earlier', function () { view.guideFrom -= 3600000; fetchGuide(); }); bind('guide-later', function () { view.guideFrom += 3600000; fetchGuide(); });
+  bind('show-guide', showGuide); bind('guide-retry', retryGuide); bind('guide-search', searchProgrammes); bind('guide-earlier', function () { view.guideFrom -= 3600000; fetchGuide(); }); bind('guide-later', function () { view.guideFrom += 3600000; fetchGuide(); });
   bind('live-lock-category', function () { parentalToggle('category', view.category, 'live'); }); bind('live-lock-channel', function () { if (view.channel) parentalToggle('channel', view.channel.id, 'live'); }); bind('media-lock-category', function () { parentalToggle('category', view.mediaCategory, view.mediaKind); });
   bind('guide-now', function () { view.guideFrom = Date.now() - Date.now() % 1800000; fetchGuide(); });
   byId('guide-grid').addEventListener('scroll', onGuideScroll);

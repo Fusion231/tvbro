@@ -1,8 +1,32 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/device_class.dart';
+import 'package:iptvs/data/provider_image_cache.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('low-memory Android limits concurrent poster requests', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('iptvs/device');
+    messenger.setMockMethodCallHandler(channel, (_) async => {
+      'television': false,
+      'lowRam': true,
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await detectDeviceClass();
+      debugDefaultTargetPlatformOverride = null;
+    });
+    await detectDeviceClass();
+    final lowMemory = ProviderImageFileService();
+    addTearDown(lowMemory.close);
+    expect(lowMemory.concurrentFetches, 4);
+  });
+
   test('Tizen TV API versions select the television layout on Linux', () {
     for (final version in ['6.0', '6.5', '8.0', '10.0']) {
       expect(

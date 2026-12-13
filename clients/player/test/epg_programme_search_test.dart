@@ -41,6 +41,41 @@ void main() {
   }
 
   for (final engine in ProgrammeSearchEngine.values) {
+    test('$engine reuses unchanged rows across streamed refreshes', () async {
+      final path = '${temp.path}/db';
+      final db = await AppDatabase.openAt(path, searchEngine: engine);
+      addTearDown(db.close);
+      await seed(db);
+      final keep = programme('a', 'Unchanged');
+      await db.replaceEpg('s', [
+        programme('a', 'Expired', start: 0),
+        keep,
+        programme('b', 'News', description: 'Yesterday'),
+      ]);
+      await db.replaceEpg('other', [keep]);
+      final raw = await databaseFactoryFfi.openDatabase(path);
+      Future<List<int>> ids() async => [
+        for (final row in await raw.rawQuery(
+          "SELECT rowid FROM programmes WHERE source_id='s' AND title='Unchanged'",
+        ))
+          row['rowid'] as int,
+      ];
+      final original = (await ids()).single;
+      await db.replaceEpgStream(
+        's',
+        Stream.fromIterable([
+          [keep, programme('b', 'News', description: 'Today')],
+          [keep],
+        ]),
+      );
+      expect(await ids(), contains(original));
+      expect(await ids(), hasLength(2));
+      expect(await db.searchProgrammes('unchanged'), hasLength(3));
+      expect(await db.searchProgrammes('expired'), isEmpty);
+      expect(await db.searchProgrammes('yesterday'), isEmpty);
+      expect(await db.searchProgrammes('today'), hasLength(1));
+    });
+
     test(
       '$engine indexes titles/descriptions and replaces atomically',
       () async {

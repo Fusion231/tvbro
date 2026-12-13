@@ -15,6 +15,7 @@ import '../player/multiview_pane_controls.dart';
 import '../player/multiview_session.dart';
 import '../sources/source.dart';
 import '../theme.dart';
+import 'live_controller.dart';
 import 'multiview_channel_picker.dart';
 
 typedef MultiViewLiveCatalog = ({
@@ -32,6 +33,7 @@ class MultiViewScreen extends StatefulWidget {
   final List<Channel> channels;
   final List<Category> categories;
   final Set<String> favoriteIds;
+  final LiveController? guide;
   final Map<String, Programme> now;
   final Map<String, Programme> next;
   final Map<String, Set<String>> categoryChannelIds;
@@ -66,6 +68,7 @@ class MultiViewScreen extends StatefulWidget {
     this.now = const {},
     this.next = const {},
     this.categoryChannelIds = const {},
+    this.guide,
     this.initialCategoryId,
     this.initialChannelId,
     this.initialFavoritesOnly = false,
@@ -660,9 +663,12 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     setState(() => _leaving = true);
     try {
       final session = widget.onSaveSession == null ? null : _captureSession();
-      await widget.controller.closeSlot(1 - keepSlot);
       if (session != null) await widget.onSaveSession!(session);
       if (!mounted) return;
+      // The launcher bounds its wait for transport cleanup before restoring preview.
+      unawaited(
+        widget.controller.closeSlot(1 - keepSlot).catchError((Object _) {}),
+      );
       Navigator.of(context).pop<int>(keepSlot);
     } catch (_) {
       if (!mounted) return;
@@ -806,6 +812,7 @@ class _MultiViewScreenState extends State<MultiViewScreen>
                               categories: data?.categories ?? widget.categories,
                               favoriteIds:
                                   data?.favoriteIds ?? widget.favoriteIds,
+                              guide: widget.guide,
                               now: data?.now ?? widget.now,
                               next: data?.next ?? widget.next,
                               categoryChannelIds: widget.categoryChannelIds,
@@ -920,6 +927,9 @@ class _MultiViewScreenState extends State<MultiViewScreen>
       _openingSlot = null;
       if (status == MultiViewOpenStatus.opened) {
         _lastItems[slot] = widget.controller.itemAt(slot) ?? item;
+        _failedSlot = null;
+      } else if (status == MultiViewOpenStatus.cancelled) {
+        _lastItems.remove(slot);
         _failedSlot = null;
       } else {
         _openError = _messageForStatus(status, isMedia: item.media != null);
@@ -1728,6 +1738,7 @@ class _MultiViewScreenState extends State<MultiViewScreen>
     if (player == null) return const SizedBox.shrink();
     final aspectIndex = _aspectIndex(slot);
     final channelId = item.channel?.id;
+    final guide = channelId == null ? null : widget.guide?.epgForChannel(channelId);
     final episodes = _paneEpisodes[slot] ?? const <MediaItem>[];
     final media = item.media;
     final episodeIndex = media?.kind == ContentKind.episode
@@ -1757,8 +1768,8 @@ class _MultiViewScreenState extends State<MultiViewScreen>
               key: ObjectKey(player),
               player: player,
               isLive: channelId != null,
-              now: _liveCatalog?.now[channelId] ?? widget.now[channelId],
-              next: _liveCatalog?.next[channelId] ?? widget.next[channelId],
+              now: guide?.now ?? _liveCatalog?.now[channelId] ?? widget.now[channelId],
+              next: guide?.next ?? _liveCatalog?.next[channelId] ?? widget.next[channelId],
               scopeFocus: _transportScope[slot],
               entryFocus: _transportEntry[slot],
               onInteraction: _showControls,

@@ -20,6 +20,7 @@ import '../player/mpv_options.dart';
 import '../player/mpv_http_response.dart';
 import '../player/playback_backend.dart';
 import '../player/playback_error.dart';
+import '../player/playback_preferences.dart';
 import '../player/player_screen.dart'
     show
         IosAudioSessionClaim,
@@ -492,6 +493,37 @@ class LivePreviewController extends ChangeNotifier {
   bool isPreviewing(String sourceId, String channelId) =>
       this.channelId == channelId && previewSourceId == sourceId;
 
+  Future<PlaybackPreferences?>? _prefetchedPlaybackPreferences;
+
+  /// The adopted player can reuse this read once, for this exact channel.
+  Future<PlaybackPreferences?>? takePlaybackPreferences(
+    String sourceId,
+    String contentId,
+  ) {
+    final id = _activeChannel?.id;
+    if (!nativeActive ||
+        stream == null ||
+        id == null ||
+        !isPreviewing(sourceId, id) ||
+        contentId != 'live:$id') {
+      return null;
+    }
+    final prefetched = _prefetchedPlaybackPreferences;
+    _prefetchedPlaybackPreferences = null;
+    return prefetched;
+  }
+
+  void _prefetchPlaybackPreferences() {
+    final id = _activeChannel?.id;
+    if (id == null) return;
+    _prefetchedPlaybackPreferences = PlaybackPreferencesStore()
+        .read(previewSourceId, 'live:$id')
+        .then<PlaybackPreferences?>(
+          (value) => value,
+          onError: (Object _) => null,
+        );
+  }
+
   /// True while the app (not a genuine EOF) has paused the preview around a
   /// fullscreen handoff — an EOF landing in this window is ignored.
   bool _pausedByApp = false;
@@ -623,6 +655,7 @@ class LivePreviewController extends ChangeNotifier {
     final requestId = ++_requestId;
     this.muted = muted;
     _openingStreamUrl = null;
+    _prefetchedPlaybackPreferences = null;
     if (!automaticRecovery ||
         _activeChannel?.id != channel.id ||
         !identical(_activeRepo, activeRepo)) {
@@ -700,6 +733,7 @@ class LivePreviewController extends ChangeNotifier {
         if (opened) {
           // A previous fallback (media_kit) preview may still be running.
           if (_player != null) unawaited(_player!.stop());
+          _prefetchPlaybackPreferences();
           _set(() {
             nativeActive = true;
             stream = resolved;
@@ -928,6 +962,7 @@ class LivePreviewController extends ChangeNotifier {
     required BufferPreset bufferPreset,
   }) {
     if (_disposed) return;
+    _prefetchedPlaybackPreferences = null;
     _activeChannel = channel;
     _activeRepo = from;
     _bufferPreset = bufferPreset;
@@ -943,6 +978,7 @@ class LivePreviewController extends ChangeNotifier {
     final requestId = ++_requestId;
     _restartTimer?.cancel();
     _pendingStart = null;
+    _prefetchedPlaybackPreferences = null;
     // App-initiated stop — never auto-restart on the EOF this may itself
     // trigger (media_kit's `stop()` reports `completed: false`, but clear the
     // target anyway so a straggling event can't act on it).
@@ -998,6 +1034,8 @@ class LivePreviewController extends ChangeNotifier {
     if (_reconnectBudget.blocked) return;
     _pausedByApp = false;
     if (nativeActive) {
+      // Fullscreen drains its settings writes before returning to the preview.
+      _prefetchPlaybackPreferences();
       try {
         await _nativeChannel.invokeMethod('play');
       } catch (_) {}
@@ -1034,6 +1072,7 @@ class LivePreviewController extends ChangeNotifier {
     ++_requestId;
     _restartTimer?.cancel();
     _pendingStart = null;
+    _prefetchedPlaybackPreferences = null;
     final player = _player;
     final owner = providerStreamOwner;
     _providerStreamOwner = Object();
@@ -1079,6 +1118,7 @@ class LivePreviewController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _prefetchedPlaybackPreferences = null;
     _httpAttachment = null;
     _httpResponses?.dispose();
     _httpResponses = null;

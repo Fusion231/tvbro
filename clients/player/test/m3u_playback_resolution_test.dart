@@ -35,6 +35,8 @@ void main() {
       requests.add(request.uri);
       if (request.uri.queryParameters['vod_id'] == '42') {
         request.response.write('{"info":{"plot":"Opis od dostawcy.","rating":"7,7"}}');
+      } else if (request.uri.queryParameters['vod_id'] == '44') {
+        request.response.write('{}');
       } else {
         request.response.statusCode = HttpStatus.notFound;
       }
@@ -62,6 +64,10 @@ void main() {
     final missing = film('user/test/43.mp4');
     expect(await source.mediaDetails(missing), same(missing));
     expect(requests, hasLength(2));
+    final empty = await source.mediaDetails(film('user/test/44.mp4'));
+    expect(empty.id, 'm3u-stable-id');
+    expect(empty.extra['details'], isEmpty);
+    expect(requests, hasLength(3));
   });
 
 

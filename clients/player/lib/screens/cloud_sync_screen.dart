@@ -60,12 +60,12 @@ class CloudSyncScreen extends StatefulWidget {
     required CloudSync sync,
     this.premium = false,
   }) : _store = null,
-      _db = null,
-      // ignore: prefer_initializing_formals
-      sync = sync,
-      onboarding = false,
-      reloadProfileId = null,
-      _emailOnly = true;
+       _db = null,
+       // ignore: prefer_initializing_formals
+       sync = sync,
+       onboarding = false,
+       reloadProfileId = null,
+       _emailOnly = true;
 
   static Future<bool> ensureEmailConnected(
     BuildContext context,
@@ -187,7 +187,8 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       } else if (widget.reloadProfileId != null) {
         if (mounted) {
           setState(
-            () => _error = tr('This device is no longer paired with the panel.'),
+            () =>
+                _error = tr('This device is no longer paired with the panel.'),
           );
         }
       } else {
@@ -553,7 +554,9 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       if (profile == null) {
         if (widget.reloadProfileId != null) {
           setState(
-            () => _error = tr('This profile is no longer available in the panel.'),
+            () => _error = tr(
+              'This profile is no longer available in the panel.',
+            ),
           );
         }
         return;
@@ -1427,9 +1430,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  tr(
-                    'Scan the code or enter it under Devices in the panel.',
-                  ),
+                  tr('Scan the code or enter it under Devices in the panel.'),
                   style: _accountDescription,
                 ),
                 const SizedBox(height: 8),
@@ -1532,9 +1533,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     ],
     Text(
       tr(
-        widget.premium
-            ? 'Scan the code with your phone. Stripe will open after you confirm your email.'
-            : emailOnly
+        emailOnly
             ? 'Scan with your phone and confirm the sign-in link in your email.'
             : 'Open the panel on your phone or computer, sign in, and enter this '
                   'code under Devices:',
@@ -1712,9 +1711,11 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       Semantics(liveRegion: true, child: Text(tr('Downloading your profile…')))
     else ...[
       if (_error == null)
-        Text(tr(
-          'Waiting for a playlist. Add a source in the panel or unlock its credentials, then refresh.',
-        )),
+        Text(
+          tr(
+            'Waiting for a playlist. Add a source in the panel or unlock its credentials, then refresh.',
+          ),
+        ),
       OutlinedButton.icon(
         autofocus: true,
         onPressed: _paired
@@ -1752,11 +1753,16 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                 children: [
                   Text(
                     tr('Choose the profile you want to download.'),
-                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    tr('Choose a profile. Its playlists and settings will be downloaded automatically.'),
+                    tr(
+                      'Choose a profile. Its playlists and settings will be downloaded automatically.',
+                    ),
                     style: const TextStyle(color: AppColors.textLo),
                   ),
                 ],

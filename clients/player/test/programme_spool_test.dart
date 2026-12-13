@@ -69,6 +69,26 @@ void main() {
     expect((await s.read().first).single.description, isNull);
   });
 
+  test(
+    'preserves XMLTV UTC times, empty text and non-BMP characters',
+    () async {
+      final p = Programme(
+        channelId: 'TVP 1',
+        start: DateTime.utc(2026, 12, 13, 11),
+        stop: DateTime.utc(2026, 12, 13, 12),
+        title: 'Żółć 📺\n"1"',
+        description: '',
+      );
+      final s = await spool(Stream.value([p]));
+      addTearDown(s.dispose);
+      final out = (await s.read().single).single;
+      expect(out.start, p.start);
+      expect(out.stop, p.stop);
+      expect(out.title, p.title);
+      expect(out.description, '');
+    },
+  );
+
   test('counts what it spooled', () async {
     final s = await spool(Stream.fromIterable([_batch(0, 10), _batch(10, 5)]));
     addTearDown(s.dispose);
@@ -172,6 +192,8 @@ void main() {
     final bytes = file.readAsBytesSync();
     file.writeAsBytesSync(bytes.sublist(0, bytes.length - 20));
 
+    await expectLater(s.read().toList(), throwsStateError);
+    file.writeAsBytesSync(bytes.sublist(0, 3));
     await expectLater(s.read().toList(), throwsStateError);
   });
 }

@@ -55,7 +55,7 @@ void main() {
   });
 
   testWidgets(
-    'the TV Home Premium QR pairs and returns to the same library',
+    'TV Premium pairing offers checkout to a free account without reloading',
     (tester) async {
       debugIsTelevision = true;
       addTearDown(() => debugIsTelevision = false);
@@ -148,7 +148,7 @@ void main() {
       );
       expect(
         find.text(
-          'Zeskanuj kod telefonem. Po potwierdzeniu e-maila otworzy się Stripe.',
+          'Zeskanuj kod telefonem i potwierdź link do logowania w wiadomości e-mail.',
         ),
         findsOneWidget,
       );
@@ -181,6 +181,14 @@ void main() {
       sync.claimed = true;
       await draw(const Duration(seconds: 3));
       await draw();
+      await draw();
+      await draw();
+      final checkout = tester.widget<PairingQrView>(find.byType(PairingQrView));
+      expect(Uri.parse(checkout.link).queryParameters, {
+        'trial': '1',
+        'lang': 'pl',
+      });
+      await tester.binding.handlePopRoute();
       await draw();
       await draw();
       expect(find.byType(PairingQrView), findsNothing);

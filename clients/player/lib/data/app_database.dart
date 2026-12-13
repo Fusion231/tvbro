@@ -11,6 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../sources/source.dart';
 import '../sources/source_identity.dart';
 import '../sources/epg_mapping.dart';
+import '../sources/m3u_catalog.dart';
 import '../sources/m3u_source.dart';
 import 'epg_ingest.dart';
 import 'channel_library_spool.dart';
@@ -80,7 +81,16 @@ class AppDatabase {
   final Database _db;
   final SecretLocatorVault _vault;
   final ProgrammeSearchIndex _programmeSearch;
-  AppDatabase._(this._db, this._vault, this._programmeSearch);
+
+  /// Installation-level access to local Favorites after an upgrade.
+  final bool hasLegacyFavoritesAccess;
+
+  AppDatabase._(
+    this._db,
+    this._vault,
+    this._programmeSearch,
+    this.hasLegacyFavoritesAccess,
+  );
 
   ProgrammeSearchEngine get programmeSearchEngine => _programmeSearch.engine;
 
@@ -109,7 +119,7 @@ class AppDatabase {
   /// branch in between over a schema that may already have the change, so each
   /// branch must be idempotent (`CREATE TABLE/INDEX IF NOT EXISTS`, the
   /// `_isDuplicateColumn` guard).
-  static const schemaVersion = 20;
+  static const schemaVersion = 22;
 
   static Future<AppDatabase> open() async {
     // Desktop platforms use the FFI implementation; mobile uses the plugin.
@@ -196,8 +206,10 @@ class AppDatabase {
         ''');
           await _createProgrammes(db);
           await _createMediaTables(db);
+          await _createCatalogOrderIndex(db);
           await _createCatalogSync(db);
           await _createFavorites(db);
+          await _createLegacyFavoritesAccess(db);
           await _createPlaybackPositions(db);
           await _createPlaybackPositionsOutbox(db);
           await _createPlaybackCursors(db);
@@ -364,6 +376,12 @@ class AppDatabase {
           if (oldV < 20) {
             await _removeTmdbMetadata(db);
           }
+          if (oldV < 21) {
+            await _createCatalogOrderIndex(db);
+          }
+          if (oldV < 22) {
+            await _createLegacyFavoritesAccess(db, previousVersion: oldV);
+          }
         },
       ),
     );
@@ -374,7 +392,42 @@ class AppDatabase {
         rebuild: rebuildSearch,
       ),
     );
-    return AppDatabase._(db, vault, search);
+    final legacyFavoritesAccess = await db.query(
+      'legacy_favorites_access',
+      columns: ['allowed'],
+    );
+    return AppDatabase._(
+      db,
+      vault,
+      search,
+      legacyFavoritesAccess.firstOrNull?['allowed'] == 1,
+    );
+  }
+
+  static Future<void> _createLegacyFavoritesAccess(
+    Database db, {
+    int? previousVersion,
+  }) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS legacy_favorites_access (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        allowed INTEGER NOT NULL
+      )
+    ''');
+    // Schema 19 was the last with free local Favorites. For already upgraded
+    // devices, saved rows still show that the user relied on local Favorites.
+    final allowed =
+        previousVersion != null &&
+        (previousVersion < 20 ||
+            (await db.query(
+              'favorites',
+              columns: ['item_id'],
+              limit: 1,
+            )).isNotEmpty);
+    await db.insert('legacy_favorites_access', {
+      'id': 1,
+      'allowed': allowed ? 1 : 0,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
   static Future<void> _removeTmdbMetadata(DatabaseExecutor db) async {
@@ -391,8 +444,7 @@ class AppDatabase {
     }
     if (!tableNames.contains('media_items')) return;
 
-    // Enrichment overwrote display fields. Refresh the affected catalogues
-    // from IPTV to recover their original values, including series children.
+    // Keep the last playable catalogue offline until a full refresh commits.
     final affected = await db.rawQuery('''
       SELECT DISTINCT source_id, CASE WHEN kind = 'movie' THEN 'movie'
         ELSE 'series' END AS root_kind
@@ -401,22 +453,11 @@ class AppDatabase {
         AND extra LIKE '%"tmdb":{%'
     ''');
     for (final row in affected) {
-      final kinds = row['root_kind'] == 'movie'
-          ? "('movie')"
-          : "('series', 'season', 'episode')";
-      for (final table in const [
-        'media_items',
-        'media_sync',
-        'media_page_state',
-        'catalog_sync',
-      ]) {
-        if (!tableNames.contains(table)) continue;
-        await db.delete(
-          table,
-          where: 'source_id = ? AND kind IN $kinds',
-          whereArgs: [row['source_id']],
-        );
-      }
+      await db.insert('catalog_sync', {
+        'source_id': row['source_id'],
+        'kind': _pendingCatalogRefreshKey(row['root_kind'] as String),
+        'synced_at': 0,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
   }
 
@@ -689,6 +730,18 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX idx_prog_now '
       'ON programmes(source_id, start, stop, channel_id)',
+    );
+  }
+
+  // Keep the much larger episode tree out of the root browsing index.
+  static const _catalogKinds = "kind IN ('movie', 'series')";
+
+  static Future<void> _createCatalogOrderIndex(Database db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(media_items)');
+    if (!columns.any((row) => row['name'] == 'display_order')) return;
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_media_catalog_order '
+      'ON media_items(source_id, kind, display_order, title) WHERE $_catalogKinds',
     );
   }
 
@@ -2141,6 +2194,33 @@ class AppDatabase {
     return stamp == null ? null : DateTime.fromMillisecondsSinceEpoch(stamp);
   }
 
+  static String _pendingCatalogRefreshKey(String kind) => 'refresh_pending_$kind';
+
+  /// Durably marks each root catalog section for a refresh without changing
+  /// its last successful completion stamp.
+  Future<void> requestCatalogRefresh(String sourceId) async {
+    final batch = _db.batch();
+    for (final kind in [ContentKind.live, ContentKind.movie, ContentKind.series]) {
+      batch.insert('catalog_sync', {
+        'source_id': sourceId,
+        'kind': _pendingCatalogRefreshKey(kind.name),
+        'synced_at': 0,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<bool> catalogRefreshPending(
+    String sourceId,
+    ContentKind kind,
+  ) async => (await _db.query(
+    'catalog_sync',
+    columns: ['kind'],
+    where: 'source_id = ? AND kind = ?',
+    whereArgs: [sourceId, _pendingCatalogRefreshKey(kind.name)],
+    limit: 1,
+  )).isNotEmpty;
+
   static const _m3uSeriesTreeKey = 'm3u_series_children';
 
   /// Null means there is no series catalog to backfill.
@@ -2267,8 +2347,12 @@ class AppDatabase {
     String? categoryId,
     String? parentId,
     int? limit,
+    int offset = 0,
   }) async {
     final where = StringBuffer('source_id = ? AND kind = ?');
+    if (kind == ContentKind.movie || kind == ContentKind.series) {
+      where.write(' AND $_catalogKinds');
+    }
     final args = <Object?>[sourceId, kind.name];
     if (categoryId != null) {
       where.write(' AND category_id = ?');
@@ -2285,7 +2369,8 @@ class AppDatabase {
         where: where.toString(),
         whereArgs: args,
         orderBy: 'display_order, title',
-        limit: limit,
+        limit: limit ?? (offset > 0 ? -1 : null),
+        offset: offset > 0 ? offset : null,
       );
       return _readOrderedMediaItems(
         txn,
@@ -2313,30 +2398,57 @@ class AppDatabase {
     ContentKind kind,
     String query, {
     String? categoryId,
+    int? limit,
+    int offset = 0,
   }) async {
     final normalized = query.trim().toLowerCase();
-    if (normalized.isEmpty) return const [];
+    if (normalized.isEmpty || limit == 0) return const [];
     final where = StringBuffer('source_id = ? AND kind = ?');
+    if (kind == ContentKind.movie || kind == ContentKind.series) {
+      where.write(' AND $_catalogKinds');
+    }
     final args = <Object?>[sourceId, kind.name];
     if (categoryId != null) {
       where.write(' AND category_id = ?');
       args.add(categoryId);
     }
     return _db.transaction<List<MediaItem>>((txn) async {
-      // Keep one catalog snapshot while matching Unicode titles in Dart. The
-      // lightweight projection avoids transferring unrelated provider payloads.
-      final titles = await txn.query(
-        'media_items',
-        columns: ['id', 'title'],
-        where: where.toString(),
-        whereArgs: args,
-        orderBy: 'display_order, title',
-      );
-      final ids = [
-        for (final row in titles)
-          if ((row['title'] as String).toLowerCase().contains(normalized))
-            row['id'] as String,
-      ];
+      // Page through titles only, applying the offset to Unicode matches.
+      const chunk = 1024;
+      final ids = <String>[];
+      Map<String, Object?>? last;
+      while (limit == null || ids.length < limit) {
+        final titles = await txn.query(
+          'media_items',
+          columns: ['id', 'title', 'display_order', 'rowid'],
+          where: last == null
+              ? where.toString()
+              : '$where AND (display_order, title, rowid) > (?, ?, ?)',
+          whereArgs: [
+            ...args,
+            if (last != null) ...[
+              last['display_order'],
+              last['title'],
+              last['rowid'],
+            ],
+          ],
+          orderBy: 'display_order, title, rowid',
+          limit: chunk,
+        );
+        for (final row in titles) {
+          if (!(row['title'] as String).toLowerCase().contains(normalized)) {
+            continue;
+          }
+          if (offset > 0) {
+            offset--;
+            continue;
+          }
+          ids.add(row['id'] as String);
+          if (ids.length == limit) break;
+        }
+        if (titles.length < chunk) break;
+        last = titles.last;
+      }
       return _readOrderedMediaItems(
         txn,
         kind,
@@ -3552,8 +3664,12 @@ class AppDatabase {
     }
 
     try {
+      var seriesIdentities = M3uSeriesIdentities();
       await source.readCatalog(token, (batches) async {
-        spool = await ChannelLibrarySpool.fromRows(batches.map(rows), _vault);
+        spool = await ChannelLibrarySpool.fromRows(batches.map((batch) {
+          seriesIdentities = batch.seriesIdentities ?? seriesIdentities;
+          return rows(batch);
+        }), _vault);
       });
       reportImportProgress(ImportProgressStage.saving);
       await _db.transaction((txn) async {
@@ -3565,6 +3681,18 @@ class AppDatabase {
               expectedCacheIdentity,
             )) {
           throw const LoadCancelledException();
+        }
+        // A favorite saved with the full title in 6088 already has a usable key.
+        if (seriesIdentities.hasReplacements) {
+          final favorites = await txn.query(
+            'favorites',
+            columns: ['item_id'],
+            where: 'source_id = ? AND kind = ?',
+            whereArgs: [sourceId, ContentKind.series.name],
+          );
+          for (final row in favorites) {
+            seriesIdentities.keepFavorite(row['item_id'] as String);
+          }
         }
         final details = {
           for (final row in await txn.query(
@@ -3619,6 +3747,16 @@ class AppDatabase {
             row['source_id'] = sourceId;
             if (table == 'categories' || table == 'media_categories') {
               row.remove('extra');
+            }
+            if (table == 'media_items' && seriesIdentities.hasReplacements) {
+              if (row['kind'] == ContentKind.series.name ||
+                  row['kind'] == ContentKind.season.name) {
+                row['id'] = seriesIdentities.resolve(row['id'] as String);
+              }
+              final parentId = row['parent_id'];
+              if (parentId is String) {
+                row['parent_id'] = seriesIdentities.resolve(parentId);
+              }
             }
             if (row['kind'] == ContentKind.episode.name) {
               final id = row['id'] as String;
@@ -3722,11 +3860,20 @@ class AppDatabase {
     String sourceId,
     String kind,
     int syncedAt,
-  ) => txn.insert('catalog_sync', {
-    'source_id': sourceId,
-    'kind': kind,
-    'synced_at': syncedAt,
-  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  ) async {
+    await txn.insert('catalog_sync', {
+      'source_id': sourceId,
+      'kind': kind,
+      'synced_at': syncedAt,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (kind != _m3uSeriesTreeKey) {
+      await txn.delete(
+        'catalog_sync',
+        where: 'source_id = ? AND kind = ?',
+        whereArgs: [sourceId, _pendingCatalogRefreshKey(kind)],
+      );
+    }
+  }
 
   // ── EPG ───────────────────────────────────────────────────────────────────
 
@@ -3735,6 +3882,64 @@ class AppDatabase {
   /// transaction — `batch.commit` here does not COMMIT, it just executes the
   /// pending statements against the open transaction.
   static const _epgInsertChunk = 1000;
+
+  // Keep each six-column statement below the 999 bind limit on older TVs.
+  static Future<void> _insertProgrammes(
+    DatabaseExecutor txn,
+    String sourceId,
+    List<Programme> rows, {
+    bool incremental = false,
+  }) async {
+    final batch = txn.batch();
+    final table = incremental ? 'epg_incoming' : 'programmes';
+    for (var start = 0; start < rows.length; start += 150) {
+      final end = (start + 150).clamp(0, rows.length);
+      final values = <Object?>[];
+      for (var i = start; i < end; i++) {
+        final p = rows[i];
+        values
+          ..add(sourceId)
+          ..add(p.channelId)
+          ..add(p.start.millisecondsSinceEpoch)
+          ..add(p.stop.millisecondsSinceEpoch)
+          ..add(p.title)
+          ..add(p.description);
+      }
+      batch.rawInsert(
+        'INSERT INTO $table (source_id, channel_id, start, stop, title, description) '
+        'VALUES ${List.filled(end - start, '(?,?,?,?,?,?)').join(',')}',
+        values,
+      );
+    }
+    if (incremental) {
+      // Reuse each old row at most once, even for duplicate airings. Only
+      // changed programmes need to fire the full-text indexing triggers.
+      batch.execute('''
+        UPDATE OR IGNORE epg_incoming SET matched = (
+          SELECT p.rowid FROM programmes p INDEXED BY idx_prog_lookup
+          WHERE p.source_id = epg_incoming.source_id
+            AND p.channel_id = epg_incoming.channel_id
+            AND p.start = epg_incoming.start AND p.stop = epg_incoming.stop
+            AND p.title = epg_incoming.title
+            AND p.description IS epg_incoming.description
+            AND EXISTS (SELECT 1 FROM epg_pending WHERE id = p.rowid)
+          LIMIT 1
+        )
+      ''');
+      batch.execute(
+        'DELETE FROM epg_pending WHERE id IN '
+        '(SELECT matched FROM epg_incoming WHERE matched IS NOT NULL)',
+      );
+      batch.execute('''
+        INSERT INTO programmes (source_id, channel_id, start, stop, title, description)
+        SELECT source_id, channel_id, start, stop, title, description
+        FROM epg_incoming WHERE matched IS NULL ORDER BY rowid
+      ''');
+      batch.execute('DELETE FROM epg_incoming');
+    }
+    await batch.commit(noResult: true);
+    rows.clear();
+  }
 
   Future<List<EpgChannelOverride>> readEpgMappings(String sourceId) async {
     final rows = await _db.query(
@@ -4044,24 +4249,14 @@ class AppDatabase {
         where: 'source_id = ?',
         whereArgs: [sourceId],
       );
-      var batch = txn.batch();
-      var n = 0;
+      final rows = <Programme>[];
       for (final p in programmes) {
-        batch.insert('programmes', {
-          'source_id': sourceId,
-          'channel_id': p.channelId,
-          'start': p.start.millisecondsSinceEpoch,
-          'stop': p.stop.millisecondsSinceEpoch,
-          'title': p.title,
-          'description': p.description,
-        });
-        if (++n >= _epgInsertChunk) {
-          await batch.commit(noResult: true);
-          batch = txn.batch();
-          n = 0;
+        rows.add(p);
+        if (rows.length >= _epgInsertChunk) {
+          await _insertProgrammes(txn, sourceId, rows);
         }
       }
-      if (n > 0) await batch.commit(noResult: true);
+      if (rows.isNotEmpty) await _insertProgrammes(txn, sourceId, rows);
       if (_programmeSearch.engine == ProgrammeSearchEngine.tokens) {
         await _programmeSearch.rebuildTokens(txn, sourceId: sourceId);
       }
@@ -4117,14 +4312,29 @@ class AppDatabase {
         throw const LoadCancelledException();
       }
       databaseWatch.start();
-      await txn.delete(
-        'programmes',
-        where: 'source_id = ?',
-        whereArgs: [sourceId],
-      );
+      final incremental = (await txn.rawQuery(
+        'SELECT 1 FROM programmes WHERE source_id = ? LIMIT 1',
+        [sourceId],
+      )).isNotEmpty;
+      if (incremental) {
+        await txn.execute(
+          'CREATE TEMP TABLE epg_pending(id INTEGER PRIMARY KEY)',
+        );
+        await txn.execute(
+          'INSERT INTO epg_pending SELECT rowid FROM programmes WHERE source_id = ?',
+          [sourceId],
+        );
+        await txn.execute('''
+          CREATE TEMP TABLE epg_incoming(
+            source_id TEXT, channel_id TEXT, start INTEGER, stop INTEGER,
+            title TEXT, description TEXT, matched INTEGER UNIQUE
+          )
+        ''');
+      }
       databaseWatch.stop();
-      var batch = txn.batch();
-      var n = 0;
+      final rows = <Programme>[];
+      Future<void> flush() =>
+          _insertProgrammes(txn, sourceId, rows, incremental: incremental);
       final iterator = StreamIterator<List<Programme>>(batches);
       try {
         while (true) {
@@ -4136,19 +4346,10 @@ class AppDatabase {
           final chunk = iterator.current;
           databaseWatch.start();
           for (final p in chunk) {
-            batch.insert('programmes', {
-              'source_id': sourceId,
-              'channel_id': p.channelId,
-              'start': p.start.millisecondsSinceEpoch,
-              'stop': p.stop.millisecondsSinceEpoch,
-              'title': p.title,
-              'description': p.description,
-            });
-            if (++n >= _epgInsertChunk) {
+            rows.add(p);
+            if (rows.length >= _epgInsertChunk) {
               checkCancelled();
-              await batch.commit(noResult: true);
-              batch = txn.batch();
-              n = 0;
+              await flush();
             }
           }
           databaseWatch.stop();
@@ -4158,7 +4359,14 @@ class AppDatabase {
       }
       databaseWatch.start();
       checkCancelled();
-      if (n > 0) await batch.commit(noResult: true);
+      if (rows.isNotEmpty) await flush();
+      if (incremental) {
+        await txn.execute(
+          'DELETE FROM programmes WHERE rowid IN (SELECT id FROM epg_pending)',
+        );
+        await txn.execute('DROP TABLE temp.epg_incoming');
+        await txn.execute('DROP TABLE temp.epg_pending');
+      }
       if (_programmeSearch.engine == ProgrammeSearchEngine.tokens) {
         await _programmeSearch.rebuildTokens(
           txn,
@@ -4220,6 +4428,19 @@ class AppDatabase {
       'SELECT channel_id, title, MIN(start) AS start, stop, description '
       'FROM programmes INDEXED BY idx_prog_lookup '
       'WHERE source_id = ? AND start > ? GROUP BY channel_id';
+
+  // Ignore historical-only channels unless the entire guide is already stale.
+  Future<DateTime?> firstGuideEnd(String sourceId, DateTime syncedAt) async {
+    final rows = await _db.rawQuery(
+      'SELECT COALESCE(MIN(CASE WHEN last_stop > ? THEN last_stop END), '
+      'MAX(last_stop)) AS first_end FROM ('
+      'SELECT MAX(stop) AS last_stop FROM programmes INDEXED BY idx_prog_now '
+      'WHERE source_id = ? GROUP BY channel_id)',
+      [syncedAt.millisecondsSinceEpoch, sourceId],
+    );
+    final end = rows.single['first_end'] as int?;
+    return end == null ? null : DateTime.fromMillisecondsSinceEpoch(end);
+  }
 
   Future<bool> hasCurrentOrUpcomingEpg(String sourceId, DateTime at) async {
     final t = at.millisecondsSinceEpoch;

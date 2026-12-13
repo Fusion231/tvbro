@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/source.dart';
 
@@ -144,6 +145,49 @@ void main() {
       expect((await repo.loadMedia(ContentKind.movie)).items, hasLength(4));
     },
   );
+
+  test('restart retries only unfinished sections before 24h', () async {
+    await repo.synchronizeCatalog();
+    final previous = await db.lastCatalogSynced(source.id, ContentKind.movie);
+    await db.requestCatalogRefresh(source.id);
+    source.failMovies = true;
+    await expectLater(
+      repo.synchronizeCatalog(forceRefresh: true),
+      throwsStateError,
+    );
+    expect(await db.lastCatalogSynced(source.id, ContentKind.movie), previous);
+
+    await db.close();
+    db = await AppDatabase.openAt('${directory.path}/library.db');
+    source = _CatalogSource()..version = 2;
+    repo = LibraryRepository(source: source, db: db, now: () => now);
+    expect(await repo.catalogRefreshDelay(), Duration.zero);
+    await repo.synchronizeCatalog();
+    expect(source.channelFetches, 0);
+    expect(source.pages, ['movie:a:1', 'movie:a:2', 'movie:b:1', 'movie:b:2']);
+    expect(
+      (await repo.loadMedia(ContentKind.movie)).items.first.title,
+      startsWith('v2'),
+    );
+    final saved = await db.lastCatalogSynced(source.id, ContentKind.movie);
+    expect(saved!.isAfter(previous!), isTrue);
+    now = saved.add(const Duration(hours: 1));
+    expect(await repo.catalogRefreshDelay(), greaterThan(Duration.zero));
+    now = saved.add(const Duration(hours: 24));
+    expect(await repo.catalogRefreshDelay(), Duration.zero);
+  });
+
+  test('an interrupted provider read cannot report success', () async {
+    await repo.synchronizeCatalog();
+    await db.requestCatalogRefresh(source.id);
+    source.gate = Completer<void>();
+    source.started = Completer<void>();
+    final refresh = repo.synchronizeCatalog(forceRefresh: true);
+    await source.started!.future;
+    source.gate!.completeError(const LoadCancelledException());
+    await expectLater(refresh, throwsA(isA<LoadCancelledException>()));
+    expect(await db.catalogRefreshPending(source.id, ContentKind.movie), isTrue);
+  });
 
   test('simultaneous full requests share provider work', () async {
     source.gate = Completer<void>();

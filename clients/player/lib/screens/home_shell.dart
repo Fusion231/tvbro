@@ -94,18 +94,19 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   VoidCallback? _removeDeferredGuideListener;
   final Map<ContentKind, bool?> _preloadStages = {};
   final Map<ContentKind, ImportProgressStage> _preloadWork = {};
-  int? _preloadPlaylistEntries;
   bool _preloadEpgStarted = false;
   bool? _preloadEpgReady;
   String? _preloadEpgMessage;
   LoadToken? _preloadToken;
   bool _profileSetupRequired = false;
+  bool _hasSavedSources = false;
   bool Function(KeyEvent event)? _keyboardLogger;
   bool _updateResumeActive = false;
   Timer? _catalogRefreshTimer;
   int _catalogRefreshGeneration = 0;
-  bool _catalogRefreshPaused = false;
+  bool _catalogDetached = false;
   LibraryRepository? _manualCatalogRefresh;
+  final _refreshStatus = ValueNotifier<String?>(null);
   DateTime? _catalogRetryAfter;
   int _librarySession = 0;
   Future<void>? _inactivityReset;
@@ -130,9 +131,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return true;
     }());
     if (widget.setupSource != null) {
-      unawaited(_loadActive(forcePreload: true).catchError((Object error) {
-        _finishSetupCheck(false);
-      }));
+      unawaited(
+        _loadActive(forcePreload: true).catchError((Object error) {
+          _finishSetupCheck(false);
+        }),
+      );
       return;
     }
     // The auto-sync is started from `_loadActive`, which also re-binds it when
@@ -157,6 +160,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   bool _cloudAutoSyncStarting = false;
   bool _editingSources = false;
+  String? _configurationBeforeSettings;
   Future<void>? _cloudAutoSyncStart;
 
   Future<void> _startCloudAutoSync() async {
@@ -329,13 +333,52 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     await _stopCloudAutoSync();
   }
 
+  Future<void> _pauseForSourcePreferences() async {
+    await _pauseCloudAutoSync();
+    _configurationBeforeSettings = await _configurationForSettings();
+  }
+
+  Future<String?> _configurationForSettings() async {
+    try {
+      const profiles = LocalProfileStore();
+      final localProfile = await profiles.activeId();
+      final ownerless = await profiles.ownerless();
+      return jsonEncode({
+        'configuration': await _profileConfiguration(),
+        'language': AppLanguageController.instance.language.code,
+        'localProfile': localProfile,
+        'ownerless': ownerless,
+        if (localProfile == null && !ownerless && CloudConfig.isConfigured)
+          'cloudProfile': await (widget.sync?.cachedProfileId() ??
+              CloudSync.readCachedProfileId()),
+      });
+    } catch (_) {
+      DiagnosticsLog.instance.add('library', 'could not compare settings');
+      return null;
+    }
+  }
+
+  Future<void> _resumeSourcePreferences() async {
+    final previousConfiguration = _configurationBeforeSettings;
+    _configurationBeforeSettings = null;
+    final changed =
+        previousConfiguration == null ||
+        previousConfiguration != await _configurationForSettings();
+    if (!mounted) return;
+    _editingSources = false;
+    if (changed) {
+      await _loadActive();
+    } else {
+      await _startCloudAutoSync();
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (widget.setupSource != null) return;
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
-      _catalogRefreshPaused = true;
+    // Android hides and pauses Flutter during fullscreen TV and VOD playback.
+    if (state == AppLifecycleState.detached) {
+      _catalogDetached = true;
       _stopCatalogRefresh();
     }
     // Send pending favorite changes before the process can be killed: on
@@ -357,9 +400,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
-    _catalogRefreshPaused = false;
     unawaited(_syncBrowserPlaylist());
-    unawaited(_scheduleCatalogRefresh());
+    // Recheck the wall clock after sleep without superseding an active import.
+    if (_catalogDetached || _catalogRefreshTimer != null) {
+      _catalogDetached = false;
+      unawaited(_scheduleCatalogRefresh());
+    }
     if (DvrScheduler.instance.canResolve) {
       unawaited(
         DvrScheduler.instance.refreshDue().catchError((Object _) {
@@ -477,6 +523,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void dispose() {
     _preloadToken?.cancel();
     _stopCatalogRefresh();
+    _refreshStatus.dispose();
     _removeDeferredGuideListener?.call();
     WidgetsBinding.instance.removeObserver(this);
     if (_keyboardLogger case final logger?) {
@@ -515,7 +562,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(logger);
   }
 
-  Future<void> _loadActive({bool forcePreload = false, String? setupWarning}) async {
+  Future<void> _loadActive({
+    bool forcePreload = false,
+    String? setupWarning,
+  }) async {
     final gen = ++_loadActiveGeneration;
     _preloadToken?.cancel();
     _stopCatalogRefresh();
@@ -529,7 +579,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         _checkingSource = forcePreload;
         _preloadStages.clear();
         _preloadWork.clear();
-        _preloadPlaylistEntries = null;
         _preloadEpgStarted = false;
         _preloadEpgReady = null;
         _preloadEpgMessage = null;
@@ -541,9 +590,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     // Cloud configuration must still arrive when the cached provider cannot
     // connect or there is no source yet. Catalog preload can return early.
     final setupSource = widget.setupSource;
+    var hasSavedSources = false;
     if (setupSource == null) {
       unawaited(_startCloudAutoSync());
-      await migrateAllSourceIdentities(widget.db, await widget.store.list());
+      final sources = await widget.store.list();
+      hasSavedSources = sources.isNotEmpty;
+      await migrateAllSourceIdentities(widget.db, sources);
     }
     final savedConfig = setupSource ?? await widget.store.activeConfig();
     final cfg = savedConfig == null || sourceCredentialsMissing(savedConfig)
@@ -552,7 +604,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final preloadContent =
         cfg != null &&
         (forcePreload || !await widget.db.hasLibraryContent(cfg.id));
-    final cloudProfileId = setupSource == null && preloadContent && cfg.kind != SourceKind.demo
+    final cloudProfileId =
+        setupSource == null && preloadContent && cfg.kind != SourceKind.demo
         ? await _cachedPreloadProfileId()
         : null;
     final metadata = await widget.store.metadataConfig();
@@ -592,6 +645,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               autoEnrichMetadata: metadata.autoEnrich,
             );
       _profileSetupRequired = profileSetupRequired;
+      _hasSavedSources = hasSavedSources;
       _preloadingContent = preloadContent;
       _preloadCloudProfileId = cloudProfileId;
       _checkingSource = preloadContent && !sharedPlaylist;
@@ -623,17 +677,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           mounted && gen == _loadActiveGeneration && !token.isCancelled;
 
       Future<T> observe<T>(ContentKind kind, Future<T> Function() run) =>
-          trackImportProgress(
-            run,
-            (stage) {
-              if (isCurrent()) setState(() => _preloadWork[kind] = stage);
-            },
-            onPlaylistEntries: (entries) {
-              if (isCurrent()) setState(() => _preloadPlaylistEntries = entries);
-            },
-          );
+          trackImportProgress(run, (stage) {
+            if (isCurrent()) setState(() => _preloadWork[kind] = stage);
+          });
 
       try {
+        // A failed setup retry must leave the accepted offline catalog intact.
+        if (setupSource != null && await widget.db.hasLibraryContent(cfg.id)) {
+          if (!isCurrent()) return;
+          final valid = await LocalPlaylistManagement.providerHasContent(cfg);
+          if (isCurrent()) _finishSetupCheck(valid);
+          return;
+        }
         // Sources own bounded transport retries. Repeating the whole setup
         // here multiplies those requests after the provider already failed.
         await observe(ContentKind.live, src!.connect);
@@ -649,7 +704,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (!isCurrent()) return;
       if (setupSource != null) {
         await widget.db.migrateSourceCacheIdentity(
-          cfg.id, src!.name, sourceCacheIdentityForConfig(cfg),
+          cfg.id,
+          src.name,
+          sourceCacheIdentityForConfig(cfg),
         );
         if (!isCurrent()) return;
       }
@@ -661,8 +718,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       var canRetry = true;
       final errors = <ContentKind, String>{};
       String? epgWarning;
-      // The library opened after local setup refreshes the optional guide.
-      final deferGuide = sharedPlaylist && setupSource != null;
       // Finish both the catalogs and the guide before reporting setup ready.
       // One unavailable section must not hide the successfully saved content.
       Future<void> prepare(ContentKind kind) async {
@@ -671,7 +726,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           if (kind == ContentKind.live) {
             final snapshot = await repo.load(
               forceRefresh: forcePreload || sharedPlaylist,
-              refreshGuide: !deferGuide,
             );
             if (sharedPlaylist
                 ? await widget.db.hasLibraryContent(cfg.id)
@@ -691,7 +745,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                         CapabilityAvailability.unavailable;
               });
             }
-            if (deferGuide) return;
             await guideRefresh;
             if (!isCurrent()) return;
             epgWarning = snapshot.channels.isEmpty
@@ -867,6 +920,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   void _stopCatalogRefresh() {
     _catalogRefreshGeneration++;
+    _refreshStatus.value = null;
     _catalogRefreshTimer?.cancel();
     _catalogRefreshTimer = null;
     _repo?.cancelCatalogSync();
@@ -879,7 +933,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _catalogRefreshTimer = null;
     if (!mounted ||
         repo == null ||
-        _catalogRefreshPaused ||
+        _catalogDetached ||
         _loading ||
         _preloadingContent) {
       return;
@@ -965,16 +1019,30 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }) async {
     Object? failure;
     var connected = false;
+    _refreshStatus.value = 'Checking source connection…';
     try {
       if (forceRefresh) {
+        await repo.db.requestCatalogRefresh(repo.source.id);
+        if (!mounted || generation != _catalogRefreshGeneration) return;
         await repo.source.connect();
         if (!mounted || generation != _catalogRefreshGeneration) return;
         connected = true;
       }
-      await repo.synchronizeCatalog(forceRefresh: forceRefresh);
-    } on LoadCancelledException {
-      return;
+      _refreshStatus.value = 'Downloading data…';
+      await trackImportProgress(
+        () => repo.synchronizeCatalog(forceRefresh: forceRefresh),
+        (stage) {
+          if (!mounted || generation != _catalogRefreshGeneration) return;
+          _refreshStatus.value = switch (stage) {
+            ImportProgressStage.waiting => 'Waiting for the source…',
+            ImportProgressStage.downloading => 'Downloading data…',
+            ImportProgressStage.processing => 'Processing data…',
+            ImportProgressStage.saving => 'Saving the library…',
+          };
+        },
+      );
     } catch (error) {
+      if (!mounted || generation != _catalogRefreshGeneration) return;
       failure = error;
       DiagnosticsLog.instance.add(
         'library',
@@ -984,6 +1052,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (!mounted || generation != _catalogRefreshGeneration) return;
     if (forceRefresh) {
       if (connected) {
+        _refreshStatus.value = 'Program guide (EPG)';
         await _refreshCachedEpg(repo, _loadActiveGeneration, forceRefresh: true);
       }
       if (!mounted || generation != _catalogRefreshGeneration) return;
@@ -994,9 +1063,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         );
       }
     }
+    _refreshStatus.value = null;
     // Missing or failed sections stay due; one retry deadline prevents a
     // failed provider from turning that into a zero-delay timer loop.
-    _catalogRetryAfter = DateTime.now().add(const Duration(hours: 1));
+    _catalogRetryAfter = failure == null
+        ? null
+        : DateTime.now().add(const Duration(hours: 1));
     await _scheduleCatalogRefresh();
     if (forceRefresh && failure != null) throw failure;
   }
@@ -1045,7 +1117,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final previousFocus = FocusManager.instance.primaryFocus;
     // A restore replaces favorites as well as source/profile ownership. Wait
     // for existing work before opening the route, including a startup pull.
-    await _pauseCloudAutoSync();
+    await (openSettings ? _pauseForSourcePreferences() : _pauseCloudAutoSync());
     if (!mounted) return;
     final restored = openSettings
         ? await showAppSettingsPanel(
@@ -1072,9 +1144,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       );
       return;
     }
-    _editingSources = false;
     await _persistPendingLocalProfileSetup();
-    await _loadActive();
+    await _resumeSourcePreferences();
     if (openSettings && mounted && previousFocus?.context != null) {
       previousFocus!.requestFocus();
     }
@@ -1170,7 +1241,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ),
     );
     if (saved == true && mounted) {
-      await _loadActive(forcePreload: localId == null, setupWarning: setupWarning);
+      await _loadActive(
+        forcePreload: localId == null,
+        setupWarning: setupWarning,
+      );
     }
   }
 
@@ -1267,12 +1341,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Future<void> _profileSettings() async {
     if (!await authorizeParentalSettings(context) || !mounted) return;
     const profiles = LocalProfileStore();
-    final isLocal =
-        await profiles.activeId() != null ||
-        await profiles.ownerless() ||
-        await _sync.cachedProfileId() == null;
+    final isLocal = CloudConfig.supportsLocalSetup &&
+        (await profiles.activeId() != null ||
+            await profiles.ownerless() ||
+            await _sync.cachedProfileId() == null);
     if (!mounted) return;
-    if (isLocal && CloudConfig.supportsLocalSetup) {
+    if (isLocal) {
       var changed = false;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -1286,19 +1360,20 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       );
       if (mounted && changed) {
         _editingSources = false;
-        await _loadActive(forcePreload: true);
+        _configurationBeforeSettings = null;
+        await _loadActive();
+      } else if (mounted && _editingSources) {
+        await _resumeSourcePreferences();
       }
       if (mounted) unawaited(_syncBrowserPlaylist());
       return;
     }
     await _openCloudSettings();
-    if (!mounted) return;
-    _editingSources = false;
-    await _loadActive();
+    if (mounted) await _resumeSourcePreferences();
   }
 
   Future<void> _openCloudSettings() async {
-    await _pauseCloudAutoSync();
+    await _pauseForSourcePreferences();
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -1366,21 +1441,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     required bool manuallyRequested,
   }) async {
     try {
+      var premiumPairing = false;
       if (!await _sync.isPaired()) {
         if (!context.mounted) return false;
-        final premiumPairing =
-            manuallyRequested && isTelevision && link != null;
+        premiumPairing = manuallyRequested && isTelevision && link != null;
         final connected = await CloudSyncScreen.openEmailConnection(
           context,
           _sync,
           premium: premiumPairing,
         );
         if (!connected) return false;
-        if (premiumPairing) {
-          return await _supporter
-              .refresh(SupporterFeature.vodResume)
-              .catchError((Object _) => false);
-        }
       }
       final status = await _sync.supporterStatus().timeout(
         const Duration(seconds: 8),
@@ -1418,6 +1488,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         return await showStripeSupporterTrial(
           context,
           link: link,
+          startAtCheckout: premiumPairing,
           showSplitScreen: showSplitScreen,
           showTrial: status.stripeTrialAvailable,
           annualNetMinor: status.stripeTrialAnnualNetMinor,
@@ -1469,7 +1540,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               body: LibraryPreloadProgress(
                 stages: _preloadStages,
                 work: work,
-                playlistEntries: _preloadPlaylistEntries,
                 sharedPlaylist: _source is M3uSource,
                 includeEpg: _source is! M3uSource || _preloadEpgStarted,
                 epgReady: _preloadEpgReady,
@@ -1568,7 +1638,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                       SetupAction(
                         primary: true,
                         autofocus: true,
-                        onPressed: _manageSources,
+                        onPressed: CloudConfig.supportsLocalSetup && !_hasSavedSources
+                            ? _addFirstSource
+                            : _manageSources,
                         icon: Icons.add_link_rounded,
                         title: tr('Add a source'),
                       ),
@@ -1608,11 +1680,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       initialWarning: _libraryWarning,
       onManageSources: _manageSources,
       onRefreshSource: _refreshActiveCatalog,
-      onBeforeSourcePreferences: _pauseCloudAutoSync,
-      onSourcePreferencesChanged: () {
-        _editingSources = false;
-        unawaited(_loadActive());
-      },
+      refreshStatus: _refreshStatus,
+      onBeforeSourcePreferences: _pauseForSourcePreferences,
+      onSourcePreferencesChanged: () => unawaited(_resumeSourcePreferences()),
       onOpenRecordings: _openRecordings,
       profileName: _profileName,
       profileColorIndex: _profileColorIndex,

@@ -12,7 +12,7 @@ const MiB = 1024 * 1024;
 function sdk() {
   const files = new Map(), jobs = new Map(), timers = new Map();
   const reads = [], deleted = [], cancelled = [], opened = new Set();
-  let clock = 1000, nextTimer = 0, nextJob = 0, peakStreams = 0;
+  let clock = 1000, nextTimer = 0, nextJob = 0, peakStreams = 0, availableStorage = 2 * 1024 * MiB;
   let failMarker = false, failRename = false, holdOpen = false, holdResolve = false;
   const waitingOpen = [], waitingResolve = [];
   function missing() { const error = Error('Not found'); error.name = 'NotFoundError'; throw error; }
@@ -69,7 +69,9 @@ function sdk() {
   const environment = {Date: {now: () => clock},
     setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, {fn, at: clock + ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
-    tizen: {systeminfo: {getCapability() { return true; }},
+    tizen: {systeminfo: {getCapability() { return true; }, getPropertyValue(name, ok) {
+      assert.equal(name, 'STORAGE'); queueMicrotask(() => ok({units:[{type:'INTERNAL',isRemovable:false,availableCapacity:availableStorage}]}));
+    }},
       filesystem: {resolve(path, ok) { assert.equal(path, 'wgt-private');
         const finish = () => ok({resolve(name) { assert.equal(name, 'tvbro_epg_v1'); return directory; }});
         if (holdResolve) waitingResolve.push(finish); else queueMicrotask(finish);
@@ -89,6 +91,7 @@ function sdk() {
   };
   async function flush() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
   return {environment, files, jobs, reads, deleted, cancelled, opened,
+    storage(value) { availableStorage = value; },
     get peakStreams() { return peakStreams; },
     restart() { assert.equal(typeof create, 'function', 'native EPG files factory is implemented'); return create({environment}); },
     async advance(ms) {
@@ -254,7 +257,7 @@ test('native failures expose only safe HTTP refusals, never URLs or credentials'
   }
 });
 
-test('cache prunes completed entries to eight and 768 MiB while preserving the newest committed key', async () => {
+test('cache prunes completed entries to eight and 128 MiB while preserving the newest committed key', async () => {
   const fs = sdk(), store = fs.restart();
   let newest;
   for (let i = 0; i < 10; i++) {
@@ -264,8 +267,30 @@ test('cache prunes completed entries to eight and 768 MiB while preserving the n
     await store.query({action: 'release', token: newest.token});
   }
   const retained = [...fs.files.values()].filter(file => file.name.endsWith('.bin'));
-  assert.ok(retained.length <= 8); assert.ok(retained.reduce((sum, file) => sum + file.fileSize, 0) <= 768 * MiB);
+  assert.ok(retained.length <= 8); assert.ok(retained.reduce((sum, file) => sum + file.fileSize, 0) <= 128 * MiB);
   assert.deepEqual(await fs.restart().query({action: 'lookup', key: '9'.repeat(64)}), newest);
+});
+
+test('low free space limits new guide files and keeps the old verified cache until replacement commits', async () => {
+  const fs=sdk(),store=fs.restart();
+  const old=await fs.complete(await fs.started(store,20*MiB));
+  await store.query({action:'commit',token:old.token});
+  await store.query({action:'release',token:old.token});
+  fs.storage(40*MiB);
+  const jobsBefore=fs.jobs.size,pending=store.download({url:'https://provider.test/guide',maximumBodyBytes:32*MiB}, {}, key);
+  pending.catch(()=>{});await fs.flush();
+  await assert.rejects(pending,error=>error.name==='QuotaExceededError'&&error.epgStorageFull===true);
+  assert.equal(fs.jobs.size,jobsBefore,'low disk space is detected before starting a native download');
+  assert.deepEqual(await fs.restart().query({action:'lookup',key}),old,
+    'a failed low-space refresh leaves the previous complete guide available');
+});
+
+test('a small advertised guide can use native disk with less free space than the workload ceiling', async () => {
+  const fs=sdk(),store=fs.restart();
+  fs.storage(112*MiB);
+  const operation=await fs.started(store,8*MiB,{knownBodyBytes:8*MiB});
+  assert.ok(operation.job);
+  assert.equal((await fs.complete(operation)).size,8*MiB);
 });
 
 test('abort during a delayed native stream open closes the handle and fails the read', async () => {

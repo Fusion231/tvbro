@@ -462,11 +462,11 @@ try {
         throw 'Update archive path escapes the staging directory.'
       }
     }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToDirectory(\$archive, \$stageDir)
   } finally {
     \$archive.Dispose()
   }
 
-  Expand-Archive -LiteralPath \$zipPath -DestinationPath \$stageDir -Force
   \$stagedExe = Join-Path \$stageDir \$exeName
   if (-not (Test-Path -LiteralPath \$stagedExe -PathType Leaf)) {
     throw 'Update archive is missing the expected executable.'

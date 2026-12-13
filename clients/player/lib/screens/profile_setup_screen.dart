@@ -11,63 +11,44 @@ import '../widgets/boot_autostart_setting.dart';
 
 enum ProfileSetupChoice { addSource, cloud, demo }
 
-class FirstProfileSetup extends StatefulWidget {
+class FirstProfileSetup extends StatelessWidget {
   const FirstProfileSetup({
     super.key,
     required this.cloudAvailable,
     required this.onChoose,
-    this.onSkip,
+    required this.onSkip,
   });
 
   final bool cloudAvailable;
   final ValueChanged<ProfileSetupChoice> onChoose;
-  final VoidCallback? onSkip;
-
-  @override
-  State<FirstProfileSetup> createState() => _FirstProfileSetupState();
-}
-
-class _FirstProfileSetupState extends State<FirstProfileSetup> {
-  final _localFocus = isTelevision
-      ? FocusNode(debugLabel: 'Local setup')
-      : null;
-
-  @override
-  void initState() {
-    super.initState();
-    // The host can retain focus while the first setup choices load.
-    _localFocus?.requestFocus();
-  }
-
-  @override
-  void dispose() {
-    _localFocus?.dispose();
-    super.dispose();
-  }
+  final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final wide = constraints.maxWidth >= (isTelevision ? 560 : 680);
       final compact = constraints.maxHeight < 640;
-      final compactCards = compact || isMobileDevice;
       final local = _card(
         choice: ProfileSetupChoice.addSource,
-        icon: isMobileDevice ? Icons.devices_outlined : Icons.tv_rounded,
+        icon: Icons.tv_rounded,
         title: tr(isTelevision ? 'On this TV' : 'On this device'),
         description: tr(
           isTelevision
-              ? 'Add a playlist with the remote or your phone. No sign-in needed.'
-              : 'Add a playlist on this device. No sign-in needed.',
+              ? CloudConfig.supportsLocalSetup
+                    ? 'Add a playlist with the remote or your phone. No sign-in needed.'
+                    : 'Add a profile and playlist using your remote.'
+              : 'Add a profile and playlist on this device.',
         ),
-        compact: compactCards,
+        compact: compact,
       );
       final cloud = _card(
         choice: ProfileSetupChoice.cloud,
         icon: Icons.cloud_outlined,
-        title: tr('From a cloud account'),
-        description: tr('Sign in by email to set up or restore a profile.'),
-        compact: compactCards,
+        title: tr('In the cloud'),
+        description: tr(
+          'Set up your profile in the panel on your phone or computer.',
+        ),
+        compact: compact,
       );
       return SingleChildScrollView(
         padding: EdgeInsets.symmetric(
@@ -76,9 +57,7 @@ class _FirstProfileSetupState extends State<FirstProfileSetup> {
         ),
         child: Center(
           child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: widget.cloudAvailable ? 1240 : 640,
-            ),
+            constraints: BoxConstraints(maxWidth: cloudAvailable ? 1240 : 640),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -88,14 +67,14 @@ class _FirstProfileSetupState extends State<FirstProfileSetup> {
                 ),
                 SizedBox(height: compact ? 12 : 32),
                 Text(
-                  tr('How do you want to set up TVBro?'),
+                  tr('Where do you want to set up your profile?'),
                   style: TextStyle(
                     fontSize: wide ? 38 : 28,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 SizedBox(height: compact ? 16 : 28),
-                if (!widget.cloudAvailable)
+                if (!cloudAvailable)
                   local
                 else if (wide)
                   IntrinsicHeight(
@@ -113,20 +92,17 @@ class _FirstProfileSetupState extends State<FirstProfileSetup> {
                   const SizedBox(height: 12),
                   cloud,
                 ],
-                if (widget.onSkip case final skip?) ...[
-                  const SizedBox(height: 8),
-                  OverflowBar(
-                    spacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: () =>
-                            widget.onChoose(ProfileSetupChoice.demo),
-                        child: Text(tr('Try Demo streams')),
-                      ),
-                      TextButton(onPressed: skip, child: Text(tr('Skip'))),
-                    ],
-                  ),
-                ],
+                const SizedBox(height: 8),
+                OverflowBar(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () => onChoose(ProfileSetupChoice.demo),
+                      child: Text(tr('Try Demo streams')),
+                    ),
+                    TextButton(onPressed: onSkip, child: Text(tr('Skip'))),
+                  ],
+                ),
               ],
             ),
           ),
@@ -142,12 +118,8 @@ class _FirstProfileSetupState extends State<FirstProfileSetup> {
     required String description,
     required bool compact,
   }) => OutlinedButton(
-    focusNode: choice == ProfileSetupChoice.addSource ? _localFocus : null,
-    autofocus:
-        !isTelevision &&
-        !isMobileDevice &&
-        choice == ProfileSetupChoice.addSource,
-    onPressed: () => widget.onChoose(choice),
+    autofocus: choice == ProfileSetupChoice.addSource,
+    onPressed: () => onChoose(choice),
     style:
         OutlinedButton.styleFrom(
           padding: EdgeInsets.all(compact ? 16 : 24),
@@ -208,7 +180,7 @@ class _FirstProfileSetupState extends State<FirstProfileSetup> {
   );
 }
 
-/// First-source choices shown in an empty HomeShell.
+/// Shared first-source choices for a new profile and its empty HomeShell.
 class ProfileSetupChoices extends StatelessWidget {
   final String? profileName;
   final bool? cloudAvailable;
@@ -350,10 +322,7 @@ class SetupAction extends StatelessWidget {
         : OutlinedButton(
             autofocus: autofocus,
             onPressed: onPressed,
-            style: OutlinedButton.styleFrom(
-              minimumSize: size,
-              padding: padding,
-            ),
+            style: OutlinedButton.styleFrom(minimumSize: size, padding: padding),
             child: label,
           );
   }
@@ -426,20 +395,23 @@ class SetupContent extends StatelessWidget {
   );
 }
 
-/// Setup route for a newly added profile. Backing out leaves it empty.
+/// First-run setup route. Backing out returns `null` and leaves the profile
+/// without a source, so it can still be set up from Home later.
 class ProfileSetupScreen extends StatelessWidget {
+  final String? profileName;
   final bool? cloudAvailable;
 
-  const ProfileSetupScreen({super.key, this.cloudAvailable});
+  const ProfileSetupScreen({super.key, this.profileName, this.cloudAvailable});
 
   @override
   Widget build(BuildContext context) => AppAppearance(
     child: Scaffold(
-      appBar: AppBar(),
+      appBar: AppBar(title: Text(tr('Get started'))),
       body: SafeArea(
         top: false,
-        child: FirstProfileSetup(
-          cloudAvailable: cloudAvailable ?? CloudConfig.isConfigured,
+        child: ProfileSetupChoices(
+          profileName: profileName,
+          cloudAvailable: cloudAvailable,
           onChoose: (choice) => Navigator.of(context).pop(choice),
         ),
       ),

@@ -2,9 +2,8 @@
 ///
 /// The historical path is exact: a guide's `<programme channel="…">` id is
 /// looked up in a `tvg-id → our channel id` map built from the playlist's own
-/// `tvg-id` attributes, and anything unmatched is dropped. That is correct and
-/// cheap for a *provider's own* guide, where both sides come from the same
-/// panel and the ids agree by construction.
+/// `tvg-id` attributes. Some providers also publish regional aliases with
+/// longer schedules than their primary IDs.
 ///
 /// It contributes close to nothing for a **third-party** guide, which is the
 /// whole point of letting a source carry more than one XMLTV URL: an
@@ -223,15 +222,24 @@ Map<String, List<String>> buildTvgNameIndex(List<Channel> channels) {
   return index;
 }
 
+String? _region(String name) =>
+    _regionalGuideTag.firstMatch(name.toLowerCase())?.group(1);
+
 Map<String, List<String>> buildChannelNameIndex(
   List<Channel> channels, {
   Map<String, List<String>> explicitNames = const {},
 }) {
   final index = <String, List<String>>{...explicitNames};
   final rawVariants = <(String, String, String, String), List<String>>{};
+  final regions = <String, String?>{};
   for (final c in channels) {
-    final key = normalizeChannelName(c.name);
+    final key = _providerKey(c.name);
     if (key.isEmpty) continue;
+    final region = _region(c.name);
+    if (region != null) {
+      (index['$region:$key'] ??= <String>[]).add(c.id);
+      if (regions.putIfAbsent(key, () => region) != region) regions[key] = null;
+    }
     (index[key] ??= <String>[]).add(c.id);
 
     if (!_vipRawSuffix.hasMatch(c.name)) continue;
@@ -248,7 +256,7 @@ Map<String, List<String>> buildChannelNameIndex(
       continue;
     }
     final station = name.substring(tag.end).replaceFirst(_vipRawSuffix, '');
-    final base = normalizeChannelName(
+    final base = _providerKey(
       station.replaceFirst(_numberedPpvSuffix, ''),
     );
     if (base.isNotEmpty) {
@@ -263,14 +271,22 @@ Map<String, List<String>> buildChannelNameIndex(
     if (tvgId is! String || logo == null) continue;
     final tag = _regionalGuideTag.firstMatch(c.name.toLowerCase());
     if (tag == null || tag[2] != null) continue;
-    final key = normalizeChannelName(c.name);
+    final key = _providerKey(c.name);
     final variants = rawVariants.remove((tag[1]!, tvgId, logo, key));
     if (variants == null) continue;
     final ids = index[key]!;
     if (ids.length + variants.length <= kMaxNameMatchGroup) {
       ids.addAll(variants);
     }
+    final regionalIds = index['${tag[1]}:$key']!;
+    if (regionalIds.length + variants.length <= kMaxNameMatchGroup) {
+      regionalIds.addAll(variants);
+    }
   }
+  // An untagged display name cannot disambiguate two regional schedules.
+  regions.forEach((key, region) {
+    if (region == null) index.remove(key);
+  });
   index.removeWhere((_, ids) => ids.length > kMaxNameMatchGroup);
   return index;
 }
@@ -278,7 +294,7 @@ Map<String, List<String>> buildChannelNameIndex(
 /// The name index to use for a source carrying [extraCount] user-added guides
 /// — empty when there are none.
 ///
-/// Additional guides use unqualified names because their IDs may differ.
+/// Only user-added guides use unqualified display-name matching.
 Map<String, List<String>> epgNameIndexFor(
   List<Channel> channels, {
   required int extraCount,
@@ -298,14 +314,14 @@ Map<String, List<String>> buildPrimaryEpgNameIndex(
     final tag = _regionalGuideTag.firstMatch(name);
     if (tag == null) continue;
     final station = name.substring(tag.end);
-    final key = normalizeChannelName(station);
+    final key = _providerKey(station);
     if (key.isEmpty) continue;
     final regionalKey = '${tag[1]}:$key';
     (index[regionalKey] ??= []).add(channel.id);
     if (tag[2] == null) {
       ordinaryNames.add(regionalKey);
     } else if (_vipRawSuffix.hasMatch(station)) {
-      final base = normalizeChannelName(station.replaceFirst(_vipRawSuffix, ''));
+      final base = _providerKey(station.replaceFirst(_vipRawSuffix, ''));
       rawVariants.add(('${tag[1]}:$base', channel.id));
     }
   }
@@ -321,30 +337,38 @@ Iterable<({String key, bool regionAgrees, bool idAgrees})> _guideNameKeys(
   String id,
   List<String> names,
 ) sync* {
+  final declaredRegions = names.map(_region).nonNulls.toSet();
+  if (declaredRegions.length > 1) return;
+  final declaredRegion = declaredRegions.firstOrNull;
   final regions = <String>{};
   final suffix = _guideCountrySuffix.firstMatch(id.toLowerCase());
   final idRegion = suffix?.group(1);
   final idName = suffix == null
       ? null
-      : normalizeChannelName(id.substring(0, suffix.start));
+      : _providerKey(id.substring(0, suffix.start));
   var confirmedRawAlias = false;
   if (idRegion != null) regions.add(idRegion);
   for (final name in names) {
-    yield (
-      key: normalizeChannelName(name),
-      regionAgrees: false,
-      idAgrees: false,
-    );
     final lower = name.toLowerCase();
     final tag = _regionalGuideTag.firstMatch(lower);
+    if (tag == null) {
+      final key = _providerKey(name);
+      if (key.isNotEmpty) {
+        yield (
+          key: declaredRegion == null ? key : '$declaredRegion:$key',
+          regionAgrees: false,
+          idAgrees: false,
+        );
+      }
+    }
     if (tag != null) {
       final region = tag[1]!;
       final label = lower.substring(tag.end);
-      final station = normalizeChannelName(label);
+      final station = _providerKey(label);
       regions.add(region);
       if (region == idRegion && tag[2] != null && _vipRawSuffix.hasMatch(label)) {
         confirmedRawAlias |=
-            idName == normalizeChannelName(label.replaceFirst(_vipRawSuffix, ''));
+            idName == _providerKey(label.replaceFirst(_vipRawSuffix, ''));
       }
       yield (
         key: '$region:$station',
@@ -357,7 +381,7 @@ Iterable<({String key, bool regionAgrees, bool idAgrees})> _guideNameKeys(
   // display name also carries package labels such as RAW or (NA).
   if (regions.length == 1) {
     yield (
-      key: '${regions.single}:${idName ?? normalizeChannelName(id)}',
+      key: '${regions.single}:${idName ?? _providerKey(id)}',
       regionAgrees: confirmedRawAlias,
       idAgrees: confirmedRawAlias,
     );
@@ -370,6 +394,8 @@ Iterable<({String key, bool regionAgrees, bool idAgrees})> _guideNameKeys(
 /// precedence over an inferred family ID.
 Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
   final map = <String, List<String>>{};
+  final groups = <String, List<Channel>>{};
+  final polishIds = <String, String?>{};
   final missing = <(String?, String), List<String>>{};
 
   (String?, String)? family(Channel channel) {
@@ -379,24 +405,46 @@ Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
     return (channel.categoryId, name.substring(0, suffix.start).toLowerCase());
   }
 
+  void addMissing(Channel c) {
+    if (c.extra['tvgName'] != null) return;
+    final key = family(c);
+    if (key != null) (missing[key] ??= []).add(c.id);
+  }
+
   for (final c in channels) {
     final tvg = c.extra['tvgId']?.toString() ?? '';
-    if (tvg.trim().isNotEmpty) {
-      (map[tvg] ??= <String>[]).add(c.id);
-    } else if (c.extra['tvgName'] == null) {
-      final key = family(c);
-      if (key != null) (missing[key] ??= []).add(c.id);
+    if (tvg.trim().isEmpty) {
+      addMissing(c);
+    } else {
+      (groups[tvg] ??= []).add(c);
+      final pl = _polishName(c.name);
+      if (pl.isNotEmpty && polishIds.putIfAbsent(pl, () => tvg) != tvg) {
+        polishIds[pl] = null;
+      }
     }
+  }
+  for (final entry in groups.entries) {
+    final group = entry.value;
+    if (group.length > 1) {
+      final rejected = _conflictingStreams(entry.key, group, polishIds);
+      for (final c in rejected) {
+        addMissing(c);
+      }
+      group.removeWhere(rejected.contains);
+    }
+    if (group.isNotEmpty) map[entry.key] = [for (final c in group) c.id];
   }
   if (missing.isEmpty) return map;
 
   final anchors = <(String?, String), String?>{};
-  for (final c in channels) {
-    final tvg = c.extra['tvgId']?.toString() ?? '';
-    if (tvg.trim().isEmpty) continue;
-    final key = family(c);
-    if (key == null || !missing.containsKey(key)) continue;
-    if (anchors.putIfAbsent(key, () => tvg) != tvg) anchors[key] = null;
+  for (final entry in groups.entries) {
+    for (final c in entry.value) {
+      final key = family(c);
+      if (key == null || !missing.containsKey(key)) continue;
+      if (anchors.putIfAbsent(key, () => entry.key) != entry.key) {
+        anchors[key] = null;
+      }
+    }
   }
   for (final entry in missing.entries) {
     final tvg = anchors[entry.key];
@@ -405,6 +453,181 @@ Map<String, List<String>> buildTvgIdIndex(List<Channel> channels) {
     }
   }
   return map;
+}
+
+final _qualityPlus = RegExp(r'\b4k\+', caseSensitive: false);
+
+String _providerKey(String name) => normalizeChannelName(
+  name.replaceAll(_qualityPlus, '4k').replaceAll('+', ' plus '),
+);
+
+// RAW can identify a different channel outside this panel (e.g. WWE Raw).
+String _polishName(String name) {
+  if (name.startsWith('PL-VIP|')) {
+    name = name.substring(7);
+    if (name.endsWith(' RAW')) name = name.substring(0, name.length - 4);
+  } else if (name.startsWith('PL|')) {
+    name = name.substring(3);
+    if (name.endsWith(' (NA)')) name = name.substring(0, name.length - 5);
+  } else {
+    return '';
+  }
+  return _providerKey(name);
+}
+
+final _idRegion = RegExp(r'^[a-z]{2}\.|\.[a-z]{2}$', caseSensitive: false);
+final _panelMarkers = RegExp(
+  r'^[A-Z0-9+-]+\||\s+(?:ⱽᴵᴾ|ᴿᴬᵂ|ᴴᴰ|ᵁᴸᵀᴿᴬ|◉|ULTRA|LQ|POLSKA|RAW|\(NA\))(?=\s|$)|PPV(?=\d)',
+);
+final _feedNumber = RegExp(r'\d+$');
+
+// Some panels reuse a placeholder or copy one station's ID down a whole list.
+Set<Channel> _conflictingStreams(
+  String id,
+  List<Channel> group,
+  Map<String, String?> polishIds,
+) {
+  final regions = group.map((c) => _region(c.name)).nonNulls.toSet();
+  if (regions.isEmpty && id != '0') return const {};
+  final names = {
+    for (final c in group)
+      c: _providerKey(c.name.replaceAll(_panelMarkers, '')),
+  };
+  final distinct = names.values.toSet();
+  if (regions.length > 1 && distinct.length > kMaxNameMatchGroup) {
+    return group.toSet();
+  }
+  if (regions.length > 1) {
+    final tag = _idRegion.firstMatch(id)?[0]?.replaceAll('.', '').toLowerCase();
+    final region = _region(id) ?? tag;
+    if (region == null) return group.toSet();
+    if (regions.contains(region) && distinct.length == 1) {
+      return group.where((c) {
+        final country = _region(c.name);
+        return country != null && country != region;
+      }).toSet();
+    }
+  }
+  if (distinct.length == 1) return const {};
+  if (id == '0') return group.toSet();
+  final key = _providerKey(id.replaceAll(_idRegion, ''));
+  if (key.isEmpty) return const {};
+  if (distinct.contains(key)) {
+    final full = _providerKey(id);
+    bool conflicts(Channel channel) {
+      final name = names[channel]!;
+      if (name == key || name == full || name == '${key}1') return false;
+      final pl = _polishName(channel.name);
+      if (pl.isNotEmpty && polishIds[pl] == null) return true;
+      if (name.endsWith(key) || key.endsWith(name)) return false;
+      if (key.startsWith(name)) {
+        return distinct.length > 2 && _feedNumber.hasMatch(key);
+      }
+      if (name.startsWith(key)) {
+        return _feedNumber.hasMatch(name);
+      }
+      return true;
+    }
+
+    return group.where(conflicts).toSet();
+  }
+  // When the provider spells the brand differently, compare only siblings
+  // differing by the final feed number. Never choose by playlist order.
+  if (distinct.every(_feedNumber.hasMatch) &&
+      distinct.map((n) => n.replaceFirst(_feedNumber, '')).toSet().length == 1) {
+    final number = _feedNumber.firstMatch(key)?.group(0);
+    if (number == null) {
+      return distinct.contains('${key}1') ? group.toSet() : const {};
+    }
+    if (number == key ||
+        !distinct.any((n) => _feedNumber.firstMatch(n)![0] == number)) {
+      return const {};
+    }
+    return {
+      for (final c in group)
+        if (_feedNumber.firstMatch(names[c]!)![0] != number) c,
+    };
+  }
+  return const {};
+}
+
+final _numberedId = RegExp(r'^[A-Za-z]+ [0-9]+$');
+
+bool _hasRegionalId(
+  String id,
+  List<String> targets,
+  Map<String, List<String>> exact,
+) =>
+    _numberedId.hasMatch(id) &&
+    (exact['${id.replaceAll(' ', '')}.pl']?.any(targets.contains) ?? false);
+
+/// Keep the region and require independent evidence before rejecting an ID
+/// assigned to an unrelated stream (e.g. TVP 1 on AXN Spin).
+Map<String, List<String>> providerVariants(
+  List<Channel> channels,
+  Map<String, List<String>> exact,
+) {
+  final variants = <String, List<String>>{};
+  final polish = <String>{};
+  for (final c in channels) {
+    final key = _polishName(c.name);
+    if (key.isEmpty || c.extra['tvgName'] != null) continue;
+    (variants[key] ??= []).add(c.id);
+    polish.add(c.id);
+  }
+  variants.removeWhere((_, ids) => ids.length > kMaxNameMatchGroup);
+  if (variants.isEmpty) return variants;
+  for (final entry in exact.entries) {
+    if (!_numberedId.hasMatch(entry.key)) continue;
+    final targets = variants[_providerKey(entry.key)];
+    if (targets == null || !_hasRegionalId(entry.key, targets, exact)) continue;
+    entry.value.removeWhere((id) => polish.contains(id) && !targets.contains(id));
+  }
+  // Bridge RAW and (NA) categories only after resolving closer HD/FHD pairs.
+  final assigned = {
+    for (final entry in exact.entries)
+      for (final id in entry.value)
+        if (polish.contains(id)) id: entry.key,
+  };
+  for (final ids in variants.values) {
+    if (ids.length == 1) continue;
+    final guides = ids.map((id) => assigned[id]).nonNulls.toSet();
+    if (guides.length == 1) {
+      exact[guides.single]!.addAll(ids.where((id) => !assigned.containsKey(id)));
+    }
+  }
+  return variants;
+}
+
+/// Only a unique, readable XMLTV ID in the same region may extend an exact
+/// schedule. The provider sometimes copies the wrong stream's display name.
+Map<String, List<String>> providerAliasIndex(
+  Map<String, List<String>> variants,
+  Map<String, List<String>> exact,
+  Map<String, List<String>> catalogue,
+) {
+  final aliases = <String, String?>{};
+  for (final entry in catalogue.entries) {
+    final id = entry.key;
+    if (id.contains('.') || entry.value.isEmpty) continue;
+    final key = _providerKey(id);
+    final targets = variants[key];
+    if (targets == null) continue;
+    final names = entry.value.map(_polishName).toSet();
+    if (names.contains('') || names.length != 1) continue;
+    if (names.single != key && !_hasRegionalId(id, targets, exact)) continue;
+    if (aliases.putIfAbsent(key, () => id) != id) aliases[key] = null;
+  }
+  final result = <String, List<String>>{};
+  for (final entry in aliases.entries) {
+    final id = entry.value;
+    if (id == null) continue;
+    final targets = variants[entry.key]!
+        .where((target) => !(exact[id]?.contains(target) ?? false))
+        .toList();
+    if (targets.isNotEmpty) result[id] = targets;
+  }
+  return result;
 }
 
 /// Resolves a guide's channel ids onto ours, over one streaming parse.
@@ -453,6 +676,12 @@ class XmltvChannelResolver {
 
   /// Guide channel id → the display names it declared, in document order.
   final Map<String, List<String>> _declared = {};
+  final Set<String> _providerAliasIds = {};
+
+  /// Regional ID evidence from the provider index takes precedence over
+  /// an automatic claim based on the guide's possibly incorrect display name.
+  void preferProviderAliases(Iterable<String> ids) =>
+      _providerAliasIds.addAll(ids);
 
   /// Guide channel id → our channel ids, once frozen.
   Map<String, List<String>>? _claims;
@@ -497,7 +726,7 @@ class XmltvChannelResolver {
   List<String> programmeOnlyRegionalCandidates(String id) {
     final region = _guideCountrySuffix.firstMatch(id.toLowerCase());
     if (region == null) return const [];
-    final station = normalizeChannelName(id.substring(0, region.start));
+    final station = _providerKey(id.substring(0, region.start));
     final candidates = nameToChannelIds['${region[1]}:$station'];
     if (candidates == null) return const [];
     return candidates.where((channelId) => !_contested.contains(channelId)).toList();
@@ -592,6 +821,7 @@ class XmltvChannelResolver {
     final otherNames = <(String, List<String>)>[];
     for (final entry in _declared.entries) {
       if (nameToChannelIds.isEmpty) break;
+      if (_providerAliasIds.contains(entry.key)) continue;
       for (final (:key, :regionAgrees, :idAgrees) in _guideNameKeys(
         entry.key,
         entry.value,

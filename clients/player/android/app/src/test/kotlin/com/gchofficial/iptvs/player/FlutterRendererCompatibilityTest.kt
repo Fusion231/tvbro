@@ -7,6 +7,17 @@ import org.junit.Test
 @Suppress("DEPRECATION")
 class FlutterRendererCompatibilityTest {
     @Test
+    fun `TCL Smart TV Pro uses SurfaceControl only on the tested chipset`() {
+        val args = FlutterShellArgs(arrayOf("--trace-startup"))
+        args.applyFlutterRendererCompatibility("TCL", "Smart TV Pro", "MT9689")
+
+        assertEquals(
+            setOf("--trace-startup", FlutterShellArgs.ARG_ENABLE_HCPP_AND_SURFACE_CONTROL),
+            args.toArray().toSet(),
+        )
+    }
+
+    @Test
     fun `TCL G10 and Realtek RTD2875P select Skia before the engine starts`() {
         for ((manufacturer, model, soc) in listOf(
             Triple("TCL", "G10", null),
@@ -26,6 +37,9 @@ class FlutterRendererCompatibilityTest {
         for ((manufacturer, model, soc) in listOf(
             Triple("TCL", "G10 Pro", "RTD2875"),
             Triple("Other", "G10", "RTD2873"),
+            Triple("TCL", "Smart TV Pro", "MT9685"),
+            Triple("Other", "Smart TV Pro", "MT9689"),
+            Triple("TCL", "Other", "MT9689"),
             Triple("Xiaomi", "MiTV", null),
         )) {
             val args = FlutterShellArgs(arrayOf(FlutterShellArgs.ARG_ENABLE_IMPELLER))

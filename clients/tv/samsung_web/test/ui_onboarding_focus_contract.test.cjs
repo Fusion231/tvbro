@@ -9,7 +9,7 @@ const acorn = require('acorn');
 
 const source = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
 const markup = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-const names = ['showScreen', 'showLanguage', 'renderLanguages', 'saveLanguage', 'showProfiles', 'renderProfiles'];
+const names = ['showScreen', 'resetMediaMetadata', 'showLanguage', 'renderLanguages', 'saveLanguage', 'showProfiles', 'renderProfiles'];
 const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.callee.body.body;
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start, node.end)).join('\n');
@@ -45,6 +45,8 @@ function harness() {
     languageSaving:false, profiles:[{name:'First', source:'local'}, {name:'Second', source:'cloud'}],
     manageProfiles:false, profile:null, guideRequest:0, mediaRequest:0};
   const env = {view, uiLanguage:'pl', dialogs:[], suspendedDetails:null, detailsStart:null,
+    mediaMetadataRequest:null,mediaMetadataSource:null,mediaMetadataProfile:null,mediaMetadata:Object.create(null),
+    mediaMetadataOrder:[],mediaEnrichmentQueue:[],mediaEnrichmentBlocked:false,
     searchTimer:null, guideScrollTimer:null, channelNowNextTimer:null, mediaSearchTimer:null,
     window:{clearTimeout() {}}, document:{querySelectorAll:() => screens, querySelector:() => element('header')},
     byId, element, button(label, className, click) { return Object.assign(element('button', className, label), {click}); },

@@ -314,6 +314,7 @@ class LiveLayoutMetrics {
 /// docs/tv-navigation.md.
 class LiveTabView extends StatelessWidget {
   final bool loading;
+  final bool epgRefreshing;
   final String? error;
   final VoidCallback onRetry;
 
@@ -430,6 +431,7 @@ class LiveTabView extends StatelessWidget {
   const LiveTabView({
     super.key,
     required this.loading,
+    this.epgRefreshing = false,
     required this.error,
     required this.onRetry,
     required this.visible,
@@ -476,10 +478,7 @@ class LiveTabView extends StatelessWidget {
   /// widgets highlighted at the coordinator's selected index. `itemExtent` keeps
   /// rows uniform so the coordinator's `index * extent` scroll math is exact.
   ///
-  /// The [ListenableBuilder] sits *inside* the [Focus] (so the node and its
-  /// autofocus are never churned) and subscribes only to
-  /// [LiveFocusCoordinator.channelSelection]: a category-cursor move or a digit
-  /// keypress must not rebuild these rows.
+  /// Each row keeps its idle tile while the cursor moves between other rows.
   Widget _buildChannelList(
     BuildContext context,
     LiveLayoutMetrics metrics, {
@@ -490,63 +489,61 @@ class LiveTabView extends StatelessWidget {
       focusNode: focus.channelsFocusNode,
       autofocus: true,
       onKeyEvent: focus.handleChannelsKey,
-      child: ListenableBuilder(
-        listenable: focus.channelSelection,
-        builder: (context, _) {
-          final selected = focus.selectedChannelIndex;
-          final onFavoriteColumn =
-              focus.channelColumn == ChannelRowColumn.favorite;
-          final listFocused = focus.channelsFocusNode.hasFocus;
-          return ListView.builder(
-            controller: scrollController,
-            padding: padding,
-            itemExtent: channelRowExtent,
-            itemCount: visible.length,
-            semanticChildCount: visible.length,
-            itemBuilder: (context, i) {
-              final c = visible[i];
-              final epg = epgFor?.call(c) ?? (now: now[c.id], next: next[c.id]);
-              return IndexedSemantics(
-                index: i,
-                child: _ChannelTile(
-                  channel: c,
-                  sourceLabel: sourceLabelFor?.call(c),
-                  now: epg.now,
-                  next: epg.next,
-                  favorite: isFavorite(c.id),
-                  enabled: !resolving,
-                  position: i + 1,
-                  total: visible.length,
-                  metrics: metrics,
-                  // The cursor is drawn even when the list doesn't own the
-                  // D-pad — subdued rather than accented — so you can always see
-                  // where you'll land when you come back, while the *accent*
-                  // clearly marks which pane the D-pad is actually in.
-                  cursor: i == selected,
-                  favoriteCursor: i == selected && onFavoriteColumn,
-                  listFocused: listFocused,
-                  previewing:
-                      isPreviewingRow?.call(c) ?? (c.id == previewChannelId),
-                  onTap: () {
-                    _selectChannelIndex(i);
-                    onPlayChannel(c);
-                  },
-                  onToggleFavorite: () {
-                    _selectChannelIndex(i);
-                    onToggleFavorite(c.id);
-                  },
-                  // Phone: long-press opens the audible preview sheet (it
-                  // carries Play, favorite and catch-up). Wide layouts already
-                  // have the preview panel, so long-press does nothing there.
-                  onLongPress: wide
-                      ? null
-                      : () {
-                          _selectChannelIndex(i);
-                          onPreviewChannel(c);
-                        },
-                ),
-              );
+      child: ListView.builder(
+        controller: scrollController,
+        padding: padding,
+        itemExtent: channelRowExtent,
+        itemCount: visible.length,
+        semanticChildCount: visible.length,
+        itemBuilder: (context, i) {
+          final c = visible[i];
+          final epg = epgFor?.call(c) ?? (now: now[c.id], next: next[c.id]);
+          Widget tile(bool selected) => _ChannelTile(
+            channel: c,
+            sourceLabel: sourceLabelFor?.call(c),
+            now: epg.now,
+            next: epg.next,
+            favorite: isFavorite(c.id),
+            enabled: !resolving,
+            position: i + 1,
+            total: visible.length,
+            metrics: metrics,
+            // The cursor is drawn even when the list doesn't own the
+            // D-pad — subdued rather than accented — so you can always see
+            // where you'll land when you come back, while the *accent*
+            // clearly marks which pane the D-pad is actually in.
+            cursor: selected,
+            favoriteCursor: selected &&
+                focus.channelColumn == ChannelRowColumn.favorite,
+            listFocused: selected && focus.channelsFocusNode.hasFocus,
+            previewing:
+                isPreviewingRow?.call(c) ?? (c.id == previewChannelId),
+            onTap: () {
+              _selectChannelIndex(i);
+              onPlayChannel(c);
             },
+            onToggleFavorite: () {
+              _selectChannelIndex(i);
+              onToggleFavorite(c.id);
+            },
+            // Phone: long-press opens the audible preview sheet (it
+            // carries Play, favorite and catch-up). Wide layouts already
+            // have the preview panel, so long-press does nothing there.
+            onLongPress: wide
+                ? null
+                : () {
+                    _selectChannelIndex(i);
+                    onPreviewChannel(c);
+                  },
+          );
+          return IndexedSemantics(
+            index: i,
+            child: ListenableBuilder(
+              listenable: focus.channelSelection,
+              child: tile(false),
+              builder: (_, idle) =>
+                  focus.selectedChannelIndex == i ? tile(true) : idle!,
+            ),
           );
         },
       ),
@@ -759,6 +756,7 @@ class LiveTabView extends StatelessWidget {
         epgFor?.call(details) ?? (now: now[details.id], next: next[details.id]);
     return _LivePreviewPanel(
       channel: details,
+      epgRefreshing: epgRefreshing,
       previewChannel: preview,
       guideDetails: guideBuilder != null,
       guideSelectionPreviewing:
@@ -933,19 +931,23 @@ class _LiveCategoryPane extends StatelessWidget {
             child: Focus(
               focusNode: focusNode,
               onKeyEvent: onKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(height: rowExtent, child: buildRow(0)),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: scrollController,
-                      itemExtent: rowExtent,
-                      itemCount: categories.length,
-                      itemBuilder: (context, index) => buildRow(index + 1),
+              child: Semantics(
+                // Keep the pane's focus action separate from the pinned row.
+                explicitChildNodes: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(height: rowExtent, child: buildRow(0)),
+                    Expanded(
+                      child: ListView.builder(
+                        controller: scrollController,
+                        itemExtent: rowExtent,
+                        itemCount: categories.length,
+                        itemBuilder: (context, index) => buildRow(index + 1),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -963,6 +965,7 @@ final Color _kRowHoverFill = Color.lerp(
 )!;
 
 class _LivePreviewPanel extends StatelessWidget {
+  final bool epgRefreshing;
   final Channel channel;
   final Channel? previewChannel;
   final bool guideDetails;
@@ -996,6 +999,7 @@ class _LivePreviewPanel extends StatelessWidget {
 
   const _LivePreviewPanel({
     required this.channel,
+    required this.epgRefreshing,
     this.previewChannel,
     this.guideDetails = false,
     this.guideSelectionPreviewing = true,
@@ -1324,7 +1328,9 @@ class _LivePreviewPanel extends StatelessWidget {
                     )
                   else
                     Text(
-                      tr('No programme information'),
+                      epgRefreshing
+                          ? tr('Loading guide…')
+                          : tr('No programme information'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: AppColors.textLo, fontSize: 14),

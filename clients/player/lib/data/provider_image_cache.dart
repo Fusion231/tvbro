@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'device_class.dart';
 import 'net.dart';
 
 /// Preserve the existing artwork disk cache and shared provider cooldowns.
@@ -57,7 +58,7 @@ class ProviderImageFileService extends FileService {
     : _client =
           client ??
           (HttpClient()..connectionTimeout = const Duration(seconds: 10)) {
-    concurrentFetches = _androidArtwork ? 12 : 2;
+    concurrentFetches = _androidArtwork ? (isLowRamDevice ? 4 : 12) : 2;
     _artworkRefusals = ProviderRequestGate(
       minimumStartGap: Duration.zero,
       maximumConcurrentRequests: concurrentFetches,

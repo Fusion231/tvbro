@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -85,6 +86,67 @@ void main() {
       ['bipbop'],
     );
     expect(cached.single.backdrop, isNull);
+  });
+
+  test('independent seasons load together without changing playlist order', () async {
+    final source = _ParallelEpisodeSource();
+    repo = LibraryRepository(source: source, db: db);
+    final series = await repo.loadMedia(ContentKind.series);
+    final seasons = await repo.loadMedia(
+      ContentKind.season,
+      parent: series.items.firstWhere((item) => item.id == 'demo-series-1'),
+    );
+    final first = seasons.items.first;
+    final current = (await DemoSource().mediaItems(
+      ContentKind.episode,
+      parent: first,
+    )).first;
+    final loading = loadPlaybackEpisodes(repo, current);
+    final startedTogether = await source.bothStarted.future
+        .then((_) => true)
+        .timeout(const Duration(seconds: 2), onTimeout: () => false);
+    source.releaseSeasons.complete();
+    final playlist = await loading;
+
+    expect(startedTogether, isTrue);
+    expect(playlist.map((item) => item.seasonNumber), [1, 1, 1, 2, 2, 2]);
+  });
+
+  test('cancelled playback skips later pages and leaves the browsing token alone', () async {
+    final source = _PausedEpisodePageSource();
+    repo = LibraryRepository(source: source, db: db);
+    final series = await repo.loadMedia(ContentKind.series);
+    final seasons = await repo.loadMedia(
+      ContentKind.season,
+      parent: series.items.firstWhere((item) => item.id == 'demo-series-1'),
+    );
+    final browsing = LoadToken();
+    final playback = LoadToken();
+    repo.loadToken = browsing;
+    final result = expectLater(
+      loadPlaybackEpisodes(
+        repo,
+        MediaItem(
+          id: 'paged-1',
+          title: 'Episode 1',
+          kind: ContentKind.episode,
+          parentId: seasons.items.first.id,
+        ),
+        token: playback,
+      ),
+      throwsA(isA<LoadCancelledException>()),
+    );
+    try {
+      await source.firstPageStarted.future.timeout(const Duration(seconds: 3));
+      expect(repo.loadToken, same(browsing));
+      playback.cancel();
+    } finally {
+      source.releasePage.complete();
+    }
+    await result;
+
+    expect(source.pages, [1]);
+    expect(browsing.isLive, isTrue);
   });
 
   test('an episode without cached parents still remains playable', () async {
@@ -272,6 +334,34 @@ void main() {
   );
 }
 
+class _ParallelEpisodeSource extends DemoSource {
+  final bothStarted = Completer<void>();
+  final releaseSeasons = Completer<void>();
+  final _startedSeasons = <String>{};
+
+  @override
+  Future<List<MediaItem>> mediaItems(
+    ContentKind kind, {
+    String? categoryId,
+    MediaItem? parent,
+    int? maxPages,
+  }) async {
+    if (kind == ContentKind.episode && parent != null) {
+      _startedSeasons.add(parent.id);
+      if (_startedSeasons.length == 2 && !bothStarted.isCompleted) {
+        bothStarted.complete();
+      }
+      await releaseSeasons.future;
+    }
+    return super.mediaItems(
+      kind,
+      categoryId: categoryId,
+      parent: parent,
+      maxPages: maxPages,
+    );
+  }
+}
+
 class _CountingMetadataProvider extends MetadataProvider {
   int lookups = 0;
 
@@ -326,6 +416,34 @@ class _PagedDemoSource extends DemoSource {
         page: page,
         totalPages: 5,
       );
+    }
+    return super.mediaItemsPage(
+      kind,
+      categoryId: categoryId,
+      parent: parent,
+      page: page,
+    );
+  }
+}
+
+class _PausedEpisodePageSource extends _PagedDemoSource {
+  final firstPageStarted = Completer<void>();
+  final releasePage = Completer<void>();
+  final pages = <int>[];
+
+  @override
+  Future<MediaPage> mediaItemsPage(
+    ContentKind kind, {
+    String? categoryId,
+    MediaItem? parent,
+    int page = 1,
+  }) async {
+    if (kind == ContentKind.episode && parent?.seasonNumber == 1) {
+      pages.add(page);
+      if (page == 1) {
+        firstPageStarted.complete();
+        await releasePage.future;
+      }
     }
     return super.mediaItemsPage(
       kind,

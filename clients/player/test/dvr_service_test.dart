@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/dvr/dvr_service.dart';
+import 'package:iptvs/dvr/windows_disk_space.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:path/path.dart' as p;
 
@@ -23,6 +24,11 @@ void main() {
     await service.close();
     await provider.close();
     if (await directory.exists()) await directory.delete(recursive: true);
+  });
+
+  test('Windows free-space lookup reads the storage volume', () {
+    if (!Platform.isWindows) return;
+    expect(windowsAvailableDiskBytes(directory.path), isNotNull);
   });
 
   test(
@@ -59,6 +65,132 @@ void main() {
       expect(metadata, isNot(contains('Authorization')));
     },
   );
+
+  test('timeshift refuses to start without the local disk reserve', () async {
+    final lowSpace = DvrService(
+      directory: directory,
+      availableDiskBytes: (_) async => 0,
+    );
+    addTearDown(lowSpace.close);
+
+    await expectLater(
+      lowSpace.startTimeshift(provider.stream, channelName: 'Low disk'),
+      throwsA(
+        isA<DvrException>().having(
+          (error) => error.message,
+          'message',
+          contains('disk space'),
+        ),
+      ),
+    );
+    expect(provider.mediaRequests, 0);
+  });
+
+  test('timeshift can use a shorter window than the configured maximum', () async {
+    provider.master = true;
+    final guarded = DvrService(
+      directory: directory,
+      availableDiskBytes: (_) async => 512 * 1024 * 1024,
+    );
+    addTearDown(guarded.close);
+
+    final session = await guarded.startTimeshift(
+      provider.stream,
+      channelName: 'Short window',
+    );
+    expect(session.snapshot.bytes, greaterThan(0));
+    await guarded.stopTimeshift(session: session);
+  });
+
+  test('recording stops on disk pressure and keeps its playable prefix', () async {
+    var freeBytes = 1024 * 1024 * 1024;
+    final guarded = DvrService(
+      directory: directory,
+      availableDiskBytes: (_) async => freeBytes,
+    );
+    addTearDown(guarded.close);
+    provider.visible = 0;
+
+    final recording = await guarded.startRecording(
+      provider.stream,
+      channelName: 'Disk pressure',
+    );
+    expect(guarded.recordings.single.bytes, 100);
+
+    freeBytes = 0;
+    provider.visible = 1;
+    await _until(guarded, () => guarded.activeRecording == null);
+
+    final saved = guarded.recordings.single;
+    expect(saved.id, recording.id);
+    expect(saved.status, DvrRecordingStatus.interrupted);
+    expect(saved.bytes, 100);
+    expect(saved.error, contains('disk space'));
+    final stream = await guarded.recordingPlayback(saved);
+    final manifest = await _get(Uri.parse(stream.url));
+    expect(_mediaUris(manifest.text, Uri.parse(stream.url)), hasLength(1));
+  });
+
+  test('HLS capture forecasts scheduled duration from selected bandwidth', () async {
+    provider.master = true;
+    final guarded = DvrService(
+      directory: directory,
+      availableDiskBytes: (_) async => 1536 * 1024 * 1024,
+    );
+    addTearDown(guarded.close);
+
+    await expectLater(
+      guarded.startRecording(
+        provider.stream,
+        channelName: 'Forecast',
+        expectedDuration: const Duration(hours: 2),
+      ),
+      throwsA(
+        isA<DvrException>().having(
+          (error) => error.message,
+          'message',
+          contains('disk space'),
+        ),
+      ),
+    );
+    expect(provider.mediaRequests, 0);
+  });
+
+  test('a rejected schedule does not overblock a reused timeshift buffer', () async {
+    provider.master = true;
+    final guarded = DvrService(
+      directory: directory,
+      availableDiskBytes: (_) async => 2 * 1024 * 1024 * 1024,
+    );
+    addTearDown(guarded.close);
+    final session = await guarded.startTimeshift(
+      provider.stream,
+      channelName: 'Shared buffer',
+      sourceId: 'source',
+      channelId: 'one',
+    );
+
+    await expectLater(
+      guarded.startRecording(
+        provider.stream,
+        channelName: 'Shared buffer',
+        sourceId: 'source',
+        channelId: 'one',
+        expectedDuration: const Duration(hours: 2),
+      ),
+      throwsA(isA<DvrException>()),
+    );
+    final recording = await guarded.startRecording(
+      provider.stream,
+      channelName: 'Shared buffer',
+      sourceId: 'source',
+      channelId: 'one',
+    );
+
+    expect(guarded.activeRecording?.id, recording.id);
+    await guarded.stopRecording(recording.id);
+    await guarded.stopTimeshift(session: session);
+  });
 
   test(
     'timeshift uses one capture, survives a recorded-channel zap and reloads',
@@ -685,6 +817,7 @@ class _Provider {
   bool authorizationSeen = false;
   bool encrypted = false;
   bool stall = false;
+  bool master = false;
   bool _closed = false;
   final Completer<void> _shutdown = Completer<void>();
 
@@ -720,6 +853,13 @@ class _Provider {
           'application',
           'vnd.apple.mpegurl',
         );
+        if (master && request.uri.path.endsWith('/live.m3u8')) {
+          request.response.write('''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080
+variant.m3u8
+''');
+          return;
+        }
         final text = StringBuffer(
           '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${encrypted ? 37 : 0}\n',
         );

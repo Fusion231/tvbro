@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/distribution_channel.dart';
 import 'package:iptvs/dvr/dvr_scheduler.dart';
 import 'package:iptvs/dvr/dvr_service.dart';
+import 'package:iptvs/player/playback_preferences.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late _RecordingService service;
   late DvrScheduler scheduler;
@@ -20,6 +23,7 @@ void main() {
   late int accessChecks;
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     directory = await Directory.systemTemp.createTemp('tvbro-schedule-test-');
     service = _RecordingService();
     now = DateTime(2026, 10, 22, 12);
@@ -178,6 +182,11 @@ void main() {
         before: const Duration(minutes: 2),
         after: const Duration(minutes: 3),
       );
+      await PlaybackPreferencesStore().write(
+        'source-id',
+        'live:channel-id',
+        const PlaybackPreferences(quality: '720:2500000'),
+      );
       now = item.captureStart;
       timers.last.fire();
       await _until(
@@ -186,6 +195,8 @@ void main() {
       );
       expect(resolves, 1);
       expect(service.starts, 1);
+      expect(service.lastExpectedDuration, const Duration(hours: 1, minutes: 5));
+      expect(service.lastQualityPreference, '720:2500000');
       expect(service.activeRecording!.scheduleId, item.id);
       expect(timers.where((timer) => timer.isActive), hasLength(1));
       expect(timers.last.delay, const Duration(hours: 1, minutes: 5));
@@ -466,6 +477,8 @@ class _RecordingService extends DvrService {
   final List<DvrRecording> items = [];
   int starts = 0;
   int stops = 0;
+  Duration? lastExpectedDuration;
+  String? lastQualityPreference;
   Completer<void>? startGate;
   @override
   Future<void> ensureInitialized() async {}
@@ -489,7 +502,11 @@ class _RecordingService extends DvrService {
     bool includeBuffered = false,
     String? scheduleId,
     Future<StreamInfo> Function()? resolveAgain,
+    Duration? expectedDuration,
+    String qualityPreference = 'auto',
   }) async {
+    lastExpectedDuration = expectedDuration;
+    lastQualityPreference = qualityPreference;
     final value = DvrRecording(
       id: 'recording-${++starts}',
       channelName: channelName,

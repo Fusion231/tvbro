@@ -13,7 +13,7 @@ const declarations = acorn.parse(source, {ecmaVersion:2022}).body[0].expression.
 const names = ['openEntry','showDetails','detailsDuration','runtimeLabel','detailsCurrent','renderDetailsInformation','loadDetailsSeasons',
   'selectDetailsSeason','selectDetailsEpisode','toggleDetailsSeason','renderEpisodeWindow','updateEpisodeProgress','startDetailsPlayback','discardDetails',
   'restoreDetails','moveDetails','time','updateSeriesProgress','episodeNumberLabel','episodeSummaryLabel',
-  'favoriteError','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','resumeSupporterDialog','chooseResume','dialogButton','showMedia'];
+  'favoriteError','supporterDialog','supporterQr','openSupporterQr','openPremiumPlans','resumeSupporterDialog','chooseResume','dialogButton','showMedia','resetMediaMetadata','pumpMediaEnrichment'];
 const handlers = declarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
   .map(node => source.slice(node.start,node.end)).join('\n');
 
@@ -115,6 +115,8 @@ function harness(options = {}) {
   const modal = new Node('div'); modal.hidden = true; nodes.set('modal-layer',modal);
   const body = new Node('body');
   env = {Promise,Math,Number,String,Object,view:{screen:'media',request:1,mediaRequest:0,source:{id:'source'},profile:{id:'profile'}},
+    mediaMetadataRequest:null,mediaMetadataSource:null,mediaMetadataProfile:null,mediaMetadata:Object.create(null),
+    mediaMetadataOrder:[],mediaEnrichmentQueue:[],mediaEnrichmentBlocked:false,mediaEnrichmentActive:false,
     renderPremiumPreview(record, initial) { record.initialBenefit = initial; },
     dialogs:[],suspendedDetails:null,detailsStart:null,document:{activeElement:null,body},
     contentArgs:item => ({item,sourceId:'source'}),
@@ -182,6 +184,26 @@ test('movie details open with an available play action while provider metadata l
   assert.ok(kit.env.document.activeElement === primary);
   assert.match(record.node.textContent,/Provider synopsis/);
   assert.match(record.content.textContent,/ScreenplayWriter/);
+});
+
+test('a provider details error exposes a retry without closing the eager details sheet', async () => {
+  let attempts=0;
+  const kit=harness({query(action) {
+    if (action === 'media.details') {
+      attempts++;
+      return attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve({id:'m',kind:'movie',title:'Movie',description:'Provider synopsis'});
+    }
+  }});
+  kit.env.openEntry({id:'m',kind:'movie',title:'Movie'});
+  await kit.settle();
+  const record=kit.env.dialogs.at(-1), retry=record.node.querySelector('.details-metadata-retry');
+  assert.ok(retry && !retry.hidden);
+  assert.match(record.content.textContent,/offline/);
+  retry.click(); await kit.settle();
+  assert.equal(kit.env.dialogs.at(-1),record);
+  assert.equal(attempts,2);
+  assert.match(record.node.textContent,/Provider synopsis/);
+  assert.equal(retry.hidden,true);
 });
 test('updated provider information keeps the focused detail when rows are added', async () => {
   const details = deferred();

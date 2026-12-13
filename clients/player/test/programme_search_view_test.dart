@@ -45,6 +45,8 @@ class _GuideRepo implements LibraryRepository {
     ContentKind kind,
     String query, {
     String? categoryId,
+    int? limit,
+    int offset = 0,
   }) async {
     mediaCalls.add((kind, query));
     return [];

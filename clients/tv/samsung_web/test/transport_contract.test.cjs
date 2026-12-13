@@ -121,6 +121,7 @@ test('native EPG inspects headers and downloads directly to disk without deliver
   const response=JSON.parse(await transport.request({url:'https://native-guide.test/guide',workload:'epg',epgDiskKey:'a'.repeat(64),maximumBodyBytes:512*1024*1024,maximumDecodedBytes:4096*1024*1024}));
   assert.deepEqual(response.bodyFile,file);assert.equal(downloads.length,1);
   assert.equal(env.state.xhrs[0].openArgs.method,'HEAD');assert.equal(env.state.xhrs[0].bodyDelivered,undefined);
+  assert.equal(downloads[0].request.knownBodyBytes,40*1024*1024);
   assert.equal(downloads[0].key,'a'.repeat(64));assert.equal(response.bodyBuffer,undefined);
 });
 
@@ -293,6 +294,35 @@ test('streamed playlists expose response headers before reading and cancel the a
   const stalled = response.bodyStream.next();
   transport.abort();
   await assert.rejects(stalled,{name:'AbortError'});
+});
+
+test('recording segments use bounded binary transport and direct TS uses a single cancellable body', async () => {
+  const env = environment();
+  const transport = createTransport(env.value);
+  const segment = transport.request({ url:'https://recording-fixture.invalid/part.ts',workload:'recording',
+    maximumBodyBytes:2048,maximumDecodedBytes:2048 },{binaryResponse:true});
+  await env.sent(1);
+  assert.equal(env.state.xhrs[0].responseType,'arraybuffer');
+  env.state.xhrs[0].respond({body:Buffer.from([0x47,0,0,0])});
+  assert.deepEqual(new Uint8Array((await segment).bodyBuffer),new Uint8Array([0x47,0,0,0]));
+
+  let fetches=0, controller;
+  Object.assign(env.value,{AbortController,Response,fetch:async (_url,{signal})=>{
+    fetches++;
+    return new Response(new ReadableStream({start(stream){
+      controller=stream;
+      signal.addEventListener('abort',()=>stream.error(signal.reason));
+    }}));
+  }});
+  const stream=await transport.request({url:'https://recording-fixture.invalid/live.ts',workload:'recording',streamBody:true});
+  assert.equal(stream.status,200);
+  controller.enqueue(new Uint8Array([0x47]));
+  assert.deepEqual(await stream.bodyStream.next(),new Uint8Array([0x47]));
+  const pending=stream.bodyStream.next();
+  stream.bodyStream.close();
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.equal(fetches,1);
+  assert.equal(env.state.xhrs.length,1);
 });
 
 test('legacy streamed playlists have no absolute XHR transfer timeout or byte ceiling', async () => {

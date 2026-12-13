@@ -31,6 +31,12 @@ https://example.invalid/series/102.mp4
 https://example.invalid/series/101.mp4
 ''';
 
+// Released parsers used the title after the last quote and following comma.
+const _citySeriesId =
+    'm3u-series:63259dd39e009b415f99c4f947eae7899ca7e14aca4ddc803c8dc4b59e81961c';
+const _citySeriesInBId =
+    'm3u-series:88e4472b563ee4d3fdedb74fe9bb7c8b029b942b917c2135a86ee69a293f71ec';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -53,9 +59,7 @@ void main() {
         await db.close();
         await directory.delete(recursive: true);
       });
-      final playlist = StringBuffer(
-        '#EXTM3U x-tvg-url="http://127.0.0.1:${server.port}/guide"\r\n',
-      )
+      final playlist = StringBuffer('#EXTM3U\r\n')
         ..writeln('#EXTINF:-1 group-title="Series",Żuraw S03E01')
         ..writeln('https://example.invalid/series/episode.mkv');
       for (var i = 0; i < 500; i++) {
@@ -67,14 +71,7 @@ void main() {
         ..writeln('https://example.invalid/series/episode.mkv');
       var invalid = false;
       var requests = 0;
-      var guideRequests = 0;
       server.listen((request) async {
-        if (request.uri.path == '/guide') {
-          guideRequests++;
-          request.response.write('<?xml version="1.0"?><tv></tv>');
-          await request.response.close();
-          return;
-        }
         requests++;
         final payload = gzip.encode(
           utf8.encode(
@@ -89,21 +86,14 @@ void main() {
       });
       final repository = LibraryRepository(source: source, db: db);
       final stages = <ImportProgressStage>[];
-      final entries = <int>[];
-      final tv = await trackImportProgress(
-        () => repository.load(forceRefresh: true, refreshGuide: false),
-        stages.add,
-        onPlaylistEntries: entries.add,
-      );
+      await trackImportProgress(repository.synchronizeCatalog, stages.add);
       expect(stages, [
         ImportProgressStage.waiting,
         ImportProgressStage.downloading,
         ImportProgressStage.processing,
         ImportProgressStage.saving,
       ]);
-      expect(entries, [500, 502]);
-      expect(repository.pendingEpgRefresh, isNull);
-      expect(guideRequests, 0);
+      final tv = await repository.load();
       expect(tv.channels.length, 500);
       expect(tv.channels.last.number, 500);
       final series = (await repository.loadMedia(ContentKind.series))
@@ -129,9 +119,6 @@ void main() {
         'https://example.invalid/series/episode.mkv',
       );
       expect(requests, 1);
-      await repository.refreshEpg(tv.channels);
-      await repository.pendingEpgRefresh;
-      expect(guideRequests, 1);
 
       invalid = true;
       final previousStamp = await db.lastCatalogSynced(
@@ -429,6 +416,113 @@ https://example.invalid/live/16
       hasLength(5),
     );
   });
+
+  test('a quoted series keeps its released identity and full title', () {
+    final parsed = parseM3uPlaylist(
+      '#EXTM3U\n'
+      '#EXTINF:-1 group-title="A",Show "A", City S01E01\n'
+      'https://example.invalid/series/1.mp4\n',
+    );
+    final root = parsed.media.roots[ContentKind.series]!.single;
+    expect(root.title, 'Show "A", City');
+    expect(root.id, _citySeriesId);
+    final season = parsed.media.children[root.id]!.single;
+    expect(season.id, '$_citySeriesId:season:1');
+    expect(
+      parsed.media.children[season.id]!.single.title,
+      'Show "A", City S01E01',
+    );
+  });
+
+  test(
+    'streamed import keeps an unambiguous series favorite across batch boundaries',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final directory = await Directory.systemTemp.createTemp('m3u-series-id-');
+      final db = await AppDatabase.openAt('${directory.path}/library.db');
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final source = M3uSource(
+        sourceId: 'series-id',
+        playlistUrl: 'http://127.0.0.1:${server.port}/list.m3u',
+      );
+      addTearDown(() async {
+        await source.dispose();
+        await server.close(force: true);
+        await db.close();
+        await directory.delete(recursive: true);
+      });
+      server.listen((request) async {
+        request.response.write(
+          '#EXTM3U\n'
+          '#EXTINF:-1 group-title="A",Show "A", City S01E01\n'
+          'https://example.invalid/series/1.mp4\n'
+          '#EXTINF:-1 group-title="B",Show "B", City S01E01\n'
+          'https://example.invalid/series/2.mp4\n',
+        );
+        for (var i = 0; i < 498; i++) {
+          request.response.write(
+            '#EXTINF:-1,Channel $i\nhttps://example.invalid/live/$i.ts\n',
+          );
+        }
+        request.response.write(
+          '#EXTINF:-1 group-title="A",City S01E01\n'
+          'https://example.invalid/series/3.mp4\n',
+        );
+        await request.response.close();
+      });
+      await db.setFavorite(
+        source.id,
+        ContentKind.series,
+        _citySeriesInBId,
+        true,
+      );
+
+      await db.replaceM3uCatalog(
+        source,
+        token: LoadToken(),
+        expectedCacheIdentity: null,
+      );
+
+      final roots = await db.readMediaItems(source.id, ContentKind.series);
+      expect(roots.map((root) => root.title), [
+        'Show "A", City',
+        'Show "B", City',
+        'City',
+      ]);
+      expect(roots.last.id, _citySeriesId);
+      final favorites = await db.readFavoriteIds(source.id, ContentKind.series);
+      final favorite = roots.singleWhere((root) => favorites.contains(root.id));
+      expect(favorite.title, 'Show "B", City');
+      final seasons = await db.readMediaItems(
+        source.id,
+        ContentKind.season,
+        parentId: favorite.id,
+      );
+      final episodes = await db.readMediaItems(
+        source.id,
+        ContentKind.episode,
+        parentId: seasons.single.id,
+      );
+      expect(
+        (await db.revealMediaItem(episodes.single)).extra['url'],
+        'https://example.invalid/series/2.mp4',
+      );
+
+      // Build 6088 saved the full quoted title's key instead of the suffix.
+      const fullId =
+          'm3u-series:3242a115d35538000875833daba96241e0c9e5503bf5c5c20002bf354c570420';
+      await db.setFavorite(source.id, ContentKind.series, favorite.id, false);
+      await db.setFavorite(source.id, ContentKind.series, fullId, true);
+      await db.replaceM3uCatalog(
+        source,
+        token: LoadToken(),
+        expectedCacheIdentity: null,
+      );
+      final refreshed = await db.readMediaItems(source.id, ContentKind.series);
+      expect(refreshed.singleWhere((item) => item.title == favorite.title).id, fullId);
+      expect(await db.readFavoriteIds(source.id, ContentKind.series), {fullId});
+    }, _RealHttpOverrides()),
+  );
 
   test(
     'pagination and searching use the whole already downloaded catalog',

@@ -14,5 +14,11 @@ internal fun FlutterShellArgs.applyFlutterRendererCompatibility(
         // Skia avoids the Impeller paths implicated in these PowerVR TV crashes.
         remove(FlutterShellArgs.ARG_ENABLE_IMPELLER)
         add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
+    } else if (manufacturer.trim().equals("TCL", ignoreCase = true) &&
+        model.trim().equals("Smart TV Pro", ignoreCase = true) &&
+        socModel?.trim().equals("MT9689", ignoreCase = true)
+    ) {
+        // Avoid allocating full-window Flutter buffers when attaching the live preview.
+        add(FlutterShellArgs.ARG_ENABLE_HCPP_AND_SURFACE_CONTROL)
     }
 }

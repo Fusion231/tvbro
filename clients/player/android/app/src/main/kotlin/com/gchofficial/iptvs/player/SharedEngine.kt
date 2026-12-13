@@ -172,6 +172,7 @@ object SharedEngine {
                 state,
                 requestHeaders,
                 bufferPreset,
+                waitForInitialVideoSurface = true,
             )
             bindPreviewCallbacks(fresh)
             engine = fresh

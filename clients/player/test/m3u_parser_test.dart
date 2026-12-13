@@ -7,6 +7,24 @@ import 'package:iptvs/sources/source_identity.dart';
 
 void main() {
   group('parseM3uPlaylist', () {
+    test('keeps quotes and commas after the metadata delimiter', () {
+      final parsed = parseM3uPlaylist(
+        '#EXTM3U\n'
+        '#EXTINF:-1 tvg-name="Classic "Hamada" group-title="US, Sport",'
+        'Classic "Hamada\nhttp://test/one\n'
+        '#EXTINF:-1,Radio "Live", City\nhttp://test/two\n'
+        '#EXTINF:-1 tvg-id="three",News "Local", City\nhttp://test/three\n'
+        '#EXTINF:-1 tvg-name="City" GROUP-TITLE="A",Show, City" '
+        'group-title="B",Show, City\nhttp://test/four\n',
+      );
+      expect(parsed.channels.map((c) => c.name), [
+        'Classic "Hamada',
+        'Radio "Live", City',
+        'News "Local", City',
+        'Show, City',
+      ]);
+    });
+
     for (final attribute in ['url-tvg', 'x-tvg-url', 'tvg-url']) {
       test('reads $attribute with quoted spaced attributes', () {
         final parsed = parseM3uPlaylist(

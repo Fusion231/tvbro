@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
@@ -237,6 +238,20 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  Future<void> upgradeFrom(int version, {bool empty = false}) async {
+    await db.close();
+    final path = '${temp.path}/library.db';
+    final old = await databaseFactoryFfi.openDatabase(path);
+    await old.execute('DROP TABLE IF EXISTS legacy_favorites_access');
+    if (empty) {
+      await old.delete('favorites');
+      await old.delete('favorites_outbox');
+    }
+    await old.setVersion(version);
+    await old.close();
+    db = await AppDatabase.openAt(path);
+  }
+
   Future<void> drain(WidgetTester tester) async {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 30)),
@@ -461,6 +476,45 @@ void main() {
     await until(tester, favoriteText(_localMovie.title));
   }, requiresMediaKit: false);
 
+  for (final version in [19, 20, 21]) {
+    navigationTest('offline v$version upgrade opens stored Favorites', (
+      tester,
+    ) async {
+      if (!Platform.isWindows && !Platform.isAndroid) {
+        markTestSkipped('Favorites require Supporter on Windows and Android');
+        return;
+      }
+      await tester.runAsync(() => upgradeFrom(version));
+      await pumpScreen(
+        tester,
+        openLive: false,
+        supporterAccess: SupporterAccess(configured: false),
+      );
+      await openSection(tester, 'Favorites');
+      await until(tester, favoriteText(_foreignMovie.title));
+      expect(favoriteText(_localMovie.title), findsOneWidget);
+      expect(find.text('TVBro Premium'), findsNothing);
+    }, requiresMediaKit: false);
+  }
+
+  navigationTest('offline v19 upgrade opens empty Favorites', (
+    tester,
+  ) async {
+    if (!Platform.isWindows && !Platform.isAndroid) {
+      markTestSkipped('Favorites require Supporter on Windows and Android');
+      return;
+    }
+    await tester.runAsync(() => upgradeFrom(19, empty: true));
+    await pumpScreen(
+      tester,
+      openLive: false,
+      supporterAccess: SupporterAccess(configured: false),
+    );
+    await openSection(tester, 'Favorites');
+    await until(tester, favoriteText('No favorites yet'));
+    expect(find.text('TVBro Premium'), findsNothing);
+  }, requiresMediaKit: false);
+
   navigationTest('Favorites returns through Home to the Series catalogue', (
     tester,
   ) async {
@@ -593,10 +647,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  navigationTest('foreign movie details and unfavorite use its owning source', (
+  navigationTest('offline upgrade removes a foreign movie from its owner', (
     tester,
   ) async {
-    await pumpScreen(tester);
+    await tester.runAsync(() => upgradeFrom(19));
+    await pumpScreen(
+      tester,
+      openLive: false,
+      supporterAccess: SupporterAccess(configured: false),
+    );
     await openSection(tester, 'Favorites');
     await until(tester, favoriteText(_foreignMovie.title));
     await tester.tap(find.byType(TvTextField));
@@ -631,7 +690,7 @@ void main() {
     expect(foreignFavorite, isFalse);
     expect(localFavorite, isTrue);
     expect(tester.takeException(), isNull);
-  });
+  }, requiresMediaKit: false);
 
   navigationTest(
     'cached foreign favorite details open without contacting an offline provider',

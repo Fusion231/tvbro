@@ -247,7 +247,7 @@ class MediaTabController extends ChangeNotifier {
         kind,
         categoryId: categoryToLoad,
         forceRefresh: forceRefresh,
-        onCachedPreview: snapshot == null && categoryId != kFavoritesCategoryId
+        onCachedPreview: categoryId != kFavoritesCategoryId
             ? (preview) {
                 if (_disposed || gen != _loadGeneration) return;
                 _set(() => snapshot = preview);

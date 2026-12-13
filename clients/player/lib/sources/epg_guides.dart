@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import '../data/diagnostics_log.dart';
@@ -14,8 +15,10 @@ import '../data/epg_download_cache.dart';
 import '../data/import_progress.dart';
 import '../data/load_token.dart';
 import '../data/net.dart';
+import '../data/programme_spool.dart';
 import 'source.dart';
 import 'epg_mapping.dart';
+import 'epg_matching.dart';
 import 'xmltv.dart';
 
 /// The most guides one source may carry, primary included.
@@ -71,6 +74,7 @@ EpgGuideFeed xmltvGuideFeed({
   cachedDownload,
   required Map<String, List<String>> tvgIdToChannelIds,
   required Map<String, List<String>> nameToChannelIds,
+  Map<String, List<String>> variants = const {},
   LoadToken? token,
   Directory? tempDirectory,
   String? guideId,
@@ -103,7 +107,9 @@ EpgGuideFeed xmltvGuideFeed({
         );
       }
       reportImportProgress(ImportProgressStage.processing);
-      yield* parseXmltvFileBatched(
+      final aliasCoverage = <String, SplayTreeMap<int, int>>{};
+      ProgrammeSpool? fallback;
+      final primary = parseXmltvFileBatched(
         file,
         mapping == null || guideId == null
             ? tvgIdToChannelIds
@@ -112,10 +118,61 @@ EpgGuideFeed xmltvGuideFeed({
             ? nameToChannelIds
             : mapping.indexFor(nameToChannelIds, guideId, names: true),
         token: token,
-        onChannels: mapping == null || guideId == null
+        onChannels: (channels) {
+          if (guideId != null) {
+            mapping?.addCatalogue(guideId, guideLabel, channels);
+          }
+        },
+        aliases: variants.isEmpty
             ? null
-            : (channels) => mapping.addCatalogue(guideId, guideLabel, channels),
+            : (
+                resolve: (channels) {
+                  final index = providerAliasIndex(
+                    variants,
+                    tvgIdToChannelIds,
+                    channels,
+                  );
+                  final aliases = mapping != null && guideId != null
+                      ? mapping.indexFor(index, guideId, names: true)
+                      : index;
+                  for (final ids in aliases.values) {
+                    for (final id in ids) {
+                      aliasCoverage.putIfAbsent(id, SplayTreeMap.new);
+                    }
+                  }
+                  return aliases;
+                },
+                receive: (spool) => fallback = spool,
+              ),
       );
+      if (variants.isEmpty) {
+        yield* primary;
+      } else {
+        await for (final batch in primary) {
+          for (final p in batch) {
+            final ranges = aliasCoverage[p.channelId];
+            if (ranges != null) _recordCoverage(ranges, p);
+          }
+          yield batch;
+        }
+      }
+      // The worker saved aliases alongside the guide in this temporary directory.
+      if (fallback != null) {
+        await for (final batch in fallback!.read()) {
+          if (token?.isCancelled ?? false) throw const LoadCancelledException();
+          final extra = <Programme>[];
+          for (final p in batch) {
+            if (_recordCoverage(
+              aliasCoverage[p.channelId]!,
+              p,
+              rejectOverlap: true,
+            )) {
+              extra.add(p);
+            }
+          }
+          if (extra.isNotEmpty) yield extra;
+        }
+      }
       if (token?.isCancelled ?? false) throw const LoadCancelledException();
       try {
         await receipt?.commit();
@@ -137,11 +194,47 @@ EpgGuideFeed xmltvGuideFeed({
   },
 );
 
+// Coalesce contiguous airings so a typical schedule uses one range per channel.
+bool _recordCoverage(
+  SplayTreeMap<int, int> ranges,
+  Programme programme, {
+  bool rejectOverlap = false,
+}) {
+  var start = programme.start.microsecondsSinceEpoch;
+  var stop = programme.stop.microsecondsSinceEpoch;
+  if (rejectOverlap) {
+    final previous = ranges.lastKeyBefore(stop);
+    if (previous != null && ranges[previous]! > start) return false;
+  }
+  final before = ranges.lastKeyBefore(start);
+  if (before != null && ranges[before]! >= start) start = before;
+  final previousStop = ranges[start];
+  if (previousStop != null && previousStop > stop) stop = previousStop;
+  var next = ranges.firstKeyAfter(start);
+  while (next != null && next <= stop) {
+    final end = ranges.remove(next)!;
+    if (end > stop) stop = end;
+    next = ranges.firstKeyAfter(next);
+  }
+  ranges[start] = stop;
+  return true;
+}
+
+void _recordStop(Map<String, DateTime> stops, Programme p) {
+  final previous = stops[p.channelId];
+  if (previous == null || p.stop.isAfter(previous)) stops[p.channelId] = p.stop;
+}
+
+bool _overlaps(Map<String, DateTime> stops, Programme p) {
+  final end = stops[p.channelId];
+  return end != null && p.start.isBefore(end);
+}
+
 typedef _GuideCoverage = ({DateTime? lastStop, DateTime? nextStart, bool current});
 
-/// Keeps the preferred guide and fills gaps around the current time without
-/// overlapping it. A guide that ended earlier still contributes its archive.
-/// Coverage is merged after each feed, so a guide never filters its own rows.
+/// Keeps the preferred guide. A later guide can fill a gap around the current
+/// time or extend a schedule beyond its end. Only completed guides provide
+/// coverage, since batches can arrive out of chronological order.
 ///
 /// Failure policy turns on **whether the failing guide had already yielded**.
 ///
@@ -180,6 +273,7 @@ Stream<List<Programme>> mergeEpgGuides(
           stop: p.stop.add(timeOffset), title: p.title, description: p.description,
         )];
   final coverage = <String, _GuideCoverage>{};
+  final stops = <String, DateTime>{};
   var failures = 0;
   Object? lastError;
   StackTrace? lastStack;
@@ -189,7 +283,9 @@ Stream<List<Programme>> mergeEpgGuides(
         ? 'guide ${i + 1}'
         : 'guide ${i + 1} (${redactUrl(guide.url!)})';
     final fromThisGuide = <String, _GuideCoverage>{};
+    final stopsFromThisGuide = <String, DateTime>{};
     void remember(Programme programme) {
+      _recordStop(stopsFromThisGuide, programme);
       final id = programme.channelId;
       final previous = fromThisGuide[id] ?? coverage[id];
       if (previous?.current == true) return;
@@ -228,7 +324,7 @@ Stream<List<Programme>> mergeEpgGuides(
         final out = <Programme>[];
         for (final p in batch) {
           final previous = coverage[p.channelId];
-          if (previous != null &&
+          if (_overlaps(stops, p) && previous != null &&
               (previous.current ||
                   !p.stop.isAfter(now) ||
                   previous.lastStop?.isAfter(p.start) == true ||
@@ -267,11 +363,17 @@ Stream<List<Programme>> mergeEpgGuides(
       continue;
     }
     coverage.addAll(fromThisGuide);
+    for (final entry in stopsFromThisGuide.entries) {
+      final previous = stops[entry.key];
+      if (previous == null || entry.value.isAfter(previous)) {
+        stops[entry.key] = entry.value;
+      }
+    }
     if (i > 0 || guides.length > 1) {
       DiagnosticsLog.instance.add(
         'epg',
         '$where contributed $kept programmes across '
-            '${fromThisGuide.length} channels'
+            '${stopsFromThisGuide.length} channels'
             '${dropped > 0 ? ' ($dropped skipped, already covered)' : ''}',
       );
     }

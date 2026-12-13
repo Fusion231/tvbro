@@ -1,5 +1,8 @@
 import '../data/library_repository.dart';
+import '../data/load_token.dart';
+import '../sources/demo_source.dart';
 import '../sources/source.dart';
+import '../sources/xtream_source.dart';
 
 /// Provider order breaks ties when numbering is missing or duplicated.
 List<MediaItem> orderPlaybackEpisodes(Iterable<MediaItem> episodes) {
@@ -42,28 +45,42 @@ bool prefetchPlaybackSeasons(Source source) =>
         .sourceCapabilities
         .prefetchPlaybackSeasons;
 
+void _checkPlaybackCancellation(LoadToken? token) {
+  if (token?.isCancelled == true) throw const LoadCancelledException();
+}
+
 Future<MediaLibrarySnapshot> _loadPlaybackChildren(
   LibraryRepository repo,
   ContentKind kind,
   MediaItem parent, {
   bool firstAvailable = false,
+  LoadToken? token,
 }) async {
-  repo.loadToken = null;
-  var snapshot = await repo.loadMedia(
-    kind,
-    parent: parent,
-    enrichChildren: false,
+  Future<MediaLibrarySnapshot> request(
+    Future<MediaLibrarySnapshot> Function() start,
+  ) {
+    _checkPlaybackCancellation(token);
+    final previous = repo.loadToken;
+    repo.loadToken = token;
+    try {
+      return start();
+    } finally {
+      // The repository captures the token synchronously at each entry point.
+      repo.loadToken = previous?.isCancelled == true ? null : previous;
+    }
+  }
+
+  var snapshot = await request(
+    () => repo.loadMedia(kind, parent: parent, enrichChildren: false),
   );
   while (snapshot.hasMore && (!firstAvailable || snapshot.items.isEmpty)) {
     final loadedPages = snapshot.loadedPages;
-    repo.loadToken = null;
-    snapshot = await repo.loadMoreMedia(
-      kind,
-      parent: parent,
-      enrichChildren: false,
+    snapshot = await request(
+      () => repo.loadMoreMedia(kind, parent: parent, enrichChildren: false),
     );
     if (snapshot.loadedPages <= loadedPages) break;
   }
+  _checkPlaybackCancellation(token);
   return snapshot;
 }
 
@@ -73,9 +90,14 @@ Future<MediaLibrarySnapshot> _loadPlaybackChildren(
 /// for every season and episode before starting the selected stream.
 Future<List<MediaItem>> loadPlaybackEpisodes(
   LibraryRepository repo,
-  MediaItem current,
-) async =>
-    (await _loadPlaybackEpisodes(repo, current, lookAhead: false)).episodes;
+  MediaItem current, {
+  LoadToken? token,
+}) async => (await _loadPlaybackEpisodes(
+  repo,
+  current,
+  lookAhead: false,
+  token: token,
+)).episodes;
 
 typedef PlaybackEpisodeWindow = ({List<MediaItem> episodes, bool incomplete});
 
@@ -90,7 +112,9 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
   LibraryRepository repo,
   MediaItem current, {
   required bool lookAhead,
+  LoadToken? token,
 }) async {
+  _checkPlaybackCancellation(token);
   if (current.kind != ContentKind.episode) {
     return (episodes: const <MediaItem>[], incomplete: false);
   }
@@ -102,12 +126,14 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
     ContentKind.season,
     [parentId],
   );
+  _checkPlaybackCancellation(token);
   if (parents.isEmpty) {
     final cached = await repo.db.readMediaItems(
       repo.source.id,
       ContentKind.episode,
       parentId: parentId,
     );
+    _checkPlaybackCancellation(token);
     return (
       episodes: orderPlaybackEpisodes([
         ...cached,
@@ -129,6 +155,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
       ContentKind.series,
       [seriesId],
     );
+    _checkPlaybackCancellation(token);
     if (series.isNotEmpty) {
       seriesCategory = series.first.categoryId;
       seriesArtwork = [
@@ -141,6 +168,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
             repo,
             ContentKind.season,
             series.first,
+            token: token,
           );
           incomplete = snapshot.hasMore;
           if (!lookAhead ||
@@ -154,40 +182,57 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
             ]);
           }
         } catch (_) {
+          _checkPlaybackCancellation(token);
           // A failed season refresh must not prevent playing the chosen episode.
           incomplete = true;
         }
       }
     }
   }
-  for (final season in lookAhead ? [currentSeason] : seasons) {
+  Future<({List<MediaItem> items, bool complete, bool failed})> loadEpisodes(
+    MediaItem season,
+  ) async {
     try {
       final snapshot = await _loadPlaybackChildren(
         repo,
         ContentKind.episode,
         season,
+        token: token,
       );
-      if (season.id == currentSeason.id) currentComplete = !snapshot.hasMore;
-      for (final episode in snapshot.items) {
-        episodes[episode.id] = episode.copyWith(
-          seasonNumber: episode.seasonNumber ?? season.seasonNumber,
-        );
-      }
+      return (items: snapshot.items, complete: !snapshot.hasMore, failed: false);
     } catch (_) {
+      _checkPlaybackCancellation(token);
       // Keep cached siblings when the provider cannot return a season.
-      incomplete = true;
       final cached = await repo.db.readMediaItems(
         repo.source.id,
         ContentKind.episode,
         parentId: season.id,
       );
-      for (final episode in cached) {
+      return (items: cached, complete: false, failed: true);
+    }
+  }
+
+  // Xtream episode pages use the season's existing payload. Demo is local too.
+  final source = repo.source;
+  final batchSize = source is XtreamSource || source is DemoSource ? 2 : 1;
+  final playbackSeasons = lookAhead ? [currentSeason] : seasons;
+  for (var index = 0; index < playbackSeasons.length; index += batchSize) {
+    _checkPlaybackCancellation(token);
+    final batch = playbackSeasons.skip(index).take(batchSize);
+    final loaded = await Future.wait(batch.map(loadEpisodes));
+    for (var offset = 0; offset < loaded.length; offset++) {
+      final season = playbackSeasons[index + offset];
+      final result = loaded[offset];
+      if (season.id == currentSeason.id) currentComplete = result.complete;
+      if (result.failed) incomplete = true;
+      for (final episode in result.items) {
         episodes[episode.id] = episode.copyWith(
           seasonNumber: episode.seasonNumber ?? season.seasonNumber,
         );
       }
     }
   }
+  _checkPlaybackCancellation(token);
   episodes.putIfAbsent(
     current.id,
     () => current.copyWith(
@@ -205,6 +250,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
           ContentKind.episode,
           season,
           firstAvailable: true,
+          token: token,
         );
         final first = orderPlaybackEpisodes(snapshot.items).firstOrNull;
         if (first != null) {
@@ -221,6 +267,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
           break;
         }
       } catch (_) {
+        _checkPlaybackCancellation(token);
         // A failed request does not establish that the season is empty.
         incomplete = true;
         break;

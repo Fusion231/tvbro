@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/data/metadata_provider.dart';
@@ -267,6 +269,52 @@ void main() {
     expect(find.text('Series Producer'), findsOneWidget);
     expect(find.text('Series Award'), findsOneWidget);
   });
+
+  for (final kind in [ContentKind.movie, ContentKind.series]) {
+    testWidgets('TV remote expands the full ${kind.name} synopsis', (
+      tester,
+    ) async {
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      final synopsis = 'A long description of the story. ' * 45;
+      await openDetails(
+        tester,
+        MediaItem(id: 'long', title: 'Title', kind: kind, description: synopsis),
+      );
+      final text = find.text(synopsis);
+      final previewHeight = tester.getSize(text).height;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(
+        focusRouteKey(FocusManager.instance.primaryFocus),
+        'media.details.synopsis',
+      );
+      expect(tester.getSize(text).height, previewHeight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+        isFalse,
+      );
+      final panel = tester.getRect(
+        find.byKey(const ValueKey('media.details.panel')),
+      );
+      expect(tester.getRect(text).top, greaterThanOrEqualTo(panel.top));
+      expect(tester.getRect(text).bottom, greaterThan(panel.bottom));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(text).bottom, lessThanOrEqualTo(panel.bottom));
+      expect(tester.getSize(text).height, greaterThan(panel.height));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(text).top, greaterThanOrEqualTo(panel.top));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(text).height, previewHeight);
+    });
+  }
 
   testWidgets('remote can reach a synopsis without any other metadata', (
     tester,

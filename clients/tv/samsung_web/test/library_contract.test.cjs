@@ -61,7 +61,7 @@ function harness(route,now) {
     cloud:{hasSession(){return supported;},status(){return {configured:true};},query(action){assert.equal(action,'supporter.status');return Promise.resolve({supported:true,valid_until:'2099-01-01T00:00:00Z'});}},
     getState(){return {...state};},
     stop(){calls.stop++;calls.events.push('stop');state.playing=false;return Promise.resolve();},
-    openStream(stream,rect){calls.open.push({stream,rect});calls.events.push('open:'+stream.url);
+    openStream(stream,rect,playbackOptions){calls.open.push({stream,rect,playbackOptions});calls.events.push('open:'+stream.url);
       state={...state,playing:true,isLive:stream.isLive,position:0,duration:stream.isLive?0:100};return Promise.resolve();},
     onError(error){throw error;}};
   const api=createLibrary(options);
@@ -188,6 +188,61 @@ test('one confirmed mapping batch saves selected versions and rejects unknown ch
   assert.equal((await get(fhd)).override.offsetMinutes,30);
   assert.equal((await get(uhd)).override.guideId,null);
   assert.equal(kit.calls.requests.length,before);
+});
+
+test('quality controls persist the native result and reuse it on playback without resolving another provider stream',async()=>{
+  const kit=harness(()=>m3u('quality.fixture'));
+  const owner=await profile(kit,'Quality preference'),config=m3uConfig('quality','quality.fixture');
+  await source(kit,config);
+  kit.options.player.getCapabilities=()=>({qualitySelection:true});
+  kit.options.player.getQualityOptions=()=>[{value:'auto',label:'Auto'},{value:2400,label:'2.4 Mbps'}];
+  kit.options.player.setQuality=()=>Promise.resolve({quality:2400,qualityFallback:false});
+  const loaded=await kit.api.query('sources.load',{id:config.id}),channel=loaded.channels[0];
+  assert.equal(loaded.capabilities.quality,true);
+  assert.deepEqual(await kit.api.query('player.quality.options'),[
+    {value:'auto',label:'Auto'},{value:2400,label:'2.4 Mbps'}
+  ]);
+  await kit.api.query('playback.play',{channel});
+  const requestsBeforeQuality=kit.calls.requests.length;
+  assert.deepEqual(await kit.api.query('player.quality.set',{quality:2400}),{quality:2400,qualityFallback:false});
+  assert.equal(kit.calls.requests.length,requestsBeforeQuality,'a live quality switch must keep the active stream');
+  let preferences=JSON.parse(kit.userState.get('samsung_playback_preferences_v1'))[owner.id];
+  const key=JSON.stringify([config.id,'live',channel.id]);
+  assert.equal(preferences[key].quality,2400);
+
+  await kit.api.query('playback.stop');
+  await kit.api.query('playback.play',{channel});
+  assert.equal(kit.calls.open.at(-1).playbackOptions.quality,2400,
+    'the next open receives the saved bitrate through the native open path');
+  kit.options.player.setQuality=()=>Promise.resolve({quality:'auto',qualityFallback:true});
+  assert.deepEqual(await kit.api.query('player.quality.set',{quality:2400}),{quality:'auto',qualityFallback:true});
+  preferences=JSON.parse(kit.userState.get('samsung_playback_preferences_v1'))[owner.id];
+  assert.equal(preferences[key].quality,'auto');
+  assert.equal(preferences[key].qualityFallback,true);
+  await rejectsCode(kit.api.query('player.quality.set',{quality:9999}),'quality_unavailable');
+});
+
+test('internal DVR channel resolution validates profile and active source without refreshing source roots',async()=>{
+  const kit=harness(()=>m3u('dvr-context.fixture'));
+  const owner=await profile(kit,'DVR owner'),config=m3uConfig('dvr-context','dvr-context.fixture');
+  await source(kit,config);
+  const loaded=await kit.api.query('sources.load',{id:config.id}),channel=loaded.channels[0],before=kit.calls.requests.length;
+  assert.deepEqual(kit.api.dvrContext(),{profileId:owner.id,profileSource:'local',sourceId:config.id});
+  const stream=await kit.api.resolveDvrChannel(config.id,channel.id,owner.id);
+  assert.equal(stream.url,'https://streams.fixture/dvr-context.fixture.m3u8');
+  assert.equal(kit.calls.requests.length,before,'resolving a cached channel never reloads provider roots');
+  await rejectsCode(kit.api.resolveDvrChannel(config.id,channel.id,'another-profile'),'cancelled');
+  await assert.rejects(kit.api.query('dvr.resolve',{sourceId:config.id,channelId:channel.id}),/Nieznana czynność/);
+
+  await kit.api.query('parental.setPin',{newPin:'1234',lockSettings:false});
+  await kit.api.query('parental.toggle',{type:'channel',sourceId:config.id,kind:'live',id:channel.id,pin:'1234'});
+  await kit.api.query('parental.unlock',{pin:'1234'});
+  assert.equal((await kit.api.resolveDvrChannel(config.id,channel.id,owner.id)).url,'https://streams.fixture/dvr-context.fixture.m3u8',
+    'manual recording can use the user\'s temporary parental unlock');
+  const protectedResolveRequests=kit.calls.requests.length;
+  await rejectsCode(kit.api.resolveDvrChannel(config.id,channel.id,owner.id,true),'pin_required');
+  assert.equal(kit.calls.requests.length,protectedResolveRequests,
+    'scheduled capture must not rely on a temporary parental unlock or resolve protected streams');
 });
 
 test('mapping diagnostics retain a known refresh failure when coverage is unavailable',async()=>{

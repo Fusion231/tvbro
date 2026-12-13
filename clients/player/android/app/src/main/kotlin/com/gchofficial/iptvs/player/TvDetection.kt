@@ -24,8 +24,9 @@ import android.content.res.Configuration
  * TV stack — so neither signal fires on a handset.
  */
 fun isTelevisionDevice(context: Context): Boolean {
+    // On TCL Android 14 the system keeps UiModeManager's callback and its context alive.
     val uiModeManager =
-        context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        context.applicationContext.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
         return true
     }
