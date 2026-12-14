@@ -24,6 +24,7 @@
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/tv_banner"
         android:usesCleartextTraffic="true">
+        <meta-data android:name="com.tekartik.sqflite.wal_enabled" android:value="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

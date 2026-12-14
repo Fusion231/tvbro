@@ -710,6 +710,11 @@ void main() {
           await tester.pumpWidget(
             MaterialApp(home: HomeShell(db: db, store: store)),
           );
+          await _pumpUntil(
+            tester,
+            () => find.byType(ChannelListScreen).evaluate().isNotEmpty,
+          );
+          await tester.pump(const Duration(minutes: 3));
           await _pumpUntil(tester, () => fixture.requests['get_series'] == 2);
           expect(badge, findsOneWidget);
           final repo = tester
@@ -960,6 +965,16 @@ void main() {
           () => find.byKey(const ValueKey('home-live')).evaluate().isNotEmpty,
         );
         expect(find.byType(LibraryPreloadProgress), findsNothing);
+        final repo = tester
+            .widget<ChannelListScreen>(find.byType(ChannelListScreen))
+            .repo;
+        final cached = await read(() => repo.load());
+        expect(cached.fromCache, isTrue);
+        expect(cached.channels.single.name, 'Fixture TV');
+        expect(repo.pendingEpgRefresh, isNull);
+        await tester.pump(const Duration(minutes: 2, seconds: 59));
+        expect(requests, {'/playlist.m3u': 1});
+        await tester.pump(const Duration(seconds: 1));
         await _pumpUntil(tester, () => upgradeStarted.isCompleted);
         expect(find.text('Loading episodes from the playlist…'), findsOneWidget);
         expect(requests, {'/playlist.m3u': 2});
@@ -969,9 +984,6 @@ void main() {
         expect(requests, {'/playlist.m3u': 2, '/guide.xml': 1});
 
         guideGate.complete();
-        final repo = tester
-            .widget<ChannelListScreen>(find.byType(ChannelListScreen))
-            .repo;
         var finished = false;
         final pending = repo.pendingEpgRefresh;
         expect(pending, isNotNull);

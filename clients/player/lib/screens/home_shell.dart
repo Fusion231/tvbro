@@ -402,9 +402,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
     unawaited(_syncBrowserPlaylist());
     // Recheck the wall clock after sleep without superseding an active import.
-    if (_catalogDetached || _catalogRefreshTimer != null) {
+    if (_catalogDetached ||
+        (_catalogRefreshTimer != null && _repo?.deferAutomaticEpg != true)) {
+      final detached = _catalogDetached;
       _catalogDetached = false;
-      unawaited(_scheduleCatalogRefresh());
+      unawaited(_scheduleCatalogRefresh(afterStartup: detached));
     }
     if (DvrScheduler.instance.canResolve) {
       unawaited(
@@ -470,6 +472,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return;
     }
     if (!reset || !mounted) return;
+    if (_catalogRefreshTimer != null) {
+      unawaited(_scheduleCatalogRefresh(afterStartup: true));
+    }
     if (_config case final config?) {
       try {
         await widget.store.setLibrarySection(config.id, null);
@@ -644,6 +649,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               metadataProviders: providers,
               autoEnrichMetadata: metadata.autoEnrich,
             );
+      _repo?.deferAutomaticEpg = !preloadContent;
       _profileSetupRequired = profileSetupRequired;
       _hasSavedSources = hasSavedSources;
       _preloadingContent = preloadContent;
@@ -858,7 +864,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (preloadContent) {
       _catalogRetryAfter = DateTime.now().add(const Duration(hours: 1));
     }
-    unawaited(_scheduleCatalogRefresh(refreshCachedGuide: !preloadContent));
+    unawaited(_scheduleCatalogRefresh(afterStartup: !preloadContent));
     _loadProfileInfo();
   }
 
@@ -926,7 +932,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _repo?.cancelCatalogSync();
   }
 
-  Future<void> _scheduleCatalogRefresh({bool refreshCachedGuide = false}) async {
+  Future<void> _scheduleCatalogRefresh({bool afterStartup = false}) async {
     final repo = _repo;
     final generation = ++_catalogRefreshGeneration;
     _catalogRefreshTimer?.cancel();
@@ -938,47 +944,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         _preloadingContent) {
       return;
     }
-    final source = repo.source;
-    final loadGeneration = _loadActiveGeneration;
-    final independentGuide =
-        source is! M3uSource || source.epgUrl?.isNotEmpty == true;
-    if (refreshCachedGuide && independentGuide) {
-      unawaited(_refreshCachedEpg(repo, loadGeneration));
-    }
-    if (source is M3uSource) {
-      try {
-        await repo.backfillM3uSeriesCache();
-      } on LoadCancelledException {
-        return;
-      } catch (_) {
-        if (!mounted || generation != _catalogRefreshGeneration) return;
-        // A failed upgrade already attempted the playlist for this cycle.
-        _catalogRetryAfter ??= DateTime.now().add(const Duration(hours: 1));
-      }
-      if (!mounted || generation != _catalogRefreshGeneration) return;
-      if (refreshCachedGuide && !independentGuide) {
-        final canRefresh =
-            repo.m3uSeriesBackfill.value != M3uSeriesBackfillStatus.failed ||
-            await source.canRefreshGuideWithoutPlaylist();
-        if (!mounted || generation != _catalogRefreshGeneration) return;
-        if (canRefresh) {
-          unawaited(_refreshCachedEpg(repo, loadGeneration));
-        } else {
-          final status = repo.m3uSeriesBackfill;
-          void refreshDeferredGuide() {
-            if (status.value != M3uSeriesBackfillStatus.complete) return;
-            status.removeListener(refreshDeferredGuide);
-            _removeDeferredGuideListener = null;
-            if (mounted && loadGeneration == _loadActiveGeneration) {
-              unawaited(_refreshCachedEpg(repo, loadGeneration));
-            }
-          }
-          _removeDeferredGuideListener =
-              () => status.removeListener(refreshDeferredGuide);
-          status.addListener(refreshDeferredGuide);
-          refreshDeferredGuide();
-        }
-      }
+    if (afterStartup) {
+      repo.deferAutomaticEpg = true;
+      _catalogRefreshTimer = Timer(const Duration(minutes: 3), () {
+        _catalogRefreshTimer = null;
+        unawaited(_refreshCatalog(repo, generation));
+      });
+      return;
     }
     var delay = const Duration(hours: 1);
     try {
@@ -1019,8 +991,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }) async {
     Object? failure;
     var connected = false;
-    _refreshStatus.value = 'Checking source connection…';
+    repo.deferAutomaticEpg = true;
+    if (forceRefresh) _refreshStatus.value = 'Checking source connection…';
     try {
+      await repo.pendingEpgRefresh;
+      if (!mounted || generation != _catalogRefreshGeneration) return;
       if (forceRefresh) {
         await repo.db.requestCatalogRefresh(repo.source.id);
         if (!mounted || generation != _catalogRefreshGeneration) return;
@@ -1028,11 +1003,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         if (!mounted || generation != _catalogRefreshGeneration) return;
         connected = true;
       }
-      _refreshStatus.value = 'Downloading data…';
+      if (forceRefresh) _refreshStatus.value = 'Downloading data…';
       await trackImportProgress(
         () => repo.synchronizeCatalog(forceRefresh: forceRefresh),
         (stage) {
           if (!mounted || generation != _catalogRefreshGeneration) return;
+          if (!forceRefresh &&
+              repo.m3uSeriesBackfill.value == M3uSeriesBackfillStatus.loading) {
+            return;
+          }
           _refreshStatus.value = switch (stage) {
             ImportProgressStage.waiting => 'Waiting for the source…',
             ImportProgressStage.downloading => 'Downloading data…',
@@ -1050,7 +1029,35 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       );
     }
     if (!mounted || generation != _catalogRefreshGeneration) return;
-    if (forceRefresh) {
+    repo.deferAutomaticEpg = false;
+    if (!forceRefresh) {
+      _refreshStatus.value = null;
+      final source = repo.source;
+      final loadGeneration = _loadActiveGeneration;
+      if (source is M3uSource &&
+          repo.m3uSeriesBackfill.value == M3uSeriesBackfillStatus.failed &&
+          !await source.canRefreshGuideWithoutPlaylist()) {
+        if (!mounted || generation != _catalogRefreshGeneration) return;
+        final status = repo.m3uSeriesBackfill;
+        void refreshDeferredGuide() {
+          if (status.value != M3uSeriesBackfillStatus.complete) return;
+          status.removeListener(refreshDeferredGuide);
+          _removeDeferredGuideListener = null;
+          if (mounted && loadGeneration == _loadActiveGeneration) {
+            unawaited(_refreshCachedEpg(repo, loadGeneration));
+          }
+        }
+        _removeDeferredGuideListener?.call();
+        _removeDeferredGuideListener =
+            () => status.removeListener(refreshDeferredGuide);
+        status.addListener(refreshDeferredGuide);
+        refreshDeferredGuide();
+      } else {
+        if (!mounted || generation != _catalogRefreshGeneration) return;
+        await _refreshCachedEpg(repo, loadGeneration);
+      }
+      if (!mounted || generation != _catalogRefreshGeneration) return;
+    } else {
       if (connected) {
         _refreshStatus.value = 'Program guide (EPG)';
         await _refreshCachedEpg(repo, _loadActiveGeneration, forceRefresh: true);

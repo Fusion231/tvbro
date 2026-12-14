@@ -78,7 +78,10 @@ class EpgStreamWriteMetrics {
 /// [Source.id], so launches are instant and search/guide work offline.
 class AppDatabase {
   static int _searchRequestSequence = 0;
-  final Database _db;
+  // sqflite queues every operation on a handle behind its active transaction.
+  // A separate WAL reader sees the last complete library throughout an import.
+  final Database _reader;
+  final Database _writer;
   final SecretLocatorVault _vault;
   final ProgrammeSearchIndex _programmeSearch;
 
@@ -86,11 +89,25 @@ class AppDatabase {
   final bool hasLegacyFavoritesAccess;
 
   AppDatabase._(
-    this._db,
+    this._reader,
+    this._writer,
     this._vault,
     this._programmeSearch,
     this.hasLegacyFavoritesAccess,
   );
+
+  // Outside imports keep reads ordered behind short user writes (e.g. favorites).
+  int _imports = 0;
+  Database get _db => _imports == 0 ? _writer : _reader;
+
+  Future<void> _import(Future<void> Function(Transaction) write) async {
+    _imports++;
+    try {
+      await _writer.transaction(write);
+    } finally {
+      _imports--;
+    }
+  }
 
   ProgrammeSearchEngine get programmeSearchEngine => _programmeSearch.engine;
 
@@ -396,12 +413,24 @@ class AppDatabase {
       'legacy_favorites_access',
       columns: ['allowed'],
     );
-    return AppDatabase._(
-      db,
-      vault,
-      search,
-      legacyFavoritesAccess.firstOrNull?['allowed'] == 1,
-    );
+    try {
+      final reader = path == inMemoryDatabasePath
+          ? db
+          : await factory.openDatabase(
+              path,
+              options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+            );
+      return AppDatabase._(
+        reader,
+        db,
+        vault,
+        search,
+        legacyFavoritesAccess.firstOrNull?['allowed'] == 1,
+      );
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
   }
 
   static Future<void> _createLegacyFavoritesAccess(
@@ -499,10 +528,7 @@ class AppDatabase {
   /// which is what makes `journal_mode` legal here — it cannot be changed
   /// inside a transaction.
   ///
-  /// Only the desktop FFI backend is really being fixed: it runs raw sqlite
-  /// defaults, notably a 2 MB page cache against a cache file that a
-  /// 250k-channel portal drives past a gigabyte. Android's framework already
-  /// enables compatibility WAL, so there the pragmas are near no-ops.
+  /// Android also enables WAL when opening the native connection pool.
   static Future<void> _configure(Database db) async {
     // Concurrent reads during a write, and far cheaper commits. `setJournalMode`
     // exists because Android's `execSQL` rejects a value-returning pragma
@@ -540,7 +566,7 @@ class AppDatabase {
       await _invalidateRegenerableCache();
       return;
     }
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       for (final row in channelRows) {
         final raw = row['extra'] as String?;
         if (raw == null) continue;
@@ -573,7 +599,7 @@ class AppDatabase {
   }
 
   Future<void> _invalidateRegenerableCache() async {
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       for (final table in [
         'categories',
         'channels',
@@ -601,8 +627,19 @@ class AppDatabase {
     String identity, {
     bool onlyIfUnknown = false,
   }) async {
+    if (_imports > 0 &&
+        onlyIfUnknown &&
+        (await _db.query(
+          'sources',
+          columns: ['id'],
+          where: 'id = ? AND cache_identity = ? AND name = ?',
+          whereArgs: [sourceId, identity, name],
+          limit: 1,
+        )).isNotEmpty) {
+      return true;
+    }
     var accepted = false;
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final rows = await txn.query(
         'sources',
         columns: ['cache_identity', 'name'],
@@ -1061,7 +1098,7 @@ class AppDatabase {
   /// Portable user-owned rows, without the regenerable catalogue or its
   /// installation-bound encrypted playback locators.
   Future<Map<String, dynamic>> exportUserState() =>
-      _db.transaction((txn) async {
+      _writer.transaction((txn) async {
         final result = <String, dynamic>{};
         for (final entry in _userStateColumns.entries) {
           final rows = await txn.query(
@@ -1167,7 +1204,7 @@ class AppDatabase {
   }
 
   Future<void> resetPlaybackCursors() async {
-    await _db.delete('cloud_playback_cursors');
+    await _writer.delete('cloud_playback_cursors');
   }
 
   /// Replaces user state atomically. Restored favorites are pending additions
@@ -1176,7 +1213,7 @@ class AppDatabase {
     // Copy and validate before awaiting, so callers cannot mutate rows between
     // preflight and insertion into the transaction.
     final tables = _validatedUserState(state);
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       for (final table in _userStateColumns.keys) {
         await txn.delete(table);
       }
@@ -1218,7 +1255,7 @@ class AppDatabase {
     String toSourceId,
   ) async {
     if (fromSourceId == toSourceId) return;
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final batch = txn.batch();
       for (final table in const [
         'categories',
@@ -1305,7 +1342,7 @@ class AppDatabase {
 
   Future<void> migrateM3uChannelIds(String sourceId) async {
     if (!await _hasLegacyM3uIds(sourceId)) return;
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final mappings = <String, String>{};
       final channelRows = await txn.query(
         'channels',
@@ -1497,7 +1534,7 @@ class AppDatabase {
     required int durationMs,
     required bool removed,
   }) async {
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final identity = [sourceId, kind.name, itemId];
       final previous = await txn.query(
         'playback_positions_outbox',
@@ -1580,7 +1617,7 @@ class AppDatabase {
     List<PlaybackPositionChange> delivered,
   ) async {
     if (delivered.isEmpty) return;
-    final batch = _db.batch();
+    final batch = _writer.batch();
     for (final entry in delivered) {
       batch.delete(
         'playback_positions_outbox',
@@ -1606,7 +1643,7 @@ class AppDatabase {
     String? cursorScope,
     int? cursor,
   }) async {
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final pending = await txn.query('playback_positions_outbox');
       final batch = txn.batch();
       for (final sourceId in replace ? managedIds : <String>{}) {
@@ -1740,7 +1777,7 @@ class AppDatabase {
     String itemId,
     bool favorite,
   ) async {
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       if (favorite) {
         await txn.insert('favorites', {
           'source_id': sourceId,
@@ -1833,7 +1870,7 @@ class AppDatabase {
     String itemId,
     bool favorite,
   ) async {
-    await _db.transaction(
+    await _writer.transaction(
       (txn) => _recordFavoriteChange(txn, sourceId, kind, itemId, favorite),
     );
     if (!_favoritesChanged.isClosed) _favoritesChanged.add(null);
@@ -1893,7 +1930,7 @@ class AppDatabase {
   /// when an item was removed and added again during the same upload.
   Future<void> clearFavoritesOutbox(List<FavoriteChange> delivered) async {
     if (delivered.isEmpty) return;
-    final batch = _db.batch();
+    final batch = _writer.batch();
     for (final entry in delivered) {
       batch.delete(
         'favorites_outbox',
@@ -1920,7 +1957,7 @@ class AppDatabase {
     Map<String, Map<ContentKind, Set<String>>> incoming,
   ) async {
     const kinds = [ContentKind.live, ContentKind.movie, ContentKind.series];
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final merged = <String, Map<ContentKind, Set<String>>>{
         for (final source in incoming.entries)
           if (managedIds.contains(source.key))
@@ -1974,7 +2011,7 @@ class AppDatabase {
   /// existing ids back and call [setFavorite] once per row, each of those its
   /// own implicit transaction (and its own fsync on desktop).
   Future<void> clearFavorites(String sourceId, ContentKind kind) async {
-    await _db.delete(
+    await _writer.delete(
       'favorites',
       where: 'source_id = ? AND kind = ?',
       whereArgs: [sourceId, kind.name],
@@ -1992,7 +2029,7 @@ class AppDatabase {
     final ids = itemIds.toList();
     if (ids.isEmpty) return;
     final createdAt = DateTime.now().millisecondsSinceEpoch;
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final batch = txn.batch();
       for (final itemId in ids) {
         batch.insert('favorites', {
@@ -2039,7 +2076,7 @@ class AppDatabase {
   /// fails, for the whole retry interval — where keeping them means the worst
   /// case is the guide the user already had.
   Future<void> invalidateEpg(String sourceId) async {
-    await _db.update(
+    await _writer.update(
       'sources',
       {'epg_synced_at': null},
       where: 'id = ?',
@@ -2199,7 +2236,7 @@ class AppDatabase {
   /// Durably marks each root catalog section for a refresh without changing
   /// its last successful completion stamp.
   Future<void> requestCatalogRefresh(String sourceId) async {
-    final batch = _db.batch();
+    final batch = _writer.batch();
     for (final kind in [ContentKind.live, ContentKind.movie, ContentKind.series]) {
       batch.insert('catalog_sync', {
         'source_id': sourceId,
@@ -2646,7 +2683,7 @@ class AppDatabase {
           ],
     };
     var wrote = true;
-    await _db.transaction((txn) async {
+    await _import((txn) async {
       if (expectedCacheIdentity != null &&
           !await _sourceCacheIdentityMatches(
             txn,
@@ -2761,7 +2798,13 @@ class AppDatabase {
         loadedPages = 1;
         totalPages = 1;
       }
-      final batch = txn.batch();
+      final batchSize = Platform.isAndroid ? 100 : 500;
+      var batch = txn.batch();
+      Future<void> flushBatch() async {
+        await batch.commit(noResult: true);
+        batch = txn.batch();
+      }
+
       if (categoryId == null) {
         for (final c in categories) {
           batch.insert('media_categories', {
@@ -2770,6 +2813,7 @@ class AppDatabase {
             'id': c.id,
             'title': c.title,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
+          if (batch.length == batchSize) await flushBatch();
         }
       }
       for (var i = 0; i < items.length; i++) {
@@ -2799,6 +2843,7 @@ class AppDatabase {
           row,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        if (batch.length == batchSize) await flushBatch();
       }
       batch.insert('media_sync', {
         'source_id': sourceId,
@@ -2807,6 +2852,7 @@ class AppDatabase {
         'loaded_pages': loadedPages,
         'total_pages': totalPages < loadedPages ? loadedPages : totalPages,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (batch.length == batchSize) await flushBatch();
       batch.insert('media_page_state', {
         'source_id': sourceId,
         'kind': kind.name,
@@ -2816,7 +2862,7 @@ class AppDatabase {
         'loaded_pages': loadedPages,
         'total_pages': totalPages < loadedPages ? loadedPages : totalPages,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
-      await batch.commit(noResult: true);
+      await flushBatch();
       if (retainSeriesChildren) {
         // Keep the last good pages for all titles still in the new catalog.
         const remainingSeries =
@@ -2967,7 +3013,7 @@ class AppDatabase {
     final protectedExtras = [
       for (final item in items) await protectSecretLocators(item.extra, _vault),
     ];
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       if (expectedCacheIdentity != null &&
           !await _sourceCacheIdentityMatches(
             txn,
@@ -3256,18 +3302,18 @@ class AppDatabase {
       await batch.commit(noResult: true);
     }
     if (seriesCatalogVersion == null && expectedCacheIdentity == null) {
-      await write(_db);
+      await write(_writer);
     } else {
-      await _db.transaction(write);
+      await _writer.transaction(write);
     }
   }
 
   Future<void> clearExternalMetadata({String? sourceId}) async {
     if (sourceId == null) {
-      await _db.delete('external_metadata');
+      await _writer.delete('external_metadata');
       return;
     }
-    await _db.delete(
+    await _writer.delete(
       'external_metadata',
       where: 'source_id = ?',
       whereArgs: [sourceId],
@@ -3281,7 +3327,7 @@ class AppDatabase {
       whereArgs: sourceId == null ? null : [sourceId],
     );
     if (rows.isEmpty) return;
-    final batch = _db.batch();
+    final batch = _writer.batch();
     for (final row in rows) {
       // `raw` stays SEALED: none of the display fields below live in the
       // locator set, and re-running `protectSecretLocators` over a sealed map
@@ -3392,7 +3438,7 @@ class AppDatabase {
     ExternalMetadata metadata, {
     String? expectedCacheIdentity,
   }) async {
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       if (expectedCacheIdentity != null &&
           !await _sourceCacheIdentityMatches(
             txn,
@@ -3509,7 +3555,7 @@ class AppDatabase {
       }
     }
     try {
-      await _db.transaction((txn) async {
+      await _import((txn) async {
         if (expectedCacheIdentity != null &&
             !await _sourceCacheIdentityMatches(
               txn,
@@ -3672,7 +3718,7 @@ class AppDatabase {
         }), _vault);
       });
       reportImportProgress(ImportProgressStage.saving);
-      await _db.transaction((txn) async {
+      await _import((txn) async {
         checkCancellation();
         if (expectedCacheIdentity != null &&
             !await _sourceCacheIdentityMatches(
@@ -3741,7 +3787,7 @@ class AppDatabase {
               parents[row['id'] as String] = row['parent_id'];
             }
           }
-          final batch = txn.batch();
+          var batch = txn.batch();
           for (final row in staged) {
             final table = row.remove('table') as String;
             row['source_id'] = sourceId;
@@ -3777,8 +3823,14 @@ class AppDatabase {
                   ? ConflictAlgorithm.replace
                   : ConflictAlgorithm.ignore,
             );
+            // Both handles share Android's native sqflite worker.
+            if (Platform.isAndroid && batch.length == 100) {
+              await batch.commit(noResult: true);
+              checkCancellation();
+              batch = txn.batch();
+            }
           }
-          await batch.commit(noResult: true);
+          if (batch.length > 0) await batch.commit(noResult: true);
         }
 
         final now = DateTime.now().millisecondsSinceEpoch;
@@ -3881,7 +3933,7 @@ class AppDatabase {
   /// one giant in-memory batch, but the flushes stay inside the surrounding
   /// transaction — `batch.commit` here does not COMMIT, it just executes the
   /// pending statements against the open transaction.
-  static const _epgInsertChunk = 1000;
+  static final _epgInsertChunk = Platform.isAndroid ? 150 : 1000;
 
   // Keep each six-column statement below the 999 bind limit on older TVs.
   static Future<void> _insertProgrammes(
@@ -3984,7 +4036,7 @@ class AppDatabase {
     List<Programme> programmes, {
     required String? expectedCacheIdentity,
     required int offsetMinutes,
-  }) => _db.transaction((txn) async {
+  }) => _writer.transaction((txn) async {
     if (expectedCacheIdentity != null &&
         !await _sourceCacheIdentityMatches(txn, sourceId, expectedCacheIdentity)) {
       return false;
@@ -4052,7 +4104,7 @@ class AppDatabase {
         throw ArgumentError('Invalid guide mapping or time correction');
       }
     }
-    await _db.transaction((txn) async {
+    await _writer.transaction((txn) async {
       final batch = txn.batch();
       for (final override in overrides) {
         if (!override.hasBinding && override.offsetMinutes == 0) {
@@ -4218,7 +4270,7 @@ class AppDatabase {
     }
 
     return allowed != null && allowed.length > 400
-        ? _db.transaction(execute)
+        ? _writer.transaction(execute)
         : execute(_db);
   }
 
@@ -4235,7 +4287,7 @@ class AppDatabase {
     Iterable<EpgGuideChannel>? guideChannels,
     String? expectedCacheIdentity,
   }) async {
-    await _db.transaction((txn) async {
+    await _import((txn) async {
       if (expectedCacheIdentity != null &&
           !await _sourceCacheIdentityMatches(
             txn,
@@ -4302,7 +4354,7 @@ class AppDatabase {
     checkCancelled();
     final providerWatch = Stopwatch();
     final databaseWatch = Stopwatch();
-    await _db.transaction((txn) async {
+    await _import((txn) async {
       if (expectedCacheIdentity != null &&
           !await _sourceCacheIdentityMatches(
             txn,
@@ -4724,6 +4776,10 @@ class AppDatabase {
     await _playbackCheckpointed.close();
     await _playbackPositionsReplaced.close();
     await _epgChanged.close();
-    await _db.close();
+    try {
+      if (!identical(_reader, _writer)) await _reader.close();
+    } finally {
+      await _writer.close();
+    }
   }
 }

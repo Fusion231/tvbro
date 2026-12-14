@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,6 +24,56 @@ void main() {
   tearDown(() async {
     await db.close();
     directory.deleteSync(recursive: true);
+  });
+
+  test('a read follows an already queued favorite change', () async {
+    final save = db.setFavorite('s', ContentKind.live, '1', true);
+    final saved = db.isFavorite('s', ContentKind.live, '1');
+    await save;
+    expect(await saved, isTrue);
+  });
+
+  test('cached TV, guide and movies remain readable during an import', () async {
+    await db.migrateSourceCacheIdentity('s', 'Source', 'identity');
+    await db.replaceLibrary('s', 'Source', [], const [
+      Channel(id: '1', name: 'TV'),
+    ]);
+    await db.replaceMediaLibrary('s', ContentKind.movie, [], const [
+      MediaItem(id: 'm', kind: ContentKind.movie, title: 'Movie'),
+    ]);
+    final now = DateTime.utc(2026);
+    Programme entry(int i, String title) => Programme(
+      channelId: '1',
+      title: title,
+      start: now.add(Duration(hours: i)),
+      stop: now.add(Duration(hours: i + 1)),
+    );
+    await db.replaceEpg('s', [entry(0, 'Old')]);
+    final writing = Completer<void>();
+    final finish = Completer<void>();
+    Stream<List<Programme>> batches() async* {
+      yield List.generate(1000, (i) => entry(i, 'New'));
+      writing.complete();
+      await finish.future;
+    }
+
+    final update = db.replaceEpgStream('s', batches());
+    try {
+      await writing.future.timeout(const Duration(seconds: 5));
+      await (() async {
+        final accepted = await db.migrateSourceCacheIdentity(
+          's', 'Source', 'identity', onlyIfUnknown: true,
+        );
+        expect(accepted, isTrue);
+        expect((await db.readChannels('s')).single.name, 'TV');
+        expect((await db.nowNext('s', now)).now['1']?.title, 'Old');
+        expect((await db.readMediaItems('s', ContentKind.movie)).single.id, 'm');
+      })().timeout(const Duration(seconds: 2));
+    } finally {
+      finish.complete();
+      await update;
+    }
+    expect((await db.nowNext('s', now)).now['1']?.title, 'New');
   });
 
   test('an empty complete M3U tree supersedes a legacy cache and survives reopening', () async {

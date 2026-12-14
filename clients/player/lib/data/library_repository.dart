@@ -118,6 +118,9 @@ class LibraryRepository {
   ValueListenable<M3uSeriesBackfillStatus?> get m3uSeriesBackfill =>
       _m3uSeriesBackfill;
 
+  // Home owns the startup delay and runs the catalog before the guide.
+  bool deferAutomaticEpg = false;
+
   /// The normal six-hour interval is shortened for guides about to run out.
   static const _epgMaxAge = Duration(hours: 6);
   static const _epgLead = Duration(minutes: 30);
@@ -504,20 +507,6 @@ class LibraryRepository {
     // awaiting that put 5-10 seconds of spinner between the user and a channel
     // list that was already in hand.
     //
-    // Backgrounding it was tried once before and reverted, because
-    // `replaceEpgStream` held one write transaction across every guide's
-    // *download*: on the single sqflite connection this app shares, that
-    // blocked all other database work for the length of the network fetch, and
-    // switching source mid-ingest deadlocked (`channel_list_focus_test` hung
-    // for ten minutes on sqflite's "database has been locked" warning). Two
-    // things make it safe now, and neither is optional:
-    //
-    //  * [ProgrammeSpool] drains the guide to a temporary file first, so the
-    //    transaction only ever spans local inserts — bounded, and with no
-    //    network inside it.
-    //  * [AppDatabase.epgIngest] holds one refresh at a time app-wide and waits
-    //    for a superseded one to stop before its replacement starts.
-    //
     // Whether it is *worth* refreshing is decided here rather than inside the
     // refresh, so a load that has nothing to do leaves [pendingEpgRefresh] null
     // instead of handing the UI a future that completes immediately. The live
@@ -547,12 +536,17 @@ class LibraryRepository {
     List<Channel> channels, {
     bool forceRefresh = false,
   }) async {
+    if (!forceRefresh && deferAutomaticEpg) {
+      _pendingEpgRefresh = _activeEpgRefresh;
+      return;
+    }
     final expectedCacheIdentity = await _cacheIdentityForCurrentCall();
     if (!forceRefresh && _activeEpgRefresh != null) {
       // Onboarding seeds this repository before the browsing screen loads it.
       // Keep its guide download alive across that cache-only handoff.
       _pendingEpgRefresh = _activeEpgRefresh;
-    } else if (await _epgNeedsRefresh(forceRefresh)) {
+    } else if (await _epgNeedsRefresh(forceRefresh) &&
+        (forceRefresh || !deferAutomaticEpg)) {
       unawaited(
         _scheduleEpgRefresh(
           channels,
