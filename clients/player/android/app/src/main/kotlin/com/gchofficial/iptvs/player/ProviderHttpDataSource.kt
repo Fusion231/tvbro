@@ -1,5 +1,9 @@
 package com.gchofficial.iptvs.player
 
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -10,11 +14,16 @@ import androidx.media3.datasource.HttpDataSource
 class ProviderHttpDataSource(
     private val upstream: HttpDataSource,
     private val connections: ProviderConnectionTracker? = null,
+    private val directLiveUri: Uri? = null,
 ) : HttpDataSource by upstream {
     private var opened = false
+    private var continuous = false
     override fun open(dataSpec: DataSpec): Long = try {
         if (!opened) { opened = true; connections?.opened() }
-        upstream.open(dataSpec)
+        val length = upstream.open(dataSpec)
+        continuous = directLiveUri == dataSpec.uri && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET &&
+            dataSpec.position == 0L && length == C.LENGTH_UNSET.toLong()
+        length
     } catch (error: HttpDataSource.InvalidResponseCodeException) {
         val rejection = ProviderRejection.fromResponse(
             error.responseCode,
@@ -23,6 +32,35 @@ class ProviderHttpDataSource(
         )
         if (rejection == null) throw error
         throw ProviderHttpRejection(error, rejection)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val count = try {
+            upstream.read(buffer, offset, length)
+        } catch (error: HttpDataSource.HttpDataSourceException) {
+            if (!continuous || error.reason != PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) throw error
+            val ahead = connections?.claimBufferedRetry(SystemClock.elapsedRealtime()) ?: throw error
+            // Replace only the socket. Keep the loader, queued samples and provider slot alive.
+            Log.i("TVBro.LiveTS", "live read timeout aheadMs=$ahead")
+            connections.retryBufferedRead { attempt ->
+                try {
+                    upstream.close()
+                    if (Thread.currentThread().isInterrupted) throw error
+                    open(error.dataSpec)
+                    val bytes = upstream.read(buffer, offset, length)
+                    if (bytes > 0) {
+                        connections.bufferedReadResumed(SystemClock.elapsedRealtime())
+                        Log.i("TVBro.LiveTS", "live read resumed attempt=$attempt bytes=$bytes aheadMs=${connections.liveAheadMs}")
+                    }
+                    bytes
+                } catch (failure: HttpDataSource.HttpDataSourceException) {
+                    Log.i("TVBro.LiveTS", "live read failed attempt=$attempt type=${failure.type} reason=${failure.reason}")
+                    throw failure
+                }
+            }
+        }
+        if (count > 0) connections?.recordBytes(count)
+        return count
     }
 
     override fun close() {

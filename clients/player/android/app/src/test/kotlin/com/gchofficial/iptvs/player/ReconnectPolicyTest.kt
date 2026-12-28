@@ -78,12 +78,59 @@ class FrameLivenessWatchTest {
     }
 
     @Test
-    fun `a counter that never moves is never judged`() {
-        // Indistinguishable from a decode path that simply doesn't report one.
-        // Reconnecting a healthy stream every few seconds would be far worse
-        // than the freeze this exists to catch — and a stream that genuinely
-        // never renders never leaves STATE_BUFFERING, which the buffering
-        // watchdog already owns.
+    fun `audio advancing without a first frame rebuilds once before reconnecting`() {
+        val watch = FrameLivenessWatch()
+        var rebuilds = 0
+        fun tick(t: Long, audio: Int) = watch.sample(t, true, 0, audioBuffers = audio) {
+            rebuilds++
+            true
+        }
+        assertFalse(tick(0, 10))
+        assertFalse(tick(5_999, 300))
+        assertEquals(0, rebuilds)
+        assertFalse(tick(6_000, 301))
+        assertEquals(1, rebuilds)
+        assertFalse(tick(11_999, 600))
+        assertTrue(tick(12_000, 601))
+        assertEquals(1, rebuilds)
+    }
+
+    @Test
+    fun `a frozen picture gets another rebuild only after video recovers or the channel changes`() {
+        val watch = FrameLivenessWatch()
+        var rebuilds = 0
+        fun tick(t: Long, video: Int, audio: Int) = watch.sample(t, true, video, audioBuffers = audio) {
+            rebuilds++
+            true
+        }
+        assertFalse(tick(0, 1, 1))
+        assertFalse(tick(500, 12, 25))
+        assertFalse(tick(6_500, 12, 325))
+        assertEquals(1, rebuilds)
+        assertFalse(tick(7_000, 20, 350))
+        assertFalse(tick(13_000, 20, 650))
+        assertEquals(2, rebuilds)
+        watch.reset()
+        assertFalse(tick(14_000, 0, 5))
+        assertFalse(tick(20_000, 0, 305))
+        assertEquals(3, rebuilds)
+    }
+
+    @Test
+    fun `radio stopped audio and interrupted playback do not trigger a restart`() {
+        val watch = FrameLivenessWatch()
+        val unexpected = { error("unexpected decoder restart") }
+        assertFalse(watch.sample(0, true, -1, audioBuffers = 1, rebuildDecoder = unexpected))
+        assertFalse(watch.sample(7_000, true, -1, audioBuffers = 350, rebuildDecoder = unexpected))
+        assertFalse(watch.sample(8_000, true, 0, audioBuffers = 400, rebuildDecoder = unexpected))
+        assertFalse(watch.sample(14_000, true, 0, audioBuffers = 400, rebuildDecoder = unexpected))
+        assertFalse(watch.sample(15_000, false, 0, audioBuffers = 450, rebuildDecoder = unexpected))
+        assertFalse(watch.sample(22_000, true, 0, audioBuffers = 500, rebuildDecoder = unexpected))
+        assertTrue(watch.sample(28_000, true, 0, audioBuffers = 800) { false })
+    }
+
+    @Test
+    fun `a static counter without audio evidence is never judged`() {
         val watch = FrameLivenessWatch()
         for (t in 0..(stall * 4) step 500) {
             assertFalse(watch.sample(t, playingNormally = true, renderedFrames = 0))
@@ -573,6 +620,62 @@ class FrameLivenessWatchTest {
 }
 
 class ReconnectPolicyTest {
+    @Test
+    fun `live bytes without playable media shorten the wait even with a small buffer left`() {
+        val stall = LiveRebuffer(0, 186, 500_000)
+        assertFalse(stall.shouldReconnect(999, 184, 900_000))
+        assertTrue(stall.shouldReconnect(1_000, 184, 900_000))
+        val empty = LiveRebuffer(0, 0, 0)
+        assertFalse(empty.shouldReconnect(2_000, 0, 0))
+        assertFalse(empty.shouldReconnect(2_500, 0, 4_096))
+        assertTrue(empty.shouldReconnect(3_000, 0, 400_000))
+    }
+
+    @Test
+    fun `a partial refill gets the full stall window even on bursty delivery`() {
+        val stall = LiveRebuffer(0, 90, 0)
+        assertFalse(stall.shouldReconnect(500, 208, 400_000))
+        assertFalse(stall.shouldReconnect(1_500, 208, 404_096))
+        assertFalse(stall.shouldReconnect(2_000, 600, 800_000))
+        assertFalse(stall.shouldReconnect(2_500, 600, 1_200_000))
+        assertFalse(stall.shouldReconnect(3_000, 600, 1_600_000))
+        assertTrue(stall.shouldReconnect(10_000, 600, 1_600_000))
+    }
+
+    @Test
+    fun `a trickle of playable frames cannot keep a stalled live connection open indefinitely`() {
+        val stall = LiveRebuffer(0, 109, 0)
+        assertFalse(stall.shouldReconnect(3_122, 229, 73_000))
+        assertTrue(stall.shouldReconnect(8_129, 589, 233_000))
+
+        val partial = LiveRebuffer(0, 62, 0)
+        assertFalse(partial.shouldReconnect(8_000, 1_102, 560_000))
+        assertTrue(partial.shouldReconnect(16_000, 1_741, 980_000))
+    }
+
+    @Test
+    fun `a failed resume gets a shorter trial only if the second refill is slow`() {
+        val repeat = LiveRebuffer(3_314, 17, 0, lastResumeMs = 0)
+        assertFalse(repeat.shouldReconnect(5_313, 412, 178_000))
+        assertTrue(repeat.shouldReconnect(5_314, 435, 182_000))
+
+        val recovering = LiveRebuffer(2_783, 37, 0, lastResumeMs = 0)
+        assertFalse(recovering.shouldReconnect(4_783, 1_037, 415_000))
+        assertFalse(recovering.shouldReconnect(6_783, 1_537, 696_000))
+        val later = LiveRebuffer(5_001, 17, 0, lastResumeMs = 0)
+        assertFalse(later.shouldReconnect(7_001, 435, 182_000))
+    }
+
+    @Test
+    fun `slow refill near the resume threshold does not time out at eight seconds`() {
+        val stall = LiveRebuffer(0, 144, 0)
+        assertFalse(stall.shouldReconnect(4_334, 624, 248_000))
+        assertFalse(stall.shouldReconnect(8_338, 1_824, 561_000))
+        assertFalse(stall.shouldReconnect(16_337, 1_824, 561_000))
+        assertTrue(stall.shouldReconnect(16_338, 1_824, 561_000))
+        assertTrue(LiveRebuffer(0, 0, 0).shouldReconnect(8_000, 0, 0))
+    }
+
     @Test
     fun `first attempt waits one stall interval`() {
         assertEquals(

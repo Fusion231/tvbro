@@ -98,7 +98,8 @@ class _FocusableCardState extends State<FocusableCard> {
     AppColors.panel,
   );
 
-  bool _focused = false;
+  // A reattached node may already have focus without a new focus event.
+  late bool _focused = _effectiveFocusNode.hasFocus;
   late final FocusNode _ownedFocusNode = RoutedFocusNode(
     widget.debugLabel ?? 'FocusableCard',
   );

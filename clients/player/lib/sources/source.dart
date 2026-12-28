@@ -337,6 +337,21 @@ class MediaItem {
 
   bool get hasSynopsis => !isMissingMediaText(description);
 
+  /// Provider timestamps are Unix seconds or milliseconds, never release years.
+  int? get addedSeconds {
+    final value = extra['added'] ?? extra['added_at'];
+    final stamp = value is int
+        ? value
+        : value is String
+        ? int.tryParse(value)
+        : null;
+    if (stamp == null || stamp < 100000000 || stamp > 9999999999999) {
+      return null;
+    }
+    final seconds = stamp >= 1000000000000 ? stamp ~/ 1000 : stamp;
+    return seconds <= 9999999999 ? seconds : null;
+  }
+
   MediaItem copyWith({
     String? id,
     String? title,

@@ -7,10 +7,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+// ignore: depend_on_referenced_packages
+import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/data/secret_locator_vault.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/source_identity.dart';
@@ -33,6 +36,49 @@ void main() {
   String dbPath() => '${tempDir.path}/iptv.db';
 
   group('AppDatabase migrations', () {
+    for (final upgrade in [false, true]) {
+      test(
+        'Live reads in channel order without a temp sort, upgrade=$upgrade',
+        () async {
+          final path = dbPath();
+          var db = await AppDatabase.openAt(path);
+          await db.replaceLibrary('src', 'Source', const [], const [
+            Channel(id: 'last', name: 'Two', number: 2),
+            Channel(id: 'b', name: 'B', number: 1),
+            Channel(id: 'a', name: 'A', number: 1),
+            Channel(id: 'first', name: 'Unnumbered'),
+          ]);
+          if (upgrade) {
+            final raw = await databaseFactoryFfi.openDatabase(path);
+            await raw.execute('DROP INDEX IF EXISTS idx_channels_order');
+            await raw.execute(
+              'CREATE INDEX IF NOT EXISTS idx_channels_source ON channels(source_id)',
+            );
+            await raw.setVersion(21);
+            await db.close();
+            db = await AppDatabase.openAt(path);
+          }
+          addTearDown(db.close);
+          final raw = await databaseFactoryFfi.openDatabase(path);
+          final plan = await raw.rawQuery(
+            'EXPLAIN QUERY PLAN SELECT * FROM channels '
+            'WHERE source_id = ? ORDER BY number, name',
+            ['src'],
+          );
+          expect((await db.readChannels('src')).map((c) => c.id), [
+            'first',
+            'a',
+            'b',
+            'last',
+          ]);
+          expect(
+            plan.map((row) => row['detail']).join(),
+            isNot(contains('TEMP B-TREE')),
+          );
+        },
+      );
+    }
+
     test('upgrades a v1 database to the current schema, preserving data', () async {
       // Build the original (v1) schema by hand, seed a source + channel, then
       // reopen through AppDatabase so the full onUpgrade chain runs.
@@ -251,6 +297,127 @@ void main() {
   // ciphertext instead of dropping the locator on the floor.
   group('AppDatabase sealed locators', () {
     const url = 'http://provider.invalid/live/acct/tok/1.ts';
+
+    for (final android in [false, true]) {
+      test(
+        'coalesces reads only within a source version, Android=$android',
+        () async {
+          final pages = <int>[];
+          void Function()? onPage;
+          // ignore: experimental_member_use
+          final factory = SqfliteDatabaseFactoryLogger(
+            databaseFactoryFfi,
+            options: SqfliteLoggerOptions(
+              type: SqfliteDatabaseFactoryLoggerType.invoke,
+              log: (event) {
+                if (event is! SqfliteLoggerInvokeEvent) return;
+                final result = event.result;
+                if (result is Map &&
+                    (result['columns'] as List?)?.contains('archive_days') ==
+                        true) {
+                  pages.add((result['rows'] as List).length);
+                  onPage?.call();
+                }
+              },
+            ),
+          );
+          final db = await AppDatabase.openAt(
+            dbPath(),
+            factory: factory,
+            androidChannelReads: android,
+          );
+          addTearDown(db.close);
+          const count = 16001;
+          await db.replaceLibrary('src', 'Src', const [], [
+            for (var i = 0; i < count; i++)
+              Channel(
+                id: '$i',
+                name: i == 2052 ? 'A' : 'TV',
+                number: i < 2051 ? null : (i ~/ 3) - 1000,
+              ),
+          ]);
+          pages.clear();
+          final reads = await Future.wait([
+            db.readChannels('src'),
+            db.readChannels('src'),
+          ]);
+          if (android) {
+            expect(pages, everyElement(lessThanOrEqualTo(1024)));
+          } else {
+            expect(pages, [count]);
+          }
+          expect(pages.reduce((a, b) => a + b), count);
+          expect(reads.first.map((c) => c.id), [
+            for (var i = 0; i < count; i++) '$i',
+          ]);
+          expect(reads.last, same(reads.first));
+          expect(reads.first.clear, throwsUnsupportedError);
+
+          final writer = await factory.openDatabase(dbPath());
+          late Future<List<Channel>> afterCommit;
+          onPage = () {
+            onPage = null;
+            afterCommit = writer
+                .transaction((txn) async {
+                  await txn.update('channels', {'name': 'Updated'});
+                  await txn.rawUpdate(
+                    'UPDATE sources SET synced_at = synced_at + 1',
+                  );
+                })
+                .then((_) => db.readChannels('src'));
+          };
+          final current = await db.readChannels('src');
+          expect((await afterCommit).first.name, 'Updated');
+          expect(current, hasLength(count));
+          expect(current.map((c) => c.name), everyElement('Updated'));
+          expect(reads.first.last.name, 'TV');
+
+          late Future<bool> switched;
+          onPage = () {
+            onPage = null;
+            switched = db.migrateSourceCacheIdentity('src', 'Src', 'another');
+          };
+          await expectLater(
+            db.readChannels('src'),
+            throwsA(isA<LoadCancelledException>()),
+          );
+          expect(await switched, isTrue);
+          await db.replaceLibrary('src', 'Src', const [], const [
+            Channel(id: 'new', name: 'New'),
+          ]);
+          expect((await db.readChannels('src')).single.id, 'new');
+          expect(reads.first.length, count);
+        },
+      );
+    }
+
+    test('bulk reads preserve UTF-8 and sealed locators', () async {
+      final db = await AppDatabase.openAt(dbPath());
+      addTearDown(db.close);
+      const guide = 'Łódź 📺 日本';
+      await db.replaceLibrary('src1', 'Src', const [], const [
+        Channel(id: 'a', name: 'A', extra: {'url': url, 'tvgId': guide}),
+        Channel(id: 'b', name: 'B'),
+      ]);
+      // Reproduce the Android byte projection on the desktop SQLite backend.
+      final raw = await databaseFactoryFfi.openDatabase(dbPath());
+      await raw.execute('UPDATE channels SET extra = CAST(extra AS BLOB)');
+      final channels = await db.readChannels('src1');
+      expect(channels.last.extra, isEmpty);
+      expect(channels.first.extra['tvgId'], guide);
+      expect(channels.first.extra.clear, throwsUnsupportedError);
+      expect(hasSealedLocator(channels.first.extra), isTrue);
+      expect(db.vault.decryptCount, 0);
+      expect((await db.revealChannel(channels.first)).extra['url'], url);
+
+      // Invalid UTF-8 inside an otherwise valid JSON string.
+      await raw.execute(
+        "UPDATE channels SET extra = x'7b226b223a22ff227d' WHERE id = 'a'",
+      );
+      await expectLater(db.readChannels('src1'), throwsFormatException);
+      await raw.execute("UPDATE channels SET extra = NULL WHERE id = 'a'");
+      expect((await db.readChannels('src1')).first.extra, isEmpty);
+    });
 
     test('channels read back sealed and reveal on demand', () async {
       final db = await AppDatabase.openAt(dbPath());
@@ -1113,6 +1280,10 @@ void main() {
           dbPath(),
           version: 10,
           onCreate: (db, _) async {
+            // The channel ordering index is added on upgrade.
+            await db.execute(
+              'CREATE TABLE channels (source_id TEXT, number INTEGER, name TEXT)',
+            );
             await db.execute(
               'CREATE TABLE sources (id TEXT PRIMARY KEY, '
               'name TEXT NOT NULL, synced_at INTEGER, epg_synced_at INTEGER)',
@@ -1739,6 +1910,18 @@ void main() {
         await db.close();
       },
     );
+
+    test('legacy M3U collisions keep the first imported channel', () async {
+      final db = await AppDatabase.openAt(dbPath());
+      addTearDown(db.close);
+      const url = 'https://example.invalid/live/1.ts';
+      await db.replaceLibrary('src', 'M3U', const [], const [
+        Channel(id: '$url#first', name: 'First', number: 20, categoryId: 'z'),
+        Channel(id: '$url#later', name: 'Later', number: 1, categoryId: 'a'),
+      ]);
+      await db.migrateM3uChannelIds('src');
+      expect((await db.readChannels('src')).single.name, 'First');
+    });
 
     // `migrateM3uChannelIds` runs for every M3U source on every boot, twice
     // (main.dart before first paint, then HomeShell). The already-migrated

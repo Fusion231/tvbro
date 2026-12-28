@@ -80,7 +80,245 @@ MetadataReply _poster(String license, {String restrictions = ''}) =>
       },
     });
 
+Map<String, Object> _score(String score, String source, String date) => {
+  ..._claim(score),
+  'qualifiers': {
+    'P447': [
+      {'datavalue': {'value': {'id': source}}},
+    ],
+    'P585': [
+      {'datavalue': {'value': {'time': '+${date}T00:00:00Z', 'precision': 11}}},
+    ],
+  },
+};
+
 void main() {
+  test('bulk previews match by external ID, not response order, and share extracts', () async {
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'en.wikipedia.org') {
+        return const MetadataReply({'query': {'pages': [
+          {'title': 'Second', 'extract': 'Plot B'},
+          {'title': 'First', 'extract': 'Plot A'},
+        ]}});
+      }
+      if (uri.queryParameters['action'] == 'query') {
+        return const MetadataReply({'query': {'search': [{'title':'Q2'}, {'title':'Q1'}]}});
+      }
+      Map film(String id, String imdb, String title) {
+        final row = _film(id, '2025');
+        (row['claims'] as Map)['P345'] = [_claim(imdb)];
+        row['sitelinks'] = {'enwiki': {'title': title}};
+        return row;
+      }
+      return MetadataReply({'entities': {
+        'Q2': film('Q2', 'tt2222222', 'Second'),
+        'Q1': film('Q1', 'tt1111111', 'First'),
+      }});
+    });
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final items = [
+      for (final id in ['tt1111111', 'tt2222222'])
+        MediaItem(id: id, title: 'Film', kind: ContentKind.movie, providerId: id),
+    ];
+    final rows = await client.previewBatch(items);
+    expect(rows['tt1111111']?.overview, 'Plot A');
+    expect(rows['tt2222222']?.overview, 'Plot B');
+    expect(http.urls, hasLength(3));
+    expect(http.urls.first.queryParameters['srsearch'], 'haswbstatement:P345=tt1111111|P345=tt2222222');
+    expect(http.urls[1].queryParameters['ids'], 'Q2|Q1');
+    expect(http.urls.last.queryParameters['titles']!.split('|'), unorderedEquals(['First','Second']));
+    expect(http.urls.last.queryParameters['exlimit'], '2');
+  });
+
+  test('movie synopsis arrives before artwork and credits', () async {
+    final events = <String>[];
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'en.wikipedia.org') return _article();
+      if (uri.host == 'commons.wikimedia.org') {
+        events.add('poster');
+        return _poster('cc-by-sa-4.0');
+      }
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      return MetadataReply({'entities': {'Q1': _film('Q1', '2025')}});
+    });
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final result = await client.search(_movie, onSynopsis: (synopsis) {
+      expect(synopsis.payload['wikipedia_url'], startsWith('https://en.wikipedia.org/wiki/'));
+      events.add(synopsis.overview!);
+    });
+    expect(events, ['A reusable synopsis.', 'poster']);
+    expect(result?.overview, events.first);
+    expect(result?.payload['film_credits_checked'], isTrue);
+  });
+
+  test('Polish release tags are removed and transient errors retry once', () async {
+    var attempts = 0;
+    final http = MetadataHttp((uri) {
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        if (++attempts == 1) return const MetadataReply({'error': {'code': 'readonly'}});
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      if (uri.host == 'en.wikipedia.org') return _article();
+      return MetadataReply({'entities': {'Q1': _film('Q1', '2025')}});
+    });
+    final client = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final result = await client.searchPreview(
+      _movie.copyWith(title: 'PL - Wąwóz (2025) Polski'),
+    );
+    expect(http.urls.first.queryParameters['search'], 'Wąwóz');
+    expect(attempts, 2);
+    expect(result?.overview, 'A reusable synopsis.');
+  });
+
+  test('a busy Wikidata search is retried once even if still overloaded', () async {
+    final http = MetadataHttp((_) => const MetadataReply({
+      'error': {'code': 'cirrussearch-too-busy-error'},
+    }));
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    await expectLater(client.searchPreview(_movie), throwsStateError);
+    expect(http.urls, hasLength(2));
+  });
+
+  test('permanent Wikimedia errors are not retried', () async {
+    final http = MetadataHttp((_) => const MetadataReply({'error': {'code': 'badvalue'}}));
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    await expectLater(client.searchPreview(_movie), throwsStateError);
+    expect(http.urls, hasLength(1));
+  });
+
+  test('movie preview loads licensed art and dated ratings without credits', () async {
+    final film = _film('Q1', '2025');
+    final claims = film['claims'] as Map;
+    claims['P444'] = [
+      _score('8.3/10', 'Q37312', '2025-01-21'),
+      _score('8.1/10', 'Q37312', '2025-01-11'),
+      _score('9.9/10', 'Q999', '2025-03-01'),
+      _score('99/10', 'Q37312', '2025-04-25'),
+      {..._score('1/10', 'Q37312', '2025-05-01'), 'rank': 'deprecated'},
+    ];
+    claims['P136'] = [_claim({'id': 'Q11'})];
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'en.wikipedia.org') return _article();
+      if (uri.host == 'commons.wikimedia.org') return _poster('cc-by-sa-4.0');
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      if (uri.queryParameters['ids'] == 'Q1') {
+        return MetadataReply({'entities': {'Q1': film}});
+      }
+      return const MetadataReply({'entities': {
+        'Q11': {'labels': {'en': {'value': 'Drama'}}},
+      }});
+    });
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final preview = await client.searchPreview(_movie);
+    expect(preview?.rating, 8.3);
+    expect(preview?.payload['rating_source'], 'IMDb');
+    expect(preview?.payload['rating_date'], '2025-01-21');
+    expect(preview?.poster, 'https://thumb.wikimedia.org/poster.jpg');
+    expect(preview?.overview, 'A reusable synopsis.');
+    expect(preview?.year, '2025');
+    expect(preview?.payload['runtime'], 127);
+    expect(preview?.payload['genres'], ['Drama']);
+    expect(preview?.payload['film_credits_checked'], isNull);
+    expect(http.urls.any((uri) => uri.toString().contains('Q88')), isFalse);
+    final details = await client.search(_movie, cachedPreview: preview);
+    expect(details?.rating, 8.3);
+    expect(details?.overview, preview?.overview);
+    expect(details?.poster, preview?.poster);
+    expect(details?.payload['commons_artist'], preview?.payload['commons_artist']);
+    expect(http.urls.where((uri) => uri.host == 'en.wikipedia.org'), hasLength(1));
+    expect(http.urls.where((uri) => uri.host == 'commons.wikimedia.org'), hasLength(1));
+    expect(details?.payload['film_credits_checked'], isTrue);
+    expect(http.urls.where((uri) => uri.queryParameters['ids'] == 'Q1'), hasLength(1));
+  });
+
+  test('localized preview verifies a linked series despite an English title', () async {
+    const item = MediaItem(
+      id: 's', kind: ContentKind.series, title: 'English title',
+      description: 'English synopsis',
+      extra: {'metadata': {'tvmaze': {'id': 42, 'overview': 'English synopsis'}}},
+    );
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'pl.wikipedia.org') {
+        return const MetadataReply({
+          'query': {'pages': [{'title': 'Serial', 'extract': 'Polski opis.'}]},
+        });
+      }
+      if (uri.queryParameters['srsearch'] == 'haswbstatement:P8600=42') {
+        return const MetadataReply({'query': {'search': [{'title': 'Q1'}]}});
+      }
+      if (uri.queryParameters['ids'] != 'Q1') return const MetadataReply({});
+      return MetadataReply({'entities': {'Q1': {
+        'claims': {
+          'P31': [_claim({'id': 'Q5398426'})],
+          'P8600': [_claim('42')],
+          'P444': [_score('75/100', 'Q150248', '2025-06-02')],
+        },
+        'sitelinks': {'plwiki': {'title': 'Serial'}},
+      }}});
+    });
+    final client = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final preview = await client.searchPreview(item);
+    expect(preview?.overview, 'Polski opis.');
+    expect(preview?.rating, 7.5);
+    expect(http.urls, hasLength(3));
+  });
+
+  test('series lookup reuses the matched work for localized previews', () async {
+    const item = MediaItem(id: '1', title: 'Plotkara', kind: ContentKind.series);
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'pl.wikipedia.org') {
+        return const MetadataReply({
+          'query': {'pages': [{'title': 'Plotkara', 'extract': 'Polski opis.'}]},
+        });
+      }
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      return MetadataReply({'entities': {'Q1': {
+        'labels': {'pl': {'value': 'Plotkara'}},
+        'claims': {
+          'P31': [_claim({'id': 'Q5398426'})],
+          'P8600': [_claim('42')],
+          'P444': [_score('75/100', 'Q150248', '2025-06-02')],
+        },
+        'sitelinks': {'plwiki': {'title': 'Plotkara'}},
+      }}});
+    });
+    final client = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    expect(await client.tvmazeId(_movie), isNull);
+    expect(await client.tvmazeId(item), '42');
+    final preview = await client.searchPreview(item.copyWith(
+      title: 'Gossip Girl',
+      year: '2007',
+      extra: {'metadata': {'tvmaze': {'id': 42}}},
+    ));
+    expect(preview?.overview, 'Polski opis.');
+    expect(preview?.rating, 7.5);
+    expect(preview?.payload['rating_source'], 'Metacritic');
+    expect(preview?.payload['tvmaze_id'], '42');
+    expect(http.urls, hasLength(3));
+  });
+
+  test('does not send credentials embedded in movie titles', () async {
+    final http = MetadataHttp((_) => const MetadataReply({}));
+    final client = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    await client.searchPreview(_movie.copyWith(title: 'Film (2024)?token=secret'));
+    expect(http.urls, isEmpty);
+  });
+
   test('matches a Polish series title and retrieves its Polish synopsis', () async {
     final show = {
       'claims': {

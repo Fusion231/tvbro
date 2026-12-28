@@ -7,6 +7,46 @@ import 'package:iptvs/theme.dart';
 import 'package:media_kit/media_kit.dart';
 
 void main() {
+  testWidgets('Down from play reaches direct seeking and Up returns', (
+    tester,
+  ) async {
+    final operations = <String>[];
+    final platform = _FakePlayer(operations)
+      ..state = const PlayerState(
+        position: Duration(seconds: 40),
+        duration: Duration(minutes: 2),
+      );
+    final player = Player(platformPlayer: platform);
+    final scope = FocusNode();
+    final play = FocusNode();
+    addTearDown(player.dispose);
+    addTearDown(scope.dispose);
+    addTearDown(play.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MultiViewPaneControls(
+            player: player,
+            isLive: false,
+            entryFocus: play,
+            scopeFocus: scope,
+          ),
+        ),
+      ),
+    );
+    play.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(operations, ['seek:30']);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(play.hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('pane focus starts at play and traverses horizontally', (
     tester,
   ) async {
@@ -298,6 +338,10 @@ class _FakePlayer extends PlatformPlayer {
     : super(configuration: const PlayerConfiguration());
 
   final List<String> operations;
+
+  @override
+  Future<void> seek(Duration target) async =>
+      operations.add('seek:${target.inSeconds}');
 
   @override
   Future<void> play() async {

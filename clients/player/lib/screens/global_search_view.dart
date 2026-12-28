@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show setEquals;
 
 import '../data/library_repository.dart';
+import '../data/movie_versions.dart';
 import '../data/net.dart';
 import '../data/epg_models.dart';
 import '../sources/source.dart';
@@ -183,6 +184,8 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
         widget.query.trim(),
         limit: _pageSize + 1,
         offset: previous.length,
+        afterId: previous.lastOrNull?.id,
+        isCancelled: () => !mounted || generation != _generation,
       );
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -284,16 +287,16 @@ class _GlobalSearchViewState extends State<GlobalSearchView> {
         ? widget.hiddenMovieCategories
         : widget.hiddenSeriesCategories;
     // Cache category and permission filtering until data or parent state changes.
-    final items = _visibleResults.putIfAbsent(
-      kind,
-      () => (_results[kind] ?? const <MediaItem>[])
+    final items = _visibleResults.putIfAbsent(kind, () {
+      final visible = (_results[kind] ?? const <MediaItem>[])
           .where(
             (item) =>
                 !hidden.contains(item.categoryId) &&
                 widget.isMediaAllowed(item),
           )
-          .toList(),
-    );
+          .toList();
+      return kind == ContentKind.movie ? groupMovieVersions(visible) : visible;
+    });
     final error = _errors[kind];
     final loading = !_results.containsKey(kind) && error == null;
     final windowSize = MediaQuery.sizeOf(context);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -162,6 +163,41 @@ void main() {
     );
   }
 
+  test('large channel searches see the committed guide during import', () async {
+    final db = await AppDatabase.openAt('${temp.path}/import');
+    addTearDown(db.close);
+    await seed(db);
+    await db.replaceEpg('s', [
+      programme('b', 'News hidden'),
+      programme('a', 'News first'),
+      programme('a', 'News second'),
+    ]);
+    final started = Completer<void>();
+    final resume = Completer<void>();
+    Stream<List<Programme>> stalled() async* {
+      started.complete();
+      await resume.future;
+      yield [programme('a', 'News replacement')];
+    }
+
+    final importing = db.replaceEpgStream('s', stalled());
+    try {
+      await started.future;
+      for (final count in [400, 401, 1000, 50000]) {
+        final hits = await db.searchProgrammes(
+          'news',
+          sourceId: 's',
+          allowedChannelIds: {for (var i = 1; i < count; i++) 'missing-$i', 'a'},
+          limit: 1,
+        ).timeout(const Duration(seconds: 3));
+        expect(hits.single.programme.title, 'News first');
+      }
+    } finally {
+      resume.complete();
+      await importing;
+    }
+  });
+
   test(
     'channel policy is applied before the result limit across search pages',
     () async {
@@ -218,17 +254,18 @@ void main() {
       ]);
       expect(results[0].single.channel.id, 'a');
       expect(results[1].single.channel.id, 'b');
-      final raw = await databaseFactoryFfi.openDatabase(path);
-      expect(
-        (await raw.rawQuery(
-          'SELECT COUNT(*) AS remaining FROM programme_search_allowed',
-        )).single['remaining'],
-        0,
+      final unusualIds = {...public, 'b\u0000suffix', "b' OR 1=1 --", 'łódź'};
+      final hits = await db.searchProgrammes(
+        'news',
+        sourceId: 's',
+        allowedChannelIds: unusualIds,
+        limit: 1,
       );
+      expect(hits.single.channel.id, 'a');
     },
   );
 
-  test('failed search removes its temporary channel policy', () async {
+  test('failed search cannot affect the next channel policy', () async {
     final path = '${temp.path}/failed-policy';
     final db = await AppDatabase.openAt(path);
     addTearDown(db.close);
@@ -256,12 +293,6 @@ void main() {
     await expectLater(
       db.searchProgrammes('news', sourceId: 's', allowedChannelIds: allowed),
       throwsFormatException,
-    );
-    expect(
-      (await raw.rawQuery(
-        'SELECT COUNT(*) AS remaining FROM programme_search_allowed',
-      )).single['remaining'],
-      0,
     );
     expect(
       (await db.searchProgrammes(

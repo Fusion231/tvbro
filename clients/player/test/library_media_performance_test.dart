@@ -58,6 +58,32 @@ void main() {
     final firstRead = await measure(
       () => db.readMediaItems('source', ContentKind.movie, limit: 65),
     );
+    for (var i = 0; i < 10; i++) {
+      await db.setFavorite('source', ContentKind.movie, '${i * 5000}', true);
+    }
+    Future<List<MediaItem>> favorites() =>
+        db.readFavoriteMediaItems('source', ContentKind.movie);
+    final favoriteRead = await measure(favorites);
+    expect(await favorites(), hasLength(10));
+    Future<List<MediaItem>> page({String? afterId}) => db.searchMediaItems(
+      'source',
+      ContentKind.movie,
+      'movie',
+      limit: 65,
+      offset: 32000,
+      afterId: afterId,
+    );
+    final offsetPage = await measure(() => page());
+    final cursorPage = await measure(() => page(afterId: '31999'));
+    expect(
+      (await page(afterId: '31999')).map((item) => item.id),
+      (await page()).map((item) => item.id),
+    );
+    // ignore: avoid_print
+    print(
+      'MOVIE_PAGING medianFavoritesUs=$favoriteRead '
+      'medianOffsetUs=$offsetPage medianCursorUs=$cursorPage',
+    );
     final search = await measure(
       () => db.searchMediaItems('source', ContentKind.movie, 'wanted'),
     );

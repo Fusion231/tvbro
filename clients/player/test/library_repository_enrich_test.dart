@@ -160,6 +160,19 @@ void main() {
     },
   );
 
+  test('list and details share an in-flight lookup', () async {
+    final provider = _FakeMetadataProvider();
+    final repo = LibraryRepository(source: DemoSource(), db: db, metadataProvider: provider);
+    final movie = _movie('in-flight');
+    final results = await Future.wait([
+      repo.enrichMediaMetadata([movie]).then((rows) => rows.single),
+      repo.enrichMediaMetadata([movie]).then((rows) => rows.single),
+      repo.mediaDetails(movie),
+    ]);
+    expect(results.map((item) => item.title).toSet(), {'Enriched in-flight'});
+    expect(provider.searched, ['in-flight']);
+  });
+
   test('cache hits short-circuit the provider call', () async {
     final provider = _FakeMetadataProvider();
     final repo = LibraryRepository(

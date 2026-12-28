@@ -133,6 +133,7 @@ class _SupporterGateState extends State<_SupporterGate> {
       (defaultTargetPlatform == TargetPlatform.windows && !isTelevision);
 
   PremiumBenefit get _initialBenefit => switch (widget.feature) {
+    SupporterFeature.vodDownloads => PremiumBenefit.downloads,
     SupporterFeature.vodResume => PremiumBenefit.resume,
     SupporterFeature.favorites ||
     SupporterFeature.automaticFavorites => PremiumBenefit.favorites,
@@ -499,6 +500,8 @@ class _SupporterGateState extends State<_SupporterGate> {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.feature == SupporterFeature.vodDownloads)
+        Text(tr('Download with Premium'), style: _bodyStyle(text)),
       if (widget.feature == SupporterFeature.vodResume && _resume != null)
         Text(
           tr('TVBro Premium is required to resume.'),

@@ -61,12 +61,6 @@ import 'package:iptvs/widgets/tv_text_field.dart';
 // Set to true in setUpAll when libmpv is available; tests skip otherwise.
 bool _mediaKitAvailable = false;
 
-class _FavoritesSupporterAccess extends SupporterAccess {
-  @override
-  Future<bool> allows(SupporterFeature feature) async =>
-      feature == SupporterFeature.favorites;
-}
-
 void main() {
   late Directory tempDir;
   late AppDatabase db;
@@ -170,7 +164,6 @@ void main() {
     Source source, {
     Size size = const Size(1600, 900),
     bool rowMode = true,
-    SupporterAccess? supporterAccess,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -184,13 +177,13 @@ void main() {
           repo: repo,
           config: config,
           store: store,
-          supporterAccess: supporterAccess ?? _FavoritesSupporterAccess(),
+          supporterAccess: _FavoritesSupporterAccess(),
         ),
       ),
     );
     // "Channel groups" is the live category pane header — present once loaded.
     await openSection(tester, ContentKind.live);
-    await pumpUntil(tester, find.text('Channel groups'));
+    await pumpUntil(tester, find.text('Channel groups', skipOffstage: false));
     // These retain the channel-row navigation contract. The default integrated
     // timeline is covered separately by live_guide_test.dart.
     if (rowMode) {
@@ -396,11 +389,13 @@ void main() {
           source,
           supporterAccess: _DeniedSupporterAccess(),
         );
-        final multiViewButton = find.byWidgetPredicate(
-          (widget) => widget is IconButton && widget.tooltip == 'MultiView',
+        expect(find.byTooltip('MultiView'), findsOneWidget);
+        final multiViewButton = find.descendant(
+          of: find.byTooltip('MultiView'),
+          matching: find.byType(TextButton),
         );
         expect(
-          tester.widget<IconButton>(multiViewButton).onPressed,
+          tester.widget<TextButton>(multiViewButton).onPressed,
           isNotNull,
         );
 
@@ -456,111 +451,6 @@ void main() {
     }
   });
 
-  testWidgets('declining saved MultiView leaves restore opt-in available', (
-    tester,
-  ) async {
-    final previousPlatform = debugDefaultTargetPlatformOverride;
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    FlutterSecureStorage.setMockInitialValues({
-      'active_local_profile_id': 'home-viewer',
-      'multiview_v1_WyJob21lLXZpZXdlciIsImRlbW8iXQ==':
-          '{"panes":[{"kind":"live","id":"launch-tv"},null]}',
-    });
-    final source = _HomeMultiViewSource();
-    try {
-      await pumpNarrowScreenWith(
-        tester,
-        source,
-        supporterAccess: _MultiViewSupporterAccess(),
-        openLive: false,
-      );
-      final tile = find.byKey(const ValueKey('home-multiview'));
-      final restore = find.text(tr('Restore last MultiView session?'));
-      final picker = find.byKey(const ValueKey('multiview-picker-tv'));
-      await tester.ensureVisible(tile);
-      await tester.tap(tile);
-      await pumpUntil(tester, restore);
-      expect(restore, findsOneWidget);
-
-      await tester.tap(find.text(tr('Start fresh')));
-      await pumpUntil(tester, picker);
-      expect(picker, findsOneWidget);
-      expect(source.resolveCalls, 0);
-
-      await tester.binding.handlePopRoute();
-      await settle(tester);
-      await tester.binding.handlePopRoute();
-      await pumpUntil(tester, tile);
-      await tester.ensureVisible(tile);
-      await tester.tap(tile);
-      await pumpUntil(tester, restore);
-      expect(restore, findsOneWidget);
-      expect(source.resolveCalls, 0);
-    } finally {
-      debugDefaultTargetPlatformOverride = previousPlatform;
-      await unmount(tester);
-    }
-  });
-
-  testWidgets('accepting saved MultiView remembers the choice until reset', (
-    tester,
-  ) async {
-    final previousPlatform = debugDefaultTargetPlatformOverride;
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    FlutterSecureStorage.setMockInitialValues({
-      'active_local_profile_id': 'home-viewer',
-      'multiview_v1_WyJob21lLXZpZXdlciIsImRlbW8iXQ==':
-          '{"panes":[{"kind":"live","id":"launch-tv"},null]}',
-    });
-    final source = _HomeMultiViewSource();
-    try {
-      await pumpNarrowScreenWith(
-        tester,
-        source,
-        supporterAccess: _MultiViewSupporterAccess(),
-        openLive: false,
-      );
-      final tile = find.byKey(const ValueKey('home-multiview'));
-      final restore = find.text(tr('Restore last MultiView session?'));
-      final askAgain = find.byTooltip(tr('Ask before restoring MultiView'));
-
-      Future<void> openMultiView() async {
-        await tester.ensureVisible(tile);
-        await tester.tap(tile);
-      }
-
-      Future<void> backToHome() async {
-        await tester.binding.handlePopRoute();
-        await pumpUntil(tester, tile);
-        await settle(tester);
-      }
-
-      await openMultiView();
-      await pumpUntil(tester, restore);
-      await tester.tap(find.text(tr('Restore and remember')));
-      await pumpUntil(tester, askAgain);
-      await settle(tester);
-      expect(source.resolveCalls, 1);
-      await backToHome();
-
-      await openMultiView();
-      await pumpUntil(tester, askAgain);
-      await settle(tester);
-      expect(restore, findsNothing);
-      expect(source.resolveCalls, 2);
-      await tester.tap(askAgain);
-      await backToHome();
-
-      await openMultiView();
-      await pumpUntil(tester, restore);
-      expect(restore, findsOneWidget);
-      expect(source.resolveCalls, 2);
-    } finally {
-      debugDefaultTargetPlatformOverride = previousPlatform;
-      await unmount(tester);
-    }
-  });
-
   test('MultiView entry supports Windows, Android phones and Android TV', () {
     expect(
       supportsMultiViewEntry(
@@ -592,15 +482,48 @@ void main() {
     );
   });
 
+  idleTestWidgets('TV toolbar shows remote focus in touch mode', (tester) async {
+    final manager = FocusManager.instance;
+    final previous = manager.highlightStrategy;
+    addTearDown(() => manager.highlightStrategy = previous);
+    manager.highlightStrategy = FocusHighlightStrategy.alwaysTouch;
+    await pumpIdleScreen(tester);
+    final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+    tab.focus.searchCellFocusNode.requestFocus();
+    await settle(tester);
+    Finder ring(Finder target) => find.ancestor(
+      of: target,
+      matching: find.byWidgetPredicate((widget) {
+        if (widget is! DecoratedBox) return false;
+        final decoration = widget.decoration;
+        if (decoration is! BoxDecoration) return false;
+        final border = decoration.border?.bottom;
+        return border != null &&
+            border.width >= 2 &&
+            (border.color == Colors.white || border.color == AppColors.accent);
+      }),
+    );
+    final search = ring(find.byIcon(Icons.search));
+    final home = ring(find.byIcon(Icons.home_outlined));
+    expect(focusLabel(), 'live.search.cell');
+    expect(search, findsOneWidget);
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(focusLabel(), 'library.home');
+    expect(home, findsOneWidget);
+    expect(search, findsNothing);
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    expect(focusLabel(), 'live.search.cell');
+    expect(home, findsNothing);
+    expect(search, findsOneWidget);
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    expect(ring(find.byIcon(Icons.view_column_rounded)), findsOneWidget);
+    expect(search, findsNothing);
+  });
+
   idleTestWidgets('Android TV remote reaches MultiView from search', (
     tester,
   ) async {
-    debugIsTelevision = true;
-    await pumpWideScreenWith(
-      tester,
-      _GuideSelectionSource(),
-      supporterAccess: _DeniedSupporterAccess(),
-    );
+    await pumpIdleScreen(tester);
     final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
     tab.focus.searchCellFocusNode.requestFocus();
     await tester.pump();
@@ -847,7 +770,7 @@ void main() {
       final mode = rowMode ? 'channel rows' : 'integrated guide';
       final activation = tapToPreview ? 'tap' : 'OK';
       focusTestWidgets(
-        'TV $mode $activation preview keeps categories visible',
+        'TV $mode $activation preview restores categories on Left',
         (tester) async {
           debugDefaultTargetPlatformOverride = TargetPlatform.android;
           debugIsTelevision = true;
@@ -859,13 +782,15 @@ void main() {
               size: const Size(960, 540),
               rowMode: rowMode,
             );
+            await settle(tester);
             final categoryPane = find.byKey(
               const ValueKey('live.categoryPane'),
             );
-            await pumpUntil(tester, categoryPane);
-            await settle(tester);
-            expect(categoryPane, findsOneWidget);
-            final paneElement = categoryPane.evaluate().single;
+            final mountedPane = find.byKey(
+              const ValueKey('live.categoryPane'),
+              skipOffstage: false,
+            );
+            final paneElement = mountedPane.evaluate().single;
             final guideState = rowMode
                 ? null
                 : tester.state(find.byType(EpgGridScreen));
@@ -876,8 +801,24 @@ void main() {
                     matching: find.textContaining(name),
                   );
             final preview = find.byKey(const ValueKey('live.previewThumbnail'));
-            final initialPreviewLeft = tester.getTopLeft(preview).dx;
+            expect(categoryPane, findsOneWidget);
+            expect(tester.getTopLeft(preview).dx, greaterThanOrEqualTo(tester.getRect(categoryPane).right));
             expect(focusLabel(), 'live.channels');
+            await press(tester, LogicalKeyboardKey.arrowDown);
+            await settle(tester);
+            expect(categoryPane, findsNothing);
+            expect(focusLabel(), 'live.channels');
+            await press(tester, LogicalKeyboardKey.arrowLeft);
+            await settle(tester);
+            expect(find.byKey(const ValueKey('media.category.scrim')), findsOneWidget);
+            await press(tester, LogicalKeyboardKey.arrowDown);
+            await press(tester, LogicalKeyboardKey.select);
+            await settle(tester);
+            expect(focusLabel(), 'live.channels');
+            expect(categoryPane, findsNothing);
+            expect(find.byKey(const ValueKey('media.category.scrim')), findsNothing);
+            expect(tester.widget<LiveTabView>(find.byType(LiveTabView)).visible, hasLength(6));
+            final initialPreviewLeft = tester.getTopLeft(preview).dx;
 
             if (tapToPreview) {
               await tester.tap(previewChannelText('Channel 0'));
@@ -891,8 +832,8 @@ void main() {
             expect(selected?.id, 'ch0');
             await settle(tester);
 
-            expect(categoryPane, findsOneWidget);
-            expect(categoryPane.evaluate().single, same(paneElement));
+            expect(categoryPane, findsNothing);
+            expect(mountedPane.evaluate().single, same(paneElement));
             expect(
               tester.getTopLeft(preview).dx,
               initialPreviewLeft,
@@ -914,11 +855,7 @@ void main() {
             await press(tester, LogicalKeyboardKey.arrowRight);
             await settle(tester);
             expect(focusLabel(), 'live.channels');
-            expect(
-              categoryPane,
-              findsOneWidget,
-              reason: 'returning to channels keeps the categories open',
-            );
+            expect(categoryPane, findsNothing);
 
             // A second activation waits for fullscreen, but must not lock OK
             // on another channel behind this unresolved provider request.
@@ -928,13 +865,20 @@ void main() {
             await tester.tap(previewChannelText('Channel 1'));
             await settle(tester);
             expect(source.requests, ['ch0', 'ch1']);
-            expect(categoryPane, findsOneWidget);
+            expect(categoryPane, findsNothing);
             expect(focusLabel(), 'live.channels');
 
             await press(tester, LogicalKeyboardKey.arrowLeft);
+            await settle(tester);
             expect(categoryPane, findsOneWidget);
             expect(focusLabel(), 'live.categories');
             expect(categoryPane.evaluate().single, same(paneElement));
+            expect(tester.getTopLeft(preview).dx, initialPreviewLeft);
+            await press(tester, LogicalKeyboardKey.arrowRight);
+            await settle(tester);
+            expect(categoryPane, findsNothing);
+            final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+            expect(tab.focus.selectedChannel?.id, 'ch1');
             expect(tester.takeException(), isNull);
           } finally {
             debugDefaultTargetPlatformOverride = null;
@@ -1158,12 +1102,27 @@ void main() {
       await tester.pump();
       expect(tester.getRect(scaffold), viewport, reason: section);
       if (section != 'favorites') {
-        final sidebar = find.byKey(
-          ValueKey(
-            section == 'live' ? 'live.categoryPane' : 'media.$section.categoryPane',
-          ),
+        final sidebarKey = ValueKey(
+          section == 'live' ? 'live.categoryPane' : 'media.$section.categoryPane',
         );
-        await pumpUntil(tester, sidebar);
+        final sidebar = find.byKey(sidebarKey);
+        await pumpUntil(
+          tester,
+          section == 'live'
+              ? find.byKey(sidebarKey, skipOffstage: false)
+              : find.byWidgetPredicate(
+                  (widget) => widget is MediaTabView && !widget.loading,
+                ),
+        );
+        await settle(tester);
+        final handle = find.byKey(const ValueKey('media.category.handle'));
+        expect(tester.getTopLeft(handle).dx, 0);
+        expect(sidebar, findsOneWidget);
+        await press(tester, LogicalKeyboardKey.arrowDown);
+        await settle(tester);
+        expect(sidebar, findsNothing);
+        await tester.tap(handle);
+        await settle(tester);
         expect(tester.getTopLeft(sidebar).dx, 0, reason: section);
       }
       await back(tester);
@@ -1261,6 +1220,60 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  idleTestWidgets('TV returns from a filtered category to the recent movie', (tester) async {
+    debugIsTelevision = true;
+    final source = _CategoryMediaSource();
+    const kind = ContentKind.movie;
+    await tester.runAsync(() async {
+      await db.replaceMediaLibrary(
+        source.id, kind, await source.mediaCategories(kind), await source.mediaItems(kind),
+      );
+      await db.savePlaybackPosition(
+        source.id, kind, 'movie-comedy',
+        position: const Duration(minutes: 5),
+        duration: const Duration(hours: 1),
+      );
+    });
+    await pumpWideScreenWith(tester, source, size: const Size(960, 540), rowMode: false);
+    await openSection(tester, kind);
+    final recent = find.byWidgetPredicate(
+      (w) => w is MediaGridTile && w.resumeEntry != null,
+    );
+    await pumpUntil(tester, recent);
+    await pumpUntil(tester, find.byKey(const ValueKey('media.category.action')));
+    await settle(tester);
+    expect(recent, findsOneWidget);
+    expect(focusLabel(), 'media.movie.first');
+    await press(tester, LogicalKeyboardKey.arrowLeft);
+    await settle(tester);
+    expect(focusLabel(), 'media.category.all');
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(focusLabel(), 'media.category.action');
+    await press(tester, LogicalKeyboardKey.select);
+    await pumpUntil(tester, find.byWidgetPredicate(
+      (w) => w is MediaTabView && w.categoryFilterActive && !w.loading,
+    ));
+    expect(tester.widget<MediaTabView>(find.byType(MediaTabView)).categoryFilterActive, isTrue);
+    await settle(tester);
+    expect(focusLabel(), 'media.movie.first');
+    await back(tester);
+    expect(focusLabel(), 'content.tab.movie');
+    await press(tester, LogicalKeyboardKey.select);
+    await pumpUntil(tester, find.byWidgetPredicate(
+      (w) => w is MediaTabView && !w.categoryFilterActive && !w.loading,
+    ));
+    await settle(tester);
+    expect(recent, findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<MediaGridTile>()?.resumeEntry?.item.id, 'movie-comedy');
+    final card = tester.widget<AnimatedContainer>(find.descendant(
+      of: recent,
+      matching: find.byType(AnimatedContainer),
+    ).first);
+    final ring = (card.foregroundDecoration! as BoxDecoration).border! as Border;
+    expect(ring.top.width, 2);
+  });
 
   for (final kind in [ContentKind.movie, ContentKind.series]) {
     focusTestWidgets(
@@ -1420,6 +1433,30 @@ void main() {
     await settle(tester);
     expect(allChannelsFocused(), isTrue);
     expect(scroll.offset, closeTo(0, 0.5));
+  });
+
+  idleTestWidgets('TV category tap enters channels and an empty group keeps focus', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    await pumpWideScreenWith(tester, _ManySource(), rowMode: false);
+    await settle(tester);
+    await tester.tap(categoryText('Category 0'));
+    await settle(tester);
+    expect(focusLabel(), 'live.channels');
+    expect(liveCategoryPane, findsNothing);
+    await press(tester, LogicalKeyboardKey.arrowLeft);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await press(tester, LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(focusLabel(), 'live.categories');
+    expect(liveCategoryPane, findsOneWidget);
+    expect(find.text('No channels match'), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    await press(tester, LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(focusLabel(), 'live.channels');
+    expect(liveCategoryPane, findsNothing);
   });
 
   focusTestWidgets('OK filters a category and enters its first channel', (
@@ -1718,7 +1755,7 @@ void main() {
         Icons.star_outline_rounded,
       );
       expect(
-        find.text('TVBro Premium'),
+        find.text('TVBro Supporter'),
         findsNothing,
         reason: 'active Supporter access allows the removal',
       );
@@ -1958,9 +1995,35 @@ void main() {
             final pane = find.byKey(
               ValueKey('media.${kind.name}.categoryPane'),
             );
-            final paneRect = tester.getRect(pane);
+            await settle(tester);
+            if (television) {
+              expect(focusLabel(), 'media.${kind.name}.first');
+              expect(
+                find.byKey(const ValueKey('media.category.handle')),
+                findsOneWidget,
+              );
+            }
+            final contentFocus = FocusManager.instance.primaryFocus;
+            expect(focusLabel(), startsWith('media.'));
+            expect(focusLabel(), isNot(startsWith('media.category.')));
             final mediaRect = tester.getRect(find.byType(MediaTabView));
-            expect(paneRect.right, lessThan(mediaRect.left));
+            if (television) {
+              expect(pane, findsOneWidget);
+              expect(mediaRect.left, greaterThanOrEqualTo(tester.getRect(pane).right));
+              expect(find.byKey(const ValueKey('media.category.scrim')), findsNothing);
+            }
+            await press(tester, LogicalKeyboardKey.arrowLeft);
+            expect(focusLabel(), 'media.category.all');
+            await settle(tester);
+            final paneRect = tester.getRect(pane);
+            if (television) {
+              expect(paneRect.left, 0);
+              expect(tester.getRect(find.byType(MediaTabView)).width, mediaRect.width);
+              expect(find.byKey(const ValueKey('media.category.scrim')), findsOneWidget);
+            } else {
+              expect(tester.getRect(find.byType(MediaTabView)), mediaRect);
+              expect(paneRect.right, lessThan(mediaRect.left));
+            }
             expect(paneRect.top, closeTo(mediaRect.top, 0.001));
             expect(paneRect.height, closeTo(mediaRect.height, 0.001));
             final allRect = tester.getRect(
@@ -1977,13 +2040,13 @@ void main() {
             expect(allRect.left, actionRect.left);
             expect(actionRect.left, comedyRect.left);
 
-            await settle(tester);
-            final contentFocus = FocusManager.instance.primaryFocus;
-            expect(focusLabel(), startsWith('media.'));
-            expect(focusLabel(), isNot(startsWith('media.category.')));
-            await press(tester, LogicalKeyboardKey.arrowLeft);
-            expect(focusLabel(), 'media.category.all');
             await press(tester, LogicalKeyboardKey.arrowRight);
+            await settle(tester);
+            if (television) {
+              expect(pane, findsNothing);
+              expect(tester.getRect(find.byType(MediaTabView)).left, inInclusiveRange(16, 32));
+              expect(find.byKey(const ValueKey('media.category.scrim')), findsNothing);
+            }
             expect(FocusManager.instance.primaryFocus, same(contentFocus));
 
             await press(tester, LogicalKeyboardKey.arrowUp);
@@ -2047,8 +2110,14 @@ void main() {
                 .focusNode!
                 .requestFocus();
             await settle(tester);
-            expect(focusLabel(), 'media.item.${kind.name}-action');
+            expect(
+              focusLabel(),
+              television
+                  ? 'media.${kind.name}.first'
+                  : 'media.item.${kind.name}-action',
+            );
             await press(tester, LogicalKeyboardKey.arrowLeft);
+            await settle(tester);
             expect(focusLabel(), 'media.category.comedy');
           }
 
@@ -2069,11 +2138,21 @@ void main() {
           ]);
           final featured = find.byKey(const ValueKey('media.featured.primary'));
           expect(featured, findsNothing);
+          expect(
+            find.byKey(const ValueKey('media.featured.banner')),
+            television ? findsOneWidget : findsNothing,
+          );
           if (!phone) {
-            expect(focusLabel(), 'media.category.comedy');
-            await press(tester, LogicalKeyboardKey.arrowRight);
+            if (television) {
+              await settle(tester);
+              expect(find.byType(MediaCategoryBar), findsNothing);
+            } else {
+              expect(focusLabel(), 'media.category.comedy');
+              await press(tester, LogicalKeyboardKey.arrowRight);
+            }
             expect(media.firstFocusNode!.hasFocus, isTrue);
             await press(tester, LogicalKeyboardKey.arrowLeft);
+            await settle(tester);
             expect(focusLabel(), 'media.category.comedy');
           }
 
@@ -2093,10 +2172,19 @@ void main() {
             'action',
             'comedy',
           ]);
-          expect(featured, findsOneWidget);
+          expect(featured, television ? findsNothing : findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('media.featured.banner')),
+            findsOneWidget,
+          );
           if (!phone) {
-            expect(focusLabel(), 'media.category.all');
-            await press(tester, LogicalKeyboardKey.arrowRight);
+            if (television) {
+              await settle(tester);
+              expect(find.byType(MediaCategoryBar), findsNothing);
+            } else {
+              expect(focusLabel(), 'media.category.all');
+              await press(tester, LogicalKeyboardKey.arrowRight);
+            }
             expect(media.firstFocusNode!.hasFocus, isTrue);
           }
           expect(tester.takeException(), isNull);
@@ -2319,6 +2407,12 @@ class _HomeMultiViewSource extends _BrowsingOnlySource {
   Future<List<Channel>> channels({String? categoryId}) async => const [
     Channel(id: 'launch-tv', name: 'Launch TV', categoryId: 'open-simulcasts'),
   ];
+}
+
+class _FavoritesSupporterAccess extends SupporterAccess {
+  @override
+  Future<bool> allows(SupporterFeature feature) async =>
+      feature == SupporterFeature.favorites;
 }
 
 class _MultiViewSupporterAccess extends SupporterAccess {

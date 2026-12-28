@@ -30,6 +30,10 @@ fun InfoPanel(
     modifier: Modifier = Modifier,
 ) {
     val rows = buildList {
+        state.sourceBadge()?.let { add(playerText("Source") to it) }
+        if (state.isTv) add(playerText("Date") to java.text.DateFormat.getDateInstance(
+            java.text.DateFormat.MEDIUM, PlayerStrings.locale,
+        ).format(java.util.Date()))
         if (state.videoWidth > 0 && state.videoHeight > 0) {
             add(playerText("Resolution") to "${state.videoWidth} × ${state.videoHeight}")
         }

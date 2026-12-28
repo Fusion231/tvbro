@@ -4,7 +4,8 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -52,7 +53,10 @@ class PlayerBackedEmbeddedControls implements EmbeddedControls {
   @override
   Future<void> setRate(double rate) => _player.setRate(rate);
   @override
-  Future<void> setAudioTrack(AudioTrack track) => _player.setAudioTrack(track);
+  Future<void> setAudioTrack(AudioTrack track) async {
+    if (state.track.audio.id != track.id) await _player.setAudioTrack(track);
+  }
+
   @override
   Future<void> setSubtitleTrack(SubtitleTrack track) =>
       _player.setSubtitleTrack(track);
@@ -1008,9 +1012,50 @@ class EmbeddedOverlayMetrics {
   );
 }
 
+/// Use playback steps instead of Slider's percentage-based keyboard shortcuts.
+Widget playerTimeline({
+  required FocusNode focusNode,
+  required ValueChanged<Duration> onSeekBy,
+  required Slider child,
+  bool skipTraversal = false,
+}) => Focus(
+  focusNode: focusNode,
+  canRequestFocus: child.onChanged != null || focusNode.hasFocus,
+  skipTraversal: skipTraversal,
+  descendantsAreFocusable: false,
+  onKeyEvent: (_, event) {
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    if (child.onChanged != null &&
+        (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      onSeekBy(
+        Duration(seconds: key == LogicalKeyboardKey.arrowLeft ? -10 : 10),
+      );
+    }
+    return KeyEventResult.handled;
+  },
+  child: Builder(
+    builder: (context) => DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Focus.of(context).hasFocus
+            ? Border.all(color: AppColors.accent, width: 2)
+            : null,
+      ),
+      child: child,
+    ),
+  ),
+);
+
 class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
   final _tvFocusScope = FocusScopeNode(debugLabel: 'TV player controls');
   final _tvPlayFocus = FocusNode(debugLabel: 'TV play pause');
+  final _timelineFocus = FocusNode(debugLabel: 'Player timeline');
+  final _audioFocus = FocusNode(debugLabel: 'TV audio tracks');
+  final _audioMenuController = MenuController();
   double? _dvrDragFraction;
   Timer? _hideTimer;
   Timer? _clockTimer;
@@ -1180,6 +1225,22 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
     };
     if (!activate && direction == null) return false;
     final focused = FocusManager.instance.primaryFocus;
+    if (direction == TraversalDirection.up &&
+        (_tvPlayFocus.hasPrimaryFocus ||
+            !_tvFocusScope.hasFocus ||
+            focused is FocusScopeNode) &&
+        _timelineFocus.context != null &&
+        _timelineFocus.canRequestFocus) {
+      _show(keep: true);
+      _timelineFocus.requestFocus();
+      return true;
+    }
+    if (_timelineFocus.hasPrimaryFocus &&
+        direction == TraversalDirection.down) {
+      _show(keep: true);
+      _tvPlayFocus.requestFocus();
+      return true;
+    }
     if (!_visible ||
         !_tvFocusScope.hasFocus ||
         focused is FocusScopeNode ||
@@ -1277,6 +1338,10 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
   /// The on-screen back arrow deliberately skips the ladder and exits outright
   /// — as it does on every other surface.
   bool handleBackPeel() {
+    if (_audioMenuController.isOpen) {
+      _audioMenuController.close();
+      return true;
+    }
     if (_quickListOpen) {
       widget.onQuickListCommand?.call(const ZapCommand(ZapCommandKind.back));
       return true;
@@ -1515,6 +1580,8 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
   @override
   void dispose() {
     _tvPlayFocus.dispose();
+    _timelineFocus.dispose();
+    _audioFocus.dispose();
     _tvFocusScope.dispose();
     _hideTimer?.cancel();
     _clockTimer?.cancel();
@@ -1975,16 +2042,26 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
                     tr('Episodes'),
                     () => unawaited(_openEpisodes()),
                   ),
-                if (widget.onOpenMultiView case final open? when !widget.isLive)
-                  _button(Icons.view_week_outlined, tr('MultiView'), open),
-                _button(Icons.settings_outlined, tr('Playback settings'), () {
-                  final openSettings = widget.onPlaybackSettings;
-                  if (openSettings != null) {
-                    openSettings();
-                  } else {
-                    unawaited(showPlaybackSettings());
-                  }
-                }),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.onOpenMultiView case final open?
+                        when !widget.isLive)
+                      _button(Icons.view_week_outlined, tr('MultiView'), open),
+                    _button(
+                      Icons.settings_outlined,
+                      tr('Playback settings'),
+                      () {
+                        final openSettings = widget.onPlaybackSettings;
+                        if (openSettings != null) {
+                          openSettings();
+                        } else {
+                          unawaited(showPlaybackSettings());
+                        }
+                      },
+                    ),
+                  ],
+                ),
                 // The iOS route is already fullscreen and media_kit's
                 // `toggleFullscreen` would push a second `Video` route above
                 // the one PlayerScreen owns — the native controller has no
@@ -2021,6 +2098,9 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
               final buttonSlot = math.max(_m.buttonWidth + 6, 48.0);
               final clusterWidth =
                   cluster.length * buttonSlot +
+                  (!widget.isLive && widget.onOpenMultiView != null
+                      ? buttonSlot
+                      : 0) +
                   textSlot(tr(widget.aspectLabel)) -
                   buttonSlot +
                   (_hasEpisodes ? textSlot(tr('Episodes')) - buttonSlot : 0) +
@@ -2162,8 +2242,9 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
     final maximum = duration.inMilliseconds > 0
         ? duration.inMilliseconds.toDouble()
         : 1.0;
-    return ExcludeFocus(
-      excluding: !widget.fullscreenToggle,
+    return playerTimeline(
+      focusNode: _timelineFocus,
+      onSeekBy: _seekBy,
       child: Slider(
         value: position.inMilliseconds.clamp(0, maximum.toInt()).toDouble(),
         max: maximum,
@@ -2234,8 +2315,12 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
           ],
         ),
         if (dvr.active)
-          ExcludeFocus(
-            excluding: !widget.fullscreenToggle,
+          playerTimeline(
+            focusNode: _timelineFocus,
+            onSeekBy: (delta) {
+              _show();
+              widget.onDvrSeek?.call(dvr.clamp(dvr.position + delta));
+            },
             child: Slider(
               key: const ValueKey('dvr-timeline'),
               value: _dvrDragFraction ?? dvr.fraction,
@@ -3174,25 +3259,65 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
   // `Icon.semanticLabel` merges into the enclosing button node instead — the
   // standard way to name an icon-only Material button, and it leaves the
   // button's own tap semantics (which open the menu) intact.
-  Widget _audioMenu() => PopupMenuButton<String>(
-    tooltip: tr('Audio track'),
-    icon: Icon(
-      Icons.audiotrack,
-      color: Colors.white,
-      semanticLabel: tr('Audio track'),
-    ),
-    onOpened: _onMenuOpened,
-    onCanceled: _onMenuClosed,
-    onSelected: (id) {
-      final track = _audioTracks().firstWhere((track) => track.id == id);
-      unawaited(widget.controls.setAudioTrack(track));
-      _onMenuClosed();
-    },
-    itemBuilder: (_) => [
-      for (final track in _audioTracks())
-        PopupMenuItem(value: track.id, child: Text(_audioLabel(track))),
-    ],
-  );
+  Widget _audioMenu() {
+    final tracks = _audioTracks();
+    final selected = widget.controls.state.track.audio.id;
+    if (!widget.fullscreenToggle) {
+      final index = tracks.indexWhere((track) => track.id == selected);
+      return MenuAnchor(
+        controller: _audioMenuController,
+        childFocusNode: _audioFocus,
+        onOpen: _onMenuOpened,
+        onClose: () {
+          _onMenuClosed();
+          if (_audioFocus.context != null) _audioFocus.requestFocus();
+        },
+        menuChildren: [
+          for (final (i, track) in tracks.indexed)
+            Shortcuts(
+              shortcuts: const {
+                SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+                SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              },
+              child: MenuItemButton(
+                autofocus: i == math.max(0, index),
+                onPressed: () =>
+                    unawaited(widget.controls.setAudioTrack(track)),
+                child: Text(_audioLabel(track)),
+              ),
+            ),
+        ],
+        builder: (_, controller, _) => _button(
+          Icons.audiotrack,
+          tr('Audio track'),
+          controller.open,
+          focusNode: _audioFocus,
+        ),
+      );
+    }
+    return PopupMenuButton<String>(
+      initialValue: selected,
+      tooltip: tr('Audio track'),
+      icon: Icon(
+        Icons.audiotrack,
+        color: Colors.white,
+        semanticLabel: tr('Audio track'),
+      ),
+      onOpened: _onMenuOpened,
+      onCanceled: _onMenuClosed,
+      onSelected: (id) {
+        final track = _audioTracks()
+            .where((track) => track.id == id)
+            .firstOrNull;
+        if (track != null) unawaited(widget.controls.setAudioTrack(track));
+        _onMenuClosed();
+      },
+      itemBuilder: (_) => [
+        for (final track in tracks)
+          PopupMenuItem(value: track.id, child: Text(_audioLabel(track))),
+      ],
+    );
+  }
 
   Widget _subtitleMenu() {
     // The full list (including the synthetic Auto/Off entries) — turning
@@ -3514,7 +3639,9 @@ class EmbeddedPlayerControlsState extends State<EmbeddedPlayerControls> {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               focusNode: focusNode,
-              focusColor: Colors.white24,
+              focusColor: widget.fullscreenToggle
+                  ? Colors.white24
+                  : AppColors.accent.withValues(alpha: 0.65),
               onTap: handle,
               child: child,
             ),

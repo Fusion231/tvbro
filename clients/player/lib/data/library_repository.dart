@@ -14,6 +14,7 @@ import 'diagnostics_log.dart';
 import 'epg_models.dart';
 import 'import_progress.dart';
 import 'load_token.dart';
+import 'mdblist_client.dart';
 import 'media_info.dart';
 import 'metadata_provider.dart';
 import 'net.dart'
@@ -48,6 +49,7 @@ class MediaLibrarySnapshot {
   final int loadedPages;
   final int totalPages;
   final int? nextCatalogOffset;
+  final Map<String?, int>? categoryCounts;
 
   const MediaLibrarySnapshot({
     required this.kind,
@@ -60,6 +62,7 @@ class MediaLibrarySnapshot {
     this.loadedPages = 1,
     this.totalPages = 1,
     this.nextCatalogOffset,
+    this.categoryCounts,
   });
 
   bool get hasMore => nextCatalogOffset != null || loadedPages < totalPages;
@@ -76,6 +79,7 @@ class MediaLibrarySnapshot {
         loadedPages: loadedPages,
         totalPages: totalPages,
         nextCatalogOffset: nextCatalogOffset,
+        categoryCounts: categoryCounts,
       );
 }
 
@@ -99,7 +103,9 @@ class LibraryRepository {
     ContentKind.series,
   ];
   final _catalogChanged = StreamController<ContentKind>.broadcast();
-  final Map<ContentKind, Future<void>> _catalogSyncs = {};
+  final _detailsProgress = StreamController<MediaItem>.broadcast();
+  Stream<MediaItem> get detailsProgress => _detailsProgress.stream;
+  final Map<ContentKind, Future<LibrarySnapshot?>> _catalogSyncs = {};
   final Map<ContentKind, LoadToken> _catalogTokens = {};
   final Set<ContentKind> _forcedCatalogSyncs = {};
   final Map<Object, Future<dynamic>> _sharedReads = {};
@@ -112,7 +118,6 @@ class LibraryRepository {
   int _m3uSeriesCacheGeneration = 0;
   final _m3uSeriesBackfill = ValueNotifier<M3uSeriesBackfillStatus?>(null);
   Object _implicitCatalogRefreshKey = Object();
-  LibrarySnapshot? _lastLiveCatalogSnapshot;
 
   Stream<ContentKind> get catalogChanged => _catalogChanged.stream;
   ValueListenable<M3uSeriesBackfillStatus?> get m3uSeriesBackfill =>
@@ -131,6 +136,8 @@ class LibraryRepository {
   static const _fallbackCategoryPages = 1;
   static const _fallbackCategoryLimit = 8;
   static const _browsePreviewSize = 64;
+  final _catalogCounts =
+      <ContentKind, ({DateTime stamp, Map<String?, int> counts})>{};
 
   LibraryRepository({
     required this.source,
@@ -337,22 +344,24 @@ class LibraryRepository {
     ContentKind kind, {
     bool forceRefresh = false,
     LoadToken? token,
-  }) => _synchronizeCatalogKind(kind, forceRefresh: forceRefresh, token: token);
+  }) async {
+    await _synchronizeCatalogKind(kind, forceRefresh: forceRefresh, token: token);
+  }
 
-  Future<void> _synchronizeCatalogKind(
+  Future<LibrarySnapshot?> _synchronizeCatalogKind(
     ContentKind kind, {
     bool forceRefresh = false,
     LoadToken? token,
   }) {
     if (source is M3uSource) {
-      return synchronizeCatalog(forceRefresh: forceRefresh);
+      return synchronizeCatalog(forceRefresh: forceRefresh).then((_) => null);
     }
     final pending = _catalogSyncs[kind];
     if (pending != null) {
       if ((forceRefresh && !_forcedCatalogSyncs.contains(kind)) ||
           _catalogTokens[kind]?.isCancelled == true) {
         return pending
-            .catchError((Object _) {})
+            .catchError((Object _) => null)
             .then(
               (_) => _synchronizeCatalogKind(
                 kind,
@@ -368,14 +377,14 @@ class LibraryRepository {
     final activeToken = token ?? LoadToken();
     _catalogTokens[kind] = activeToken;
     if (forceRefresh) _forcedCatalogSyncs.add(kind);
-    late final Future<void> operation;
+    late final Future<LibrarySnapshot?> operation;
     operation =
         (() async {
           final expectedCacheIdentity = await _cacheIdentityForCurrentCall();
           final last = await db.lastCatalogSynced(source.id, kind);
           if (!forceRefresh &&
               await _catalogKindDelay(kind, last) > Duration.zero) {
-            return;
+            return null;
           }
           if (activeToken.isCancelled) throw const LoadCancelledException();
           if (source is SharedCatalogSource) {
@@ -386,8 +395,10 @@ class LibraryRepository {
           } else if ((forceRefresh || last != null) && source is RefreshableSource) {
             (source as RefreshableSource).invalidate();
           }
+          // Keep the provider snapshot only for callers of this refresh.
+          LibrarySnapshot? live;
           if (kind == ContentKind.live) {
-            _lastLiveCatalogSnapshot = await _loadChannels(
+            live = await _loadChannels(
               forceRefresh: true,
               token: activeToken,
             );
@@ -411,6 +422,7 @@ class LibraryRepository {
           }
           await _ensureCacheIdentityCurrent(expectedCacheIdentity);
           if (!activeToken.isCancelled) _catalogChanged.add(kind);
+          return live;
         })().whenComplete(() {
           if (identical(_catalogSyncs[kind], operation)) {
             _catalogSyncs.remove(kind);
@@ -487,7 +499,7 @@ class LibraryRepository {
     if (forceRefresh) {
       // Share the same ordering as daily synchronization, so an older
       // background download cannot land after a manual refresh.
-      await _synchronizeCatalogKind(
+      final refreshed = await _synchronizeCatalogKind(
         ContentKind.live,
         forceRefresh: true,
         token: token,
@@ -496,7 +508,7 @@ class LibraryRepository {
       // generation guard discards it while the DB keeps the previous catalog.
       snapshot = source is M3uSource
           ? await _readM3uChannels(fromCache: false)
-          : _lastLiveCatalogSnapshot!;
+          : refreshed!;
     } else {
       snapshot = await _loadChannels(forceRefresh: false, token: token);
     }
@@ -532,9 +544,11 @@ class LibraryRepository {
 
   /// Check guide freshness without reloading the channel catalog. Returns once
   /// any due download is scheduled; [pendingEpgRefresh] observes its completion.
+  /// Home passes null to read the cached channels only when a refresh is due.
   Future<void> refreshEpg(
-    List<Channel> channels, {
+    List<Channel>? channels, {
     bool forceRefresh = false,
+    bool Function()? isCurrent,
   }) async {
     if (!forceRefresh && deferAutomaticEpg) {
       _pendingEpgRefresh = _activeEpgRefresh;
@@ -547,6 +561,10 @@ class LibraryRepository {
       _pendingEpgRefresh = _activeEpgRefresh;
     } else if (await _epgNeedsRefresh(forceRefresh) &&
         (forceRefresh || !deferAutomaticEpg)) {
+      if (channels == null) {
+        channels = await db.readChannels(source.id);
+        if (channels.isEmpty || isCurrent?.call() == false) return;
+      }
       unawaited(
         _scheduleEpgRefresh(
           channels,
@@ -1068,6 +1086,12 @@ class LibraryRepository {
     final generation = parent != null && source is M3uSource
         ? _m3uSeriesCacheGeneration
         : null;
+    // Neither public provider implements seasonMetadata or episodeMetadata.
+    if (parent != null && metadataProviders.every(
+      (provider) => provider is TvmazeClient || provider is WikimediaClient,
+    )) {
+      enrichChildren = false;
+    }
     return _shareRead(
       (
         'media',
@@ -1092,12 +1116,24 @@ class LibraryRepository {
     );
   }
 
+  Future<MediaLibrarySnapshot> loadFavoriteMedia(
+    ContentKind kind, {
+    bool forceRefresh = false,
+  }) => _loadMedia(
+    kind,
+    favoritesOnly: true,
+    forceRefresh: forceRefresh,
+    enrichChildren: false,
+    token: loadToken,
+  );
+
   Future<MediaLibrarySnapshot> _loadMedia(
     ContentKind kind, {
     String? categoryId,
     MediaItem? parent,
     required bool forceRefresh,
     required bool enrichChildren,
+    bool favoritesOnly = false,
     LoadToken? token,
     void Function(MediaLibrarySnapshot)? onCachedPreview,
   }) async {
@@ -1140,7 +1176,11 @@ class LibraryRepository {
           onCachedPreview: onCachedPreview,
         );
       }
-      final items = await _readMergedMediaItems(kind, categoryId: categoryId);
+      final items = favoritesOnly
+          ? await mergeCachedMediaMetadata(
+              await db.readFavoriteMediaItems(source.id, kind),
+            )
+          : await _readMergedMediaItems(kind, categoryId: categoryId);
       await _ensureCacheIdentityCurrent(expectedCacheIdentity);
       return MediaLibrarySnapshot(
         kind: kind,
@@ -1448,9 +1488,22 @@ class LibraryRepository {
       limit: _browsePreviewSize + 1,
       offset: offset,
     );
+    final more = page.length > _browsePreviewSize;
+    Map<String?, int>? counts;
+    if (more && syncedAt != null) {
+      final cached = _catalogCounts[kind];
+      if (cached != null && cached.stamp == syncedAt) {
+        counts = cached.counts;
+      } else {
+        counts = await _shareRead<Map<String?, int>>(
+          ('catalogCounts', kind, syncedAt),
+          () => db.mediaCategoryCounts(source.id, kind),
+        );
+        _catalogCounts[kind] = (stamp: syncedAt, counts: counts);
+      }
+    }
     await _ensureCacheIdentityCurrent(expectedCacheIdentity);
     if (token?.isCancelled == true) throw const LoadCancelledException();
-    final more = page.length > _browsePreviewSize;
     final batch = more ? page.sublist(0, _browsePreviewSize) : page;
     final number = (previous?.loadedPages ?? 0) + 1;
     final snapshot = MediaLibrarySnapshot(
@@ -1463,6 +1516,7 @@ class LibraryRepository {
       loadedPages: number,
       totalPages: number,
       nextCatalogOffset: more ? offset + batch.length : null,
+      categoryCounts: counts,
     );
     if (more && fromCache) onCachedPreview?.call(snapshot);
     final merged = await mergeCachedMediaMetadata(batch);
@@ -1743,7 +1797,7 @@ class LibraryRepository {
     },
   );
 
-  /// Returns the provider result before the optional metadata lookup and write.
+  /// Returns provider data before the optional external metadata lookup.
   Future<({MediaItem item, Future<MediaItem> Function() enrich})>
   prepareMediaDetails(MediaItem item) => _shareRead(
     ('providerDetails', item.kind, item.id),
@@ -1809,18 +1863,22 @@ class LibraryRepository {
       expectedCacheIdentity: expectedCacheIdentity,
     );
 
+    // Movie tiles only need the provider result. Share the write with a concurrent focus.
+    final cacheMovie = fetchedProviderDetails && item.kind == ContentKind.movie;
+    if (cacheMovie) await persist(details);
     return (
       item: details,
       enrich: () =>
           _shareRead(('detailsEnrichment', item.kind, item.id), () async {
             // A second open can reuse provider details during a slow lookup.
             final cacheProviderDetails = fetchedProviderDetails;
-            if (cacheProviderDetails) await persist(details);
+            if (cacheProviderDetails && !cacheMovie) await persist(details);
             final merged = await _applyExternalMetadata(
               details,
               action: 'details',
               includeDetails: true,
             );
+            if (!identical(details, merged)) _detailsProgress.add(merged);
             if (!cacheProviderDetails || !identical(details, merged)) {
               await persist(merged);
             }
@@ -1848,8 +1906,10 @@ class LibraryRepository {
     if (items.isEmpty) return items;
     final expectedCacheIdentity = await _cacheIdentityForCurrentCall();
     var out = [...items];
-    for (final provider in metadataProviders) {
-      if (provider.provider == WikimediaClient.providerName) continue;
+    for (final provider in [
+      ...metadataProviders.where((p) => p.provider != WikimediaClient.providerName),
+      ...metadataProviders.where((p) => p.provider == WikimediaClient.providerName),
+    ]) {
       final metadata = await db.readExternalMetadataForItems(
         source.id,
         out,
@@ -1858,7 +1918,9 @@ class LibraryRepository {
       if (metadata.isEmpty) continue;
       out = [
         for (final item in out)
-          if (metadata[item.id] case final itemMetadata?)
+          if (metadata[item.id] case final itemMetadata?
+              when (provider is! WikimediaClient || provider.matchesCache(item, itemMetadata)) &&
+                  (provider is! MdblistClient || provider.matchesCache(item, itemMetadata)))
             _mergeMetadata(
               item,
               itemMetadata,
@@ -2048,7 +2110,7 @@ class LibraryRepository {
       final fillsGaps = includeDetails && visualMatched && !provider.ratingsOnly;
       final needsMore = !fillsGaps || _needsDetailsFields(out);
       final cached = await cachedExternalMetadata(out, provider.provider);
-      if (cached != null) {
+      if (cached != null && (provider is! MdblistClient || provider.matchesCache(out, cached))) {
         _logMetadata(
           '$action cache hit ${provider.provider} ${out.kind.name}:${out.id} -> ${cached.providerKey}',
         );
@@ -2061,7 +2123,8 @@ class LibraryRepository {
         final needsDetails =
             includeDetails && needsMore &&
             (out.kind == ContentKind.movie || out.kind == ContentKind.series) &&
-            (((provider.provider == 'tmdb' || provider.provider == 'tvmaze') &&
+            ((provider is TvmazeClient && cached.payload['images_checked'] != true) ||
+                ((provider.provider == 'tmdb' || provider.provider == 'tvmaze') &&
                     cached.payload['credits'] is! Map) ||
                 (provider.provider == 'tvdb' &&
                     out.kind == ContentKind.movie &&
@@ -2070,16 +2133,15 @@ class LibraryRepository {
       }
       if (!needsMore) continue;
       try {
-        final metadata = includeDetails
-            ? await _searchDetailsMetadata(out, provider)
-            : await provider.search(out);
+        final metadata = await _searchDetailsMetadata(
+          out, provider, preview: !includeDetails,
+        );
         if (metadata == null) {
           _logMetadata(
             '$action no match ${provider.provider} ${out.kind.name}:${out.id} title=${out.title}',
           );
           continue;
         }
-        await cacheExternalMetadata(out, metadata);
         _logMetadata(
           '$action matched ${provider.provider} ${out.kind.name}:${out.id} -> ${metadata.providerKey}',
         );
@@ -2112,33 +2174,202 @@ class LibraryRepository {
 
   Future<ExternalMetadata?> _searchDetailsMetadata(
     MediaItem item,
+    MetadataProvider provider, {
+    bool preview = false,
+    ExternalMetadata? cachedPreview,
+  }) {
+    final key = (provider, item.kind, item.id);
+    final partial = provider is TvmazeClient || provider is WikimediaClient;
+    final full = _sharedReads[(key, false)];
+    if (full != null) return full as Future<ExternalMetadata?>;
+    return _shareRead((key, preview && partial), () async {
+      final pending = _sharedReads[(key, true)];
+      if (!preview && pending != null) {
+        final match = await pending as ExternalMetadata?;
+        if (match != null && provider is TvmazeClient) {
+          item = _mergeMetadata(item, match);
+        } else if (provider is WikimediaClient) {
+          cachedPreview = match;
+        }
+      }
+      return _lookupMetadata(item, provider, preview && partial, cachedPreview);
+    });
+  }
+
+  Future<ExternalMetadata?> _lookupMetadata(
+    MediaItem item,
     MetadataProvider provider,
+    bool preview,
+    ExternalMetadata? cachedPreview,
   ) async {
     // Keep an unsuccessful lookup separate from the provider's valid payload.
-    final missProvider = '${provider.provider}:details-miss';
-    final identity = jsonEncode([item.title, item.year, item.providerId]);
+    final missProvider = preview && provider is WikimediaClient
+        ? 'wikimedia:preview-miss'
+        : '${provider.provider}:details-miss';
+    final identity = provider is WikimediaClient
+        ? provider.matchIdentity(item)
+        : jsonEncode([item.title, item.year, item.providerId]);
     final miss = await cachedExternalMetadata(item, missProvider);
     if (miss != null && miss.providerKey == identity &&
         _now().difference(miss.refreshedAt) < const Duration(hours: 24)) {
       return null;
     }
-    final metadata = await provider.search(item);
+    Future<ExternalMetadata?> search(MediaItem target) => switch (provider) {
+      TvmazeClient client when preview => client.searchPreview(target),
+      WikimediaClient client when preview => client.searchPreview(target),
+      WikimediaClient client => client.search(
+        target,
+        cachedPreview: cachedPreview,
+        onSynopsis: (synopsis) {
+          if (_detailsProgress.hasListener) {
+            _detailsProgress.add(_mergeMetadata(target, synopsis));
+          }
+        },
+      ),
+      _ => provider.search(target),
+    };
+    var metadata = await search(item);
+    if (metadata == null && provider is TvmazeClient && item.kind == ContentKind.series) {
+      final wiki = metadataProviders.whereType<WikimediaClient>().firstOrNull;
+      final id = await wiki?.tvmazeId(item);
+      if (id != null) {
+        metadata = await search(item.copyWith(extra: {...item.extra, 'tvmaze_id': id}));
+      }
+    }
     if (metadata == null) {
       await cacheExternalMetadata(item, ExternalMetadata(
         provider: missProvider,
         providerKey: identity,
         refreshedAt: _now(),
       ));
+    } else {
+      await cacheExternalMetadata(item, metadata);
     }
     return metadata;
   }
 
-  Future<MediaItem> _fillDetailsFromWikimedia(MediaItem item) async {
+  // The home screen and the grid can request overlapping rows during navigation.
+  Future<List<MediaItem>> previewMediaBatch(
+    List<MediaItem> items, {
+    bool Function(MediaItem)? allowed,
+  }) async {
+    if (items.isEmpty || metadataProviders.isEmpty) return items;
+    final kind = items.first.kind;
+    if (kind != ContentKind.movie && kind != ContentKind.series) return items;
+    final key = ('previewBatch', kind);
+    final pending = _sharedReads[key];
+    if (pending != null) {
+      await pending;
+      return previewMediaBatch(items, allowed: allowed);
+    }
+    return _shareRead(key, () async {
+      final expected = await _cacheIdentityForCurrentCall();
+      final batch = items.where((item) => item.kind == kind && safeMetadataTitle(item.title))
+          .take(8).toList();
+      final merged = await mergeCachedMediaMetadata(batch);
+      final rows = {for (final item in merged) item.id: item};
+      for (final provider in metadataProviders) {
+        if (provider is! MdblistClient && provider is! WikimediaClient) continue;
+        final name = provider.provider;
+        final previous = await db.readExternalMetadataForItems(source.id, merged, name);
+        final misses = await db.readExternalMetadataForItems(source.id, merged, '$name:batch-miss');
+        String identity(MediaItem item) => provider is WikimediaClient
+            ? provider.matchIdentity(item)
+            : jsonEncode([item.title, item.year, item.providerId, item.extra['imdb_id'], item.extra['tmdb_id']]);
+        final targets = rows.values.where((item) {
+          if (!(allowed?.call(item) ?? true)) return false;
+          final cached = previous[item.id];
+          if (cached != null) {
+            if (provider is MdblistClient && provider.matchesCache(item, cached)) return false;
+            // Merging a cached year changes the identity of the displayed tile.
+            final metadata = item.extra['metadata'];
+            final wiki = metadata is Map ? metadata['wikimedia'] : null;
+            if (provider is WikimediaClient && (provider.matchesCache(item, cached) ||
+                (wiki is Map && wiki['match_identity'] == cached.payload['match_identity']))) {
+              final ttl = WikimediaClient.needsMetadata(item)
+                  ? const Duration(days: 1) : const Duration(days: 7);
+              if (cached.payload['film_credits_checked'] == true ||
+                  _now().difference(cached.refreshedAt) < ttl) {
+                return false;
+              }
+            }
+          }
+          final miss = misses[item.id];
+          return miss == null || _now().difference(miss.refreshedAt) >= const Duration(days: 1) ||
+              miss.providerKey != identity(item);
+        }).toList();
+        if (targets.length < 2) continue;
+        try {
+          final results = provider is WikimediaClient
+              ? await provider.previewBatch(targets)
+              : await (provider as MdblistClient).previewBatch(targets);
+          await _ensureCacheIdentityCurrent(expected);
+          // Focused details can finish while the batch is in flight.
+          final latest = await db.readExternalMetadataForItems(source.id, targets, name);
+          for (final item in targets) {
+            if (!results.containsKey(item.id)) continue;
+            final before = previous[item.id], after = latest[item.id];
+            if (after?.refreshedAt != before?.refreshedAt ||
+                after?.providerKey != before?.providerKey) {
+              continue;
+            }
+            final result = results[item.id];
+            await db.cacheExternalMetadata(
+              source.id, item,
+              result ?? ExternalMetadata(
+                provider: '$name:batch-miss', providerKey: identity(item), refreshedAt: _now(),
+              ),
+              expectedCacheIdentity: expected,
+            );
+            if (result != null) {
+              rows[item.id] = _mergeMetadata(item, result, ratingsOnly: provider.ratingsOnly);
+            }
+          }
+        } on LoadCancelledException {
+          rethrow;
+        } catch (error) {
+          _logMetadata('Batch unavailable $name: ${error.runtimeType}');
+        }
+      }
+      return [for (final item in items) item.kind == kind ? rows[item.id] ?? item : item];
+    });
+  }
+
+  // Browsing writes only external_metadata. A slow tile must never replace a
+  // newer catalog row or a full episode tree saved while the request ran.
+  Future<MediaItem> browseMediaItem(MediaItem item, {bool supplement = false}) async {
+    if (!safeMetadataTitle(item.title) || !_supportsMetadata(item)) return item;
+    if (supplement) return _fillDetailsFromWikimedia(item, preview: true);
+    final metadata = item.extra['metadata'];
+    if (item.kind == ContentKind.series && metadata is Map &&
+        metadata['tvmaze'] is Map && metadataProviders.first is TvmazeClient) {
+      return item;
+    }
+    final result = await _applyExternalMetadata(item, action: 'prefetch');
+    return item.kind == ContentKind.movie
+        ? _fillDetailsFromWikimedia(result, preview: true)
+        : result;
+  }
+
+  Future<MediaItem> _fillDetailsFromWikimedia(MediaItem item, {bool preview = false}) async {
     if (!WikimediaClient.needsMetadata(item)) return item;
     final provider = metadataProviders
         .where((provider) => provider.provider == WikimediaClient.providerName)
         .firstOrNull;
-    if (provider == null) return item;
+    if (provider == null || (preview && provider is! WikimediaClient)) return item;
+    if (preview) {
+      final existing = item.extra['metadata'];
+      if (existing is Map && existing['wikimedia'] is Map) return item;
+      final localized = provider is WikimediaClient && provider.language == 'pl';
+      if (!WikimediaClient.isMissing(item.poster) &&
+          !WikimediaClient.isMissing(item.year) &&
+          !WikimediaClient.isMissing(item.description) &&
+          !(localized && WikimediaClient.needsSynopsis(item)) &&
+          (item.rating ?? 0) > 0) {
+        final info = MediaInfo.fromItem(item);
+        if (info.durationSeconds != null && info.genres.isNotEmpty) return item;
+      }
+    }
     var fallback = item;
     try {
       final cached = await cachedExternalMetadata(item, provider.provider);
@@ -2148,16 +2379,19 @@ class LibraryRepository {
         final ttl = WikimediaClient.needsMetadata(fallback)
             ? const Duration(days: 1)
             : const Duration(days: 7);
-        if ((item.kind == ContentKind.series ||
-                cached.payload['film_credits_checked'] == true) &&
-            DateTime.now().difference(cached.refreshedAt) < ttl) {
+        if ((preview || item.kind == ContentKind.series || cached.payload['film_credits_checked'] == true) &&
+            _now().difference(cached.refreshedAt) < ttl) {
           return fallback;
         }
       }
-      final metadata = await _searchDetailsMetadata(item, provider);
+      final metadata = await _searchDetailsMetadata(
+        item, provider, preview: preview,
+        cachedPreview: cached != null && cached.payload['film_credits_checked'] != true &&
+                _now().difference(cached.refreshedAt) < const Duration(days: 1)
+            ? cached
+            : null,
+      );
       if (metadata == null) return fallback;
-      // Store the fallback separately so provider details can replace it.
-      await cacheExternalMetadata(item, metadata);
       return _mergeMetadata(item, metadata);
     } catch (error) {
       _logMetadata('Wikimedia lookup failed ${item.kind.name}:${item.id}: $error');
@@ -2180,18 +2414,28 @@ class LibraryRepository {
       final needsPoster = WikimediaClient.isMissing(item.poster);
       final info = MediaInfo.fromItem(item);
       final payload = {...metadata.payload};
-      if (!needsDescription) payload.remove('wikipedia_url');
-      if (!needsPoster) {
+      final previous = existingMetadata is Map ? existingMetadata[metadata.provider] : null;
+      final needsRating = (item.rating ?? 0) <= 0;
+      if (!needsRating && (previous is! Map || item.rating != metadata.rating)) {
+        payload.remove('rating_source');
+        payload.remove('rating_date');
+      }
+      if (!needsDescription && (previous is! Map || item.description != metadata.overview)) {
+        payload.remove('wikipedia_url');
+      }
+      if (!needsPoster && (previous is! Map || item.poster != metadata.poster)) {
         payload.removeWhere((key, _) => key.startsWith('commons_'));
       }
-      if (info.durationSeconds != null) payload.remove('runtime');
-      if (info.releaseDate != null) payload.remove('release_date');
-      if (info.cast.isNotEmpty) payload.remove('cast');
-      if (info.directors.isNotEmpty) payload.remove('director');
-      if (info.genres.isNotEmpty) payload.remove('genres');
+      bool supplied(String field) => previous is! Map || previous[field] == null;
+      if (info.durationSeconds != null && supplied('runtime')) payload.remove('runtime');
+      if (info.releaseDate != null && supplied('release_date')) payload.remove('release_date');
+      if (info.cast.isNotEmpty && supplied('cast')) payload.remove('cast');
+      if (info.directors.isNotEmpty && supplied('director')) payload.remove('director');
+      if (info.genres.isNotEmpty && supplied('genres')) payload.remove('genres');
       return item.copyWith(
         poster: needsPoster ? metadata.poster : null,
         description: needsDescription ? metadata.overview : null,
+        rating: needsRating ? metadata.rating : null,
         year: WikimediaClient.isMissing(item.year) ? metadata.year : null,
         extra: {
           ...item.extra,
@@ -2207,6 +2451,7 @@ class LibraryRepository {
         metadataProviders.any(
           (provider) => !provider.ratingsOnly &&
               provider.provider != 'tvmaze' &&
+              provider.provider != WikimediaClient.providerName &&
               existingMetadata[provider.provider] is Map,
         ));
     final providerTitle =
@@ -2258,6 +2503,8 @@ class LibraryRepository {
       extra: {
         ...item.extra,
         'providerTitle': providerTitle,
+        if (item.poster != null && metadata.poster != null && item.poster != metadata.poster)
+          'providerPoster': item.extra['providerPoster'] ?? item.poster,
         'metadata': {
           if (existingMetadata is Map) ...existingMetadata,
           metadata.provider: metadata.payload,
@@ -2496,10 +2743,7 @@ class LibraryRepository {
       while (nextTarget < targets.length) {
         final index = targets[nextTarget++];
         try {
-          out[index] = await _applyExternalMetadata(
-            out[index],
-            action: 'prefetch',
-          );
+          out[index] = await browseMediaItem(out[index]);
         } catch (error) {
           // _applyExternalMetadata already swallows per-provider (network)
           // failures internally; this is a defensive backstop (e.g. a local
@@ -2521,7 +2765,10 @@ class LibraryRepository {
     // poster refresh into thousands of JSON conversions and SQLite writes.
     await db.updateMediaDisplayFields(source.id, [
       for (final index in targets)
-        if (!identical(out[index], items[index])) out[index],
+        if (!identical(out[index], items[index]) &&
+            !(out[index].extra['metadata'] is Map &&
+                out[index].extra['metadata']['wikimedia'] != null))
+          out[index],
     ], expectedCacheIdentity: expectedCacheIdentity);
     await _ensureCacheIdentityCurrent(expectedCacheIdentity);
     // Bounded outcome summary. Per-item lines already exist, but they don't
@@ -2544,21 +2791,25 @@ class LibraryRepository {
     String? categoryId,
     int? limit,
     int offset = 0,
+    String? afterId,
+    bool Function()? isCancelled,
   }) async {
     if (query.trim().isEmpty) return const [];
     if (await db.lastCatalogSynced(source.id, kind) == null) {
       await synchronizeMediaCatalog(kind);
     }
-    return mergeCachedMediaMetadata(
-      await db.searchMediaItems(
-        source.id,
-        kind,
-        query,
-        categoryId: categoryId,
-        limit: limit,
-        offset: offset,
-      ),
+    final items = await db.searchMediaItems(
+      source.id,
+      kind,
+      query,
+      categoryId: categoryId,
+      limit: limit,
+      offset: offset,
+      afterId: afterId,
+      isCancelled: isCancelled,
     );
+    if (isCancelled?.call() == true) throw const LoadCancelledException();
+    return mergeCachedMediaMetadata(items);
   }
 
   /// Reveal point — see [resolve].

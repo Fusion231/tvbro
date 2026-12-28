@@ -47,6 +47,8 @@ class _GuideRepo implements LibraryRepository {
     String? categoryId,
     int? limit,
     int offset = 0,
+    String? afterId,
+    bool Function()? isCancelled,
   }) async {
     mediaCalls.add((kind, query));
     return [];

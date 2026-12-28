@@ -26,6 +26,7 @@ import 'player/playback_backend.dart';
 import 'screens/language_selection_screen.dart';
 import 'screens/profile_pick_screen.dart';
 import 'theme.dart';
+import 'widgets/launch_intro.dart';
 
 /// Decoded-image cache ceiling applied on Android (phone and TV).
 ///
@@ -43,11 +44,11 @@ const int kAndroidImageCacheBytes = 32 << 20;
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  runApp(const LaunchIntro());
   if (defaultTargetPlatform == TargetPlatform.android) {
     PaintingBinding.instance.imageCache.maximumSizeBytes =
         kAndroidImageCacheBytes;
     // Let Android focus the window before a database migration can delay startup.
-    runApp(const ColoredBox(color: AppColors.ink));
     await binding.waitUntilFirstFrameRasterized;
   }
   PlaybackBackend.initialize();
@@ -78,7 +79,7 @@ Future<void> main() async {
   DvrScheduler.instance.configureResolver(
     (schedule) => resolveScheduledRecording(schedule, db: db, store: store),
   );
-  runApp(IptvApp(db: db, store: store));
+  runApp(LaunchIntro(child: IptvApp(db: db, store: store)));
   // Recovery walks saved media on disk. The initial library frame does not
   // depend on it; starting after that frame keeps a large recording library
   // from delaying every app launch. DVR entry points await the same shared

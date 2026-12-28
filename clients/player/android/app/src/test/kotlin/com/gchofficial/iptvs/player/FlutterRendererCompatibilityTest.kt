@@ -9,7 +9,7 @@ class FlutterRendererCompatibilityTest {
     @Test
     fun `TCL Smart TV Pro uses SurfaceControl only on the tested chipset`() {
         val args = FlutterShellArgs(arrayOf("--trace-startup"))
-        args.applyFlutterRendererCompatibility("TCL", "Smart TV Pro", "MT9689")
+        args.applyFlutterRendererCompatibility("TCL", "Smart TV Pro", "MT9689", "TCL", "other")
 
         assertEquals(
             setOf("--trace-startup", FlutterShellArgs.ARG_ENABLE_HCPP_AND_SURFACE_CONTROL),
@@ -26,9 +26,22 @@ class FlutterRendererCompatibilityTest {
         )) {
             val args = FlutterShellArgs(arrayOf(FlutterShellArgs.ARG_ENABLE_IMPELLER, "--trace-startup"))
 
-            args.applyFlutterRendererCompatibility(manufacturer, model, soc)
+            args.applyFlutterRendererCompatibility(manufacturer, model, soc, manufacturer, "other")
 
             assertEquals(setOf(FlutterShellArgs.ARG_DISABLE_IMPELLER, "--trace-startup"), args.toArray().toSet())
+        }
+    }
+
+    @Test
+    fun `only the affected Broadcom boxes bypass the crashing Vulkan compiler`() {
+        for ((brand, device) in listOf("Orange" to "KSTB7259", "TELUS" to "SER2024TLU")) {
+            val args = FlutterShellArgs(arrayOf(FlutterShellArgs.ARG_ENABLE_IMPELLER))
+            args.applyFlutterRendererCompatibility("OEM", "TV", null, brand, device)
+            assertEquals(setOf(FlutterShellArgs.ARG_DISABLE_IMPELLER), args.toArray().toSet())
+
+            val other = FlutterShellArgs(emptyArray<String>())
+            other.applyFlutterRendererCompatibility("OEM", "TV", null, brand, "${device}Pro")
+            assertEquals(emptySet<String>(), other.toArray().toSet())
         }
     }
 
@@ -44,7 +57,7 @@ class FlutterRendererCompatibilityTest {
         )) {
             val args = FlutterShellArgs(arrayOf(FlutterShellArgs.ARG_ENABLE_IMPELLER))
 
-            args.applyFlutterRendererCompatibility(manufacturer, model, soc)
+            args.applyFlutterRendererCompatibility(manufacturer, model, soc, manufacturer, "other")
 
             assertEquals(setOf(FlutterShellArgs.ARG_ENABLE_IMPELLER), args.toArray().toSet())
         }

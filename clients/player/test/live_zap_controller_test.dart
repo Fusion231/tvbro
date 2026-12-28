@@ -207,7 +207,14 @@ void main() {
         expect(catalog.resolved, isEmpty);
         await tester.pump(const Duration(milliseconds: 1));
         expect(catalog.resolved, ['src/c']);
-        expect(surface.events, ['stop', 'changed c', 'play c']);
+        expect(surface.events, ['stop', 'play c', 'changed c']);
+
+        controller.channelDown();
+        final singleDelay = kind == SourceKind.stalker ? 600 : 200;
+        await tester.pump(Duration(milliseconds: singleDelay - 1));
+        expect(catalog.resolved, ['src/c']);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(catalog.resolved, ['src/c', 'src/b']);
       },
     );
   }
@@ -306,7 +313,7 @@ void main() {
 
       await Future<void>.delayed(_past);
       expect(controller.playing.channelId, 'b');
-      expect(surface.events, ['stop', 'changed b', 'play b']);
+      expect(surface.events, ['stop', 'play b', 'changed b']);
     });
 
     test('a held key costs one resolve, not one per channel passed', () async {
@@ -322,7 +329,7 @@ void main() {
       await Future<void>.delayed(_past);
 
       expect(catalog.resolved, ['src/c']);
-      expect(surface.events, ['stop', 'changed c', 'play c']);
+      expect(surface.events, ['stop', 'play c', 'changed c']);
       expect(controller.zapCount, 1);
     });
 
@@ -443,12 +450,10 @@ void main() {
         'resolve b',
         'open b',
         'stop',
-        'resolve a',
-        'play a',
-        'stop',
         'resolve c',
         'play c',
       ]);
+      expect(controller.message, isNull);
       expect(controller.current.channelId, 'c');
       expect(controller.playing.channelId, 'c');
     });
@@ -815,6 +820,135 @@ void main() {
       expect(catalog.resolved, ['src/b']);
     });
 
+    for (final failB in [false, true]) {
+      testWidgets('a late B result never plays or records B (error=$failB)', (
+        tester,
+      ) async {
+        final gate = Completer<void>();
+        final catalog = _FakeCatalog(failFor: failB ? {'b'} : {})
+          ..resolveGate = gate;
+        final controller = _controller(catalog: catalog);
+        addTearDown(controller.dispose);
+        final surface = _Surface()..attach(controller);
+        controller.channelUp();
+        await tester.pump(_settle);
+        controller.channelUp();
+        await tester.pump(_settle);
+        expect(catalog.resolved, ['src/b']);
+        gate.complete();
+        await tester.pump();
+        expect(controller.playing.channelId, 'c');
+        expect(surface.events, ['stop', 'play c', 'changed c']);
+        expect(controller.message, isNull);
+        expect(controller.zapCount, 1);
+      });
+    }
+
+    testWidgets('a new choice during stop skips the stale lookup', (
+      tester,
+    ) async {
+      final stopped = Completer<void>();
+      final catalog = _FakeCatalog();
+      final controller = _controller(catalog: catalog);
+      addTearDown(controller.dispose);
+      final surface = _Surface()..attach(controller);
+      controller.onStopCurrent = () => stopped.future;
+      controller.channelUp();
+      await tester.pump(_settle);
+      controller.channelUp();
+      stopped.complete();
+      await tester.pump();
+      expect(catalog.resolved, isEmpty);
+      await tester.pump(_settle);
+      expect(catalog.resolved, ['src/c']);
+      expect(surface.events, ['play c', 'changed c']);
+    });
+
+    testWidgets('a return to stopped A during B lookup restores A once', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final catalog = _FakeCatalog()..resolveGate = gate;
+      final controller = _controller(catalog: catalog);
+      addTearDown(controller.dispose);
+      final surface = _Surface()..attach(controller);
+      controller.channelUp();
+      await tester.pump(_settle);
+      controller.channelDown();
+      gate.complete();
+      await tester.pump();
+      await tester.pump(_settle);
+      expect(catalog.resolved, ['src/b', 'src/a']);
+      expect(surface.events, ['stop', 'play a']);
+      expect(controller.zapped, isFalse);
+    });
+
+    testWidgets('after a failed restore a later zap stops any recovered stream', (
+      tester,
+    ) async {
+      final catalog = _FakeCatalog(failFor: {'a', 'b'});
+      final controller = _controller(catalog: catalog);
+      addTearDown(controller.dispose);
+      final surface = _Surface()..attach(controller);
+      controller.channelUp();
+      await tester.pump(_settle);
+      expect(catalog.resolved, ['src/b', 'src/a']);
+      controller.channelDown();
+      await tester.pump(_settle);
+      expect(surface.events, ['stop', 'stop', 'play c', 'changed c']);
+    });
+
+    testWidgets('a newer choice supersedes an in-flight restore', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final catalog = _FakeCatalog();
+      final controller = _controller(catalog: catalog);
+      addTearDown(controller.dispose);
+      final played = <String>[];
+      controller.onPlay = (_, entry) async {
+        if (entry.channelId == 'b') {
+          catalog.resolveGate = gate;
+          throw StateError('failed to open B');
+        }
+        played.add(entry.channelId);
+      };
+      controller.channelUp();
+      await tester.pump(_settle);
+      expect(catalog.resolved, ['src/b', 'src/a']);
+      controller.channelDown();
+      await tester.pump(_settle);
+      gate.complete();
+      await tester.pump();
+      expect(played, ['c']);
+    });
+
+    testWidgets('a choice in a new category supersedes the same row number', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final catalog = _FakeCatalog()..resolveGate = gate;
+      catalog.channelsByCategory['other'] = zapEntriesOf(
+        [_channel('a'), _channel('c')],
+        config: _config('src'),
+        sourceName: 'src',
+      );
+      final controller = _controller(catalog: catalog);
+      addTearDown(controller.dispose);
+      final surface = _Surface()..attach(controller);
+      controller.channelUp();
+      await tester.pump(_settle);
+      await controller.applyQuickListCategory(
+        const ZapCategoryRow(id: 'other', title: 'Other'),
+      );
+      controller.channelUp();
+      await tester.pump(_settle);
+      gate.complete();
+      await tester.pump();
+      expect(surface.events, ['stop', 'play c', 'changed c']);
+      expect(controller.rangeCategoryId, 'other');
+    });
+
     test('two settles never overlap; the later cursor wins', () async {
       final catalog = _FakeCatalog();
       final controller = _controller(catalog: catalog);
@@ -1124,7 +1258,7 @@ void main() {
       expect(controller.quickListOpen, isFalse);
       await Future<void>.delayed(_past);
       expect(controller.playing.channelId, 'c');
-      expect(surface.events, ['stop', 'changed c', 'play c']);
+      expect(surface.events, ['stop', 'play c', 'changed c']);
     });
 
     test('opens on the channels mode, cursor on the playing channel', () {
@@ -1181,7 +1315,7 @@ void main() {
       expect(controller.quickListOpen, isFalse, reason: 'closes on activate');
       await Future<void>.delayed(_past);
       expect(controller.playing.channelId, 'c');
-      expect(surface.events, ['stop', 'changed c', 'play c']);
+      expect(surface.events, ['stop', 'play c', 'changed c']);
     });
 
     test('Back climbs the stack one rung per press, then closes', () async {
@@ -1454,7 +1588,7 @@ void main() {
       scheduled.activateQuickList();
       await Future<void>.delayed(_past);
       expect(scheduled.playing.channelId, 'b');
-      expect(events.events, ['stop', 'changed b', 'play b']);
+      expect(events.events, ['stop', 'play b', 'changed b']);
       expect(scheduled.pendingCatchup, isNull);
     });
   });

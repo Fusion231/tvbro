@@ -1,12 +1,12 @@
 package com.gchofficial.iptvs.player
 
 /**
- * Bounded feedback policy for Auto buffering on Android.
+ * Bounded feedback policy for Auto and live Large buffering on Android.
  *
  * It reacts to playback stalls and observed buffered media only. It does not
  * estimate bandwidth or choose a video rendition. One confirmed stall raises
- * the effective manual preset by one step, as do three short stalls within
- * 30 seconds; a long healthy window with a usable
+ * the effective preset by one step, as do sustained depletion near empty
+ * or three short stalls within 30 seconds. A long healthy window with a usable
  * cushion lowers it one step. The deepest choice is already byte-bounded by
  * [ExoBufferPolicy.MAX_PRESET_TARGET_BUFFER_BYTES].
  */
@@ -29,20 +29,24 @@ class AdaptiveBufferPolicy(initial: BufferPreset = BufferPreset.NORMAL) {
     private var stallSinceMs: Long? = null
     private var lastAdjustmentMs: Long? = null
     private var healthySinceMs: Long? = null
+    private var lastSampleMs: Long? = null
+    private var lastAheadMs = 0L
+    private var drainingMs = 0L
+    var protectLarge = false
+        private set
 
     /** Resets adaptation for a new channel. Reconnects should keep this state. */
-    fun reset(initial: BufferPreset = BufferPreset.NORMAL) {
-        effectivePreset = initial
-        recentStalls.clear()
-        started = false
-        stallAdjusted = false
-        stallSinceMs = null
+    fun reset(protectLarge: Boolean = false) {
+        this.protectLarge = protectLarge
+        effectivePreset = if (protectLarge) BufferPreset.HIGH else BufferPreset.NORMAL
         lastAdjustmentMs = null
-        healthySinceMs = null
+        resetObservationWindow()
     }
 
     /** Clears elapsed observations while preserving the effective preset. */
     fun resetObservationWindow() {
+        lastSampleMs = null
+        drainingMs = 0
         recentStalls.clear()
         started = false
         stallAdjusted = false
@@ -59,23 +63,27 @@ class AdaptiveBufferPolicy(initial: BufferPreset = BufferPreset.NORMAL) {
         bufferAheadMs: Long,
     ): BufferPreset? {
         if (ended) {
-            recentStalls.clear()
-            started = false
-            stallAdjusted = false
-            stallSinceMs = null
-            healthySinceMs = null
+            resetObservationWindow()
             return null
         }
 
-        if (!started) {
-            if (playing && !buffering) {
-                started = true
-                if (bufferAheadMs >= MINIMUM_HEALTHY_BUFFER_AHEAD_MS) {
-                    healthySinceMs = nowMs
-                }
+        if (playing && !buffering) {
+            started = true
+            val elapsed = nowMs - (lastSampleMs ?: nowMs)
+            val loss = lastAheadMs - bufferAheadMs
+            // Ignore seeks, refills and gaps between observations.
+            if (elapsed != 0L) {
+                drainingMs = if (elapsed in 1..2_000 && loss in elapsed * 3 / 4..elapsed + 250) {
+                    drainingMs + elapsed
+                } else 0
             }
-            return null
+            lastSampleMs = nowMs
+            lastAheadMs = bufferAheadMs
+        } else {
+            lastSampleMs = null
+            drainingMs = 0
         }
+        if (!started) return null
 
         if (buffering) {
             healthySinceMs = null
@@ -104,6 +112,12 @@ class AdaptiveBufferPolicy(initial: BufferPreset = BufferPreset.NORMAL) {
         stallAdjusted = false
         if (!playing || bufferAheadMs < MINIMUM_HEALTHY_BUFFER_AHEAD_MS) {
             healthySinceMs = null
+            if (drainingMs >= 3_000 && cooldownElapsed(nowMs)) {
+                val promoted = stepUp() ?: return null
+                recentStalls.clear()
+                lastAdjustmentMs = nowMs
+                return promoted
+            }
             return null
         }
 
@@ -129,6 +143,7 @@ class AdaptiveBufferPolicy(initial: BufferPreset = BufferPreset.NORMAL) {
     }
 
     private fun stepDown(): BufferPreset? {
+        if (protectLarge && effectivePreset == BufferPreset.HIGH) return null
         val next = BufferPreset.entries.getOrNull(effectivePreset.ordinal - 1) ?: return null
         effectivePreset = next
         return next

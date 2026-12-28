@@ -8,6 +8,13 @@ import org.junit.Test
 
 class PlayerInputPolicyTest {
     @Test
+    fun `focused timeline seeks on the first arrow and leaves vertical navigation and OK alone`() {
+        assertEquals(-10_000L, PlayerInputPolicy.timelineSeekDelta(21))
+        assertEquals(10_000L, PlayerInputPolicy.timelineSeekDelta(22))
+        for (key in listOf(19, 20, 23, 24, 25, 66)) assertNull(PlayerInputPolicy.timelineSeekDelta(key))
+    }
+
+    @Test
     fun `transport keys bypass reveal only handling but navigation still reveals`() {
         for (key in listOf(85, 126, 127, 89, 90)) assertTrue(PlayerInputPolicy.isMediaTransportKey(key))
         for (key in listOf(19, 20, 21, 22, 23, 4, 24)) assertFalse(PlayerInputPolicy.isMediaTransportKey(key))

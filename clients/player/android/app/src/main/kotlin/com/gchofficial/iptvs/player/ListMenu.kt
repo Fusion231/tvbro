@@ -3,6 +3,7 @@ package com.gchofficial.iptvs.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,7 +74,7 @@ fun BoxScope.PlayerMenusLayer(
             header = playerText("Audio")
             options = state.audioTracks
             selectedId = state.selectedAudioId
-            onSelect = { callbacks.onSelectAudio(it) }
+            onSelect = { if (it != selectedId) callbacks.onSelectAudio(it) }
         }
         PlayerMenu.Subtitles -> {
             header = playerText("Subtitles")
@@ -91,6 +93,9 @@ fun BoxScope.PlayerMenusLayer(
             options = buildList {
                 if (state.showSpeedButton) add(TrackOption("local:speed", playerText("Playback speed")))
                 add(TrackOption("local:info", playerText("Stream info")))
+                if (state.isLive || state.hasEpisodes) {
+                    add(TrackOption("local:aspect", "${playerText("Aspect ratio")} · ${playerText(state.aspect.label)}"))
+                }
                 addAll(state.playbackOptions)
             }
             selectedId = null
@@ -98,6 +103,7 @@ fun BoxScope.PlayerMenusLayer(
                 when (id) {
                     "local:speed" -> state.openMenu = PlayerMenu.Speed
                     "local:info" -> state.infoOpen = true
+                    "local:aspect" -> callbacks.onCycleAspect()
                     else -> callbacks.onSelectPlaybackSetting(id)
                 }
             }
@@ -142,10 +148,7 @@ fun ListMenu(
 ) {
     val firstFocus = remember { FocusRequester() }
     val selectedIndex = options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-
-    LaunchedEffect(header) {
-        runCatching { firstFocus.requestFocus() }
-    }
+    var focusPending by remember(header, options.isEmpty()) { mutableStateOf(true) }
 
     Column(
         modifier
@@ -162,7 +165,10 @@ fun ListMenu(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
         )
         LazyColumn(
-            Modifier.heightIn(max = PlayerDimens.MenuMaxHeight),
+            Modifier.heightIn(max = PlayerDimens.MenuMaxHeight)
+                .focusProperties { onExit = { cancelFocusChange() } }
+                .focusGroup(),
+            state = key(header) { rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex) },
         ) {
             itemsIndexed(options) { index, option ->
                 MenuRow(
@@ -171,6 +177,13 @@ fun ListMenu(
                     focusRequester = if (index == selectedIndex) firstFocus else null,
                     onClick = { onSelect(option.id) },
                 )
+                // Request focus only once, after the selected lazy row has attached.
+                if (focusPending && index == selectedIndex) {
+                    LaunchedEffect(header) {
+                        firstFocus.requestFocus()
+                        focusPending = false
+                    }
+                }
             }
         }
         Spacer(Modifier.padding(bottom = 6.dp))
@@ -190,7 +203,8 @@ private fun MenuRow(
         .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
         .onFocusChanged { focused = it.isFocused }
         .clickable(onClick = onClick)
-        .background(if (focused) PlayerColors.PanelHi else Color.Transparent)
+        .background(if (focused) PlayerColors.ButtonBgFocused else Color.Transparent)
+        .semantics { this.selected = selected }
         .padding(horizontal = 16.dp, vertical = 11.dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -199,7 +213,7 @@ private fun MenuRow(
     ) {
         Text(
             text = option.label,
-            color = if (selected) PlayerColors.Accent else PlayerColors.TextHi,
+            color = if (selected && !focused) PlayerColors.Accent else PlayerColors.TextHi,
             fontFamily = InterFontFamily,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 14.sp,
@@ -209,7 +223,7 @@ private fun MenuRow(
             Icon(
                 imageVector = Icons.Filled.Check,
                 contentDescription = null,
-                tint = PlayerColors.Accent,
+                tint = if (focused) Color.White else PlayerColors.Accent,
                 modifier = Modifier.size(18.dp),
             )
         } else {

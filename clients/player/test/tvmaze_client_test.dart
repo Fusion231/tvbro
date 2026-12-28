@@ -40,6 +40,74 @@ const show = {
 };
 
 void main() {
+  test('Polish language tags do not become part of the series title', () async {
+    final http = MetadataHttp((_) => const MetadataReply([]));
+    final client = TvmazeClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    await client.search(series.copyWith(title: 'PL - Test Show [Lektor PL] Dubbing PL'));
+    expect(http.urls.single.queryParameters['q'], 'Test Show');
+  });
+
+  test('preview skips credits and details reuse its TVmaze ID', () async {
+    final http = MetadataHttp((uri) => switch (uri.path) {
+      '/search/shows' => const MetadataReply([{'show': show}]),
+      '/shows/42' => const MetadataReply(show),
+      _ => throw StateError('Unexpected URL: $uri'),
+    });
+    final client = TvmazeClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final preview = await client.searchPreview(series);
+    expect(http.urls.single.path, '/search/shows');
+    expect(preview?.rating, 8.2);
+    expect(preview?.payload, isNot(contains('credits')));
+    final details = await client.search(series.copyWith(extra: {
+      'metadata': {'tvmaze': preview!.payload},
+    }));
+    expect(http.urls.map((uri) => uri.path), ['/search/shows', '/shows/42']);
+    expect(details?.payload['credits']['cast'].single['name'], 'Actor');
+    expect(details?.payload['images_checked'], isTrue);
+  });
+
+  test('a linked ID loads only secure show artwork in the cast request', () async {
+    Map image(String type, String url, {bool main = false}) => {
+      'type': type,
+      'main': main,
+      'resolutions': {'original': {'url': url}},
+    };
+    final http = MetadataHttp((uri) => MetadataReply({
+      ...show,
+      'image': null,
+      '_embedded': {
+        'cast': [],
+        'images': [
+          image('poster', 'https://images.test/poster.jpg'),
+          image('background', 'https://images.test/secondary.jpg'),
+          image('background', 'https://images.test/main.jpg', main: true),
+          image('typography', 'http://images.test/unsafe.png', main: true),
+          image('typography', 'https://images.test/logo.png'),
+        ],
+      },
+    }));
+    final client = TvmazeClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    final metadata = await client.search(series.copyWith(extra: {'tvmaze_id': '42'}));
+    expect(http.urls.single.path, '/shows/42');
+    expect(metadata?.poster, 'https://images.test/poster.jpg');
+    expect(metadata?.backdrop, 'https://images.test/main.jpg');
+    expect(metadata?.payload['logo_url'], 'https://images.test/logo.png');
+    expect(metadata?.payload['images_checked'], isTrue);
+  });
+
+  test('never searches a provider URL or credentials as a title', () async {
+    final http = MetadataHttp((_) => const MetadataReply([]));
+    final client = TvmazeClient(http: http, requestInterval: Duration.zero);
+    addTearDown(client.close);
+    for (final title in ['https://host.tv/u/p/42', 'Show?token=secret']) {
+      expect(await client.search(series.copyWith(title: title)), isNull);
+    }
+    expect(http.urls, isEmpty);
+  });
+
   test('episode details retain the air date and crew if guest cast fails', () async {
     final http = MetadataHttp((uri) => switch (uri.path) {
       '/shows/42/episodebynumber' => const MetadataReply({
@@ -113,7 +181,9 @@ void main() {
       addTearDown(client.close);
       final metadata = await client.search(series);
       expect(http.urls.first.queryParameters, {'q': 'Test Show'});
-      expect(http.urls.last.queryParameters, {'embed': 'cast'});
+      expect(http.urls.last.queryParametersAll, {
+        'embed[]': ['cast', 'images'],
+      });
       expect(
         http.headers.every(
           (h) => h.value(HttpHeaders.authorizationHeader) == null,

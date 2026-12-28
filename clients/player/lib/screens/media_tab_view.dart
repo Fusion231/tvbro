@@ -4,7 +4,11 @@ import 'dart:math' as math;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, ScrollCacheExtent, ScrollDirection;
+    show
+        RenderAbstractViewport,
+        RenderSliverMultiBoxAdaptor,
+        ScrollCacheExtent,
+        ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -15,7 +19,10 @@ import '../data/media_info.dart';
 import '../data/media_trailer.dart';
 import '../data/series_watch_progress.dart';
 import '../data/source_hint_parser.dart';
+import '../data/supporter_access.dart';
 import '../data/wikimedia_client.dart';
+import '../downloads/vod_options.dart';
+import '../downloads/vod_downloads.dart';
 import '../player/episode_navigation.dart' show orderPlaybackEpisodes;
 import '../sources/source.dart';
 import '../l10n/app_localizations.dart';
@@ -25,12 +32,14 @@ import '../widgets/focusable_card.dart';
 import '../widgets/image_utils.dart';
 import '../widgets/routed_focus_node.dart';
 import '../widgets/source_error_view.dart';
+import '../widgets/supporter_gate.dart';
 import '../data/app_database.dart' show PlaybackPosition;
+import 'category_sidebar_row.dart';
 import 'library_home_view.dart' show HomeRefreshBadge;
 import 'media_tab_controller.dart' show ContinueWatchingEntry;
 
 /// `1:23:45` / `12:34` style label for a resume position.
-String _positionLabel(Duration position) {
+String playbackPositionLabel(Duration position) {
   final hours = position.inHours;
   final minutes = position.inMinutes % 60;
   final seconds = position.inSeconds % 60;
@@ -193,17 +202,10 @@ class _MediaFocusScopeNode extends FocusScopeNode {
 }
 
 class _MediaFocusScope extends StatefulWidget {
-  final Widget child;
+  final MediaTabView view;
   final FocusOnKeyEventCallback onKeyEvent;
-  final bool showsContinueWatching;
-  final String? lastPlayedId;
 
-  const _MediaFocusScope({
-    required this.child,
-    required this.onKeyEvent,
-    required this.showsContinueWatching,
-    required this.lastPlayedId,
-  });
+  const _MediaFocusScope({required this.view, required this.onKeyEvent});
 
   @override
   State<_MediaFocusScope> createState() => _MediaFocusScopeState();
@@ -215,10 +217,164 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
     requestFocusCallback: _requestFocus,
   );
   Animation<double>? _coveredByRoute;
+  final _catalogue = GlobalKey();
+  final _preview = ValueNotifier<({int index, String id, MediaItem? details})?>(
+    null,
+  );
+  Timer? _focusDelay;
+  Timer? _windowDelay;
+  bool _windowActive = false;
+  bool _scrolling = false;
+  bool _active = false;
+  (String?, int, int?)? _requestedPage;
+  bool _manualPage = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_focusChanged);
+  }
+
+  void _focusChanged() {
+    _focusDelay?.cancel();
+    _focusDelay = null;
+    final target = FocusManager.instance.primaryFocus?.context;
+    if (!_active || !_node.hasFocus || target == null || !target.mounted) {
+      return;
+    }
+    final tile = target.findAncestorWidgetOfExactType<MediaGridTile>();
+    final row = target.findAncestorWidgetOfExactType<MediaListTile>();
+    final position = tile?.position ?? row?.position;
+    if (position == null) return;
+    if (tile?.resumeEntry case final entry?) {
+      if (isTelevision) {
+        _focusDelay = Timer(const Duration(milliseconds: 300), () {
+          _preview.value = (index: -1, id: entry.item.id, details: null);
+        });
+      }
+      return;
+    }
+    if (isTelevision && tile?.scrollOnFocus == false) {
+      _revealFocusedPoster();
+    }
+    _queueWindow();
+    final id = (tile?.item ?? row!.item).id;
+    final index = position - 1;
+    _focusDelay = Timer(const Duration(milliseconds: 300), () async {
+      final view = widget.view;
+      if (index >= view.visible.length || view.visible[index].id != id) return;
+      final base = view.visible[index];
+      if (_preview.value?.id != id || _preview.value?.index != index) {
+        _preview.value = (index: index, id: id, details: null);
+      }
+      final load = view.previewFocused;
+      if (load == null || !(view.isPreviewAllowed?.call(base) ?? true)) return;
+      final request = _focusDelay;
+      final item = await load(base);
+      if (!mounted ||
+          request != _focusDelay ||
+          identical(base, item) ||
+          item.id != id ||
+          item.kind != base.kind ||
+          index >= widget.view.visible.length ||
+          widget.view.visible[index].id != id) {
+        return;
+      }
+      _preview.value = (index: index, id: id, details: item);
+    });
+  }
+
+  bool _requestNextPage() {
+    final view = widget.view;
+    final page = view.snapshot;
+    if (!isTelevision ||
+        !_active ||
+        page == null ||
+        !page.hasMore ||
+        view.loading ||
+        view.error != null ||
+        view.showingSearch ||
+        view.loadingMore ||
+        _manualPage) {
+      return false;
+    }
+    final cursor = (page.categoryId, page.loadedPages, page.nextCatalogOffset);
+    if (_requestedPage == cursor) return false;
+    _requestedPage = cursor;
+    view.onLoadMore();
+    return true;
+  }
+
+  void _queueWindow() {
+    _windowDelay?.cancel();
+    if (widget.view.browseWindow == null &&
+        !(isTelevision && widget.view.snapshot?.hasMore == true)) {
+      return;
+    }
+    if (!_active) {
+      if (_windowActive) widget.view.browseWindow?.call(const [], 0, 1);
+      _windowActive = false;
+      return;
+    }
+    final delay = _scrolling ? (isLowRamDevice ? 380 : 300) : 150;
+    _windowDelay = Timer(Duration(milliseconds: delay), () {
+      _scrolling = false;
+      final view = widget.view;
+      final sliver = _catalogue.currentContext?.findRenderObject();
+      if (view.visible.isEmpty ||
+          view.loading ||
+          view.error != null) {
+        _windowActive = false;
+        view.browseWindow?.call(const [], 0, 1);
+        return;
+      }
+      var first = -1;
+      var last = -1;
+      if (sliver is RenderSliverMultiBoxAdaptor && sliver.geometry != null) {
+        final start = sliver.constraints.scrollOffset;
+        final end = start + sliver.geometry!.paintExtent;
+        for (
+          var child = sliver.firstChild;
+          child != null;
+          child = sliver.childAfter(child)
+        ) {
+          final top = sliver.childScrollOffset(child)!;
+          if (top >= end) break;
+          if (top + child.size.height <= start) continue;
+          last = sliver.indexOf(child);
+          if (first < 0) first = last;
+        }
+      }
+      final grid = _catalogue.currentWidget;
+      final columns = grid is SliverGrid
+          ? (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+                .crossAxisCount
+          : 1;
+      if (last >= 0 &&
+          last + 1 + columns >= view.visible.length &&
+          _requestNextPage()) {
+        return;
+      }
+      _windowActive = view.browseWindow != null;
+      view.browseWindow?.call(
+        view.visible,
+        math.max(0, first),
+        columns,
+        visibleCount: first < 0 ? 1 : last - first + 1,
+      );
+    });
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _active = TickerMode.valuesOf(context).enabled &&
+        ModalRoute.isCurrentOf(context) != false;
+    if (!_active) {
+      _focusDelay?.cancel();
+      _focusDelay = null;
+    }
+    _queueWindow();
     final animation = ModalRoute.of(context)?.secondaryAnimation;
     if (identical(animation, _coveredByRoute)) return;
     _coveredByRoute?.removeStatusListener(_onCoverStatus);
@@ -234,8 +390,27 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
   @override
   void didUpdateWidget(covariant _MediaFocusScope oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.showsContinueWatching != oldWidget.showsContinueWatching ||
-        widget.lastPlayedId != oldWidget.lastPlayedId) {
+    if (widget.view.loading ||
+        widget.view.snapshot == null ||
+        widget.view.kind != oldWidget.view.kind ||
+        widget.view.snapshot?.categoryId !=
+            oldWidget.view.snapshot?.categoryId) {
+      _requestedPage = null;
+      _manualPage = false;
+    } else if (oldWidget.view.loadingMore && !widget.view.loadingMore) {
+      // Avoid repeatedly fetching pages that add no visible titles.
+      _manualPage = widget.view.visible.length <= oldWidget.view.visible.length;
+    }
+    final railChanged =
+        widget.view._showsContinueWatching !=
+        oldWidget.view._showsContinueWatching;
+    if (widget.view.visible != oldWidget.view.visible ||
+        widget.view.loading != oldWidget.view.loading ||
+        railChanged) {
+      _queueWindow();
+    }
+    if (railChanged ||
+        widget.view.lastPlayedId != oldWidget.view.lastPlayedId) {
       _revealFocusedPoster();
     }
   }
@@ -251,9 +426,39 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
           !focus.ancestors.contains(_node)) {
         return;
       }
-      final position = Scrollable.maybeOf(target, axis: Axis.vertical)?.position;
+      final position = Scrollable.maybeOf(
+        target,
+        axis: Axis.vertical,
+      )?.position;
       final render = target.findRenderObject();
       if (position == null || render == null) return;
+      final tile = target.findAncestorWidgetOfExactType<MediaGridTile>();
+      final grid = _catalogue.currentWidget;
+      if (isTelevision &&
+          grid is SliverGrid &&
+          tile != null &&
+          !tile.scrollOnFocus &&
+          tile.resumeEntry == null) {
+        final columns =
+            (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+                .crossAxisCount;
+        // Fetch ahead during repeats without starting the metadata work early.
+        if (tile.position + 2 * columns > widget.view.visible.length) {
+          _requestNextPage();
+        }
+        final firstRow = tile.position <= columns;
+        // Avoid starting a scroll on entry when the heading is already visible.
+        if (firstRow &&
+            !widget.view._showsContinueWatching &&
+            position.pixels == 0) {
+          return;
+        }
+        position.ensureVisible(
+          render,
+          alignment: firstRow ? .9 : .5,
+        );
+        return;
+      }
       for (final policy in [
         ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
         ScrollPositionAlignmentPolicy.keepVisibleAtStart,
@@ -279,6 +484,11 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
       rail._reveal(node.context!, true, focusNode: node);
       return;
     }
+    if (isTelevision &&
+        node.context?.findAncestorWidgetOfExactType<MediaGridTile>()?.scrollOnFocus == false) {
+      node.requestFocus();
+      return;
+    }
     FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
       node,
       alignmentPolicy: alignmentPolicy,
@@ -290,6 +500,16 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_focusChanged);
+    _focusDelay?.cancel();
+    _windowDelay?.cancel();
+    final clear = widget.view.browseWindow;
+    if (clear != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => clear(const [], 0, 1),
+      );
+    }
+    _preview.dispose();
     _coveredByRoute?.removeStatusListener(_onCoverStatus);
     _node.dispose();
     super.dispose();
@@ -300,7 +520,24 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
     node: _node,
     skipTraversal: true,
     onKeyEvent: widget.onKeyEvent,
-    child: FocusTraversalGroup(policy: _policy, child: widget.child),
+    child: FocusTraversalGroup(
+      policy: _policy,
+      child: NotificationListener<Notification>(
+        onNotification: (event) {
+          if (event is ScrollUpdateNotification && isTelevision) _scrolling = true;
+          if (event is ScrollUpdateNotification && _windowActive) {
+            _windowActive = false;
+            widget.view.browseWindow?.call(const [], 0, 1);
+          }
+          if (event is ScrollUpdateNotification ||
+              event is ScrollMetricsNotification) {
+            _queueWindow();
+          }
+          return false;
+        },
+        child: widget.view._buildContent(context, this),
+      ),
+    ),
   );
 }
 
@@ -311,6 +548,9 @@ class _MediaFocusScopeState extends State<_MediaFocusScope> {
 /// later move behind a controller without touching this view. Live TV keeps its
 /// own body; this handles [ContentKind.movie]/[ContentKind.series] only.
 class MediaTabView extends StatelessWidget {
+  static MediaItem? featuredItem(FocusNode? focus) =>
+      focus?.context?.findAncestorWidgetOfExactType<_FeaturedMedia>()?.item;
+
   // The screen replaces its filtered list after catalog, metadata or permission
   // changes. Weak keys reuse the projection on ordinary rebuilds without
   // retaining catalogs after their source/tab is disposed.
@@ -323,6 +563,7 @@ class MediaTabView extends StatelessWidget {
   /// Filtered items to show (favorites/hidden/search already applied by the
   /// parent), and the underlying snapshot (drives "load more" / paging).
   final List<MediaItem> visible;
+  final int? totalTitles;
   final MediaLibrarySnapshot? snapshot;
 
   final bool loading;
@@ -359,6 +600,10 @@ class MediaTabView extends StatelessWidget {
 
   final bool Function(String id) isFavorite;
   final ValueChanged<MediaItem> onOpenMedia;
+  final Future<MediaItem> Function(MediaItem)? previewFocused;
+  final bool Function(MediaItem)? isPreviewAllowed;
+  final void Function(List<MediaItem>, int, int, {int? visibleCount})?
+  browseWindow;
   final VoidCallback onLoadMore;
   final VoidCallback onRetry;
 
@@ -371,6 +616,7 @@ class MediaTabView extends StatelessWidget {
     super.key,
     required this.kind,
     required this.visible,
+    this.totalTitles,
     required this.snapshot,
     required this.loading,
     required this.loadingMore,
@@ -387,6 +633,9 @@ class MediaTabView extends StatelessWidget {
     this.onFocusToolbar,
     required this.isFavorite,
     required this.onOpenMedia,
+    this.previewFocused,
+    this.isPreviewAllowed,
+    this.browseWindow,
     required this.onLoadMore,
     required this.onRetry,
     this.continueWatching = const [],
@@ -418,11 +667,45 @@ class MediaTabView extends StatelessWidget {
   bool get _showsContinueWatching =>
       !showingSearch && !categoryFilterActive && continueWatching.isNotEmpty;
 
+  // A background tile refresh can arrive after the richer provider details.
+  MediaItem _featuredItem(MediaItem current, MediaItem? details) {
+    if (details == null || !(isPreviewAllowed?.call(details) ?? true)) {
+      return current;
+    }
+    final tileMetadata = current.extra['metadata'];
+    final detailMetadata = details.extra['metadata'];
+    return current.copyWith(
+      categoryId: details.categoryId,
+      poster: details.poster,
+      backdrop: details.backdrop,
+      year: details.year,
+      rating: details.rating,
+      description: details.description,
+      durationSeconds: details.durationSeconds,
+      extra: {
+        ...current.extra,
+        ...details.extra,
+        if (tileMetadata is Map && detailMetadata is Map)
+          'metadata': {...tileMetadata, ...detailMetadata},
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => _MediaFocusScope(
-    showsContinueWatching: _showsContinueWatching,
-    lastPlayedId: lastPlayedId,
     onKeyEvent: (_, event) {
+      if (isTelevision &&
+          (event.logicalKey == LogicalKeyboardKey.mediaPlay ||
+              event.logicalKey == LogicalKeyboardKey.mediaPlayPause)) {
+        final target = FocusManager.instance.primaryFocus?.context;
+        final item =
+            target?.findAncestorWidgetOfExactType<MediaGridTile>()?.item ??
+            target?.findAncestorWidgetOfExactType<MediaListTile>()?.item;
+        if (item != null && item.kind != ContentKind.series) {
+          if (event is KeyDownEvent) onResume(item);
+          return KeyEventResult.handled;
+        }
+      }
       final direction = switch (event.logicalKey) {
         LogicalKeyboardKey.arrowUp => TraversalDirection.up,
         LogicalKeyboardKey.arrowDown => TraversalDirection.down,
@@ -432,6 +715,7 @@ class MediaTabView extends StatelessWidget {
       };
       if (direction == null) return KeyEventResult.ignored;
       if (event is KeyUpEvent) return KeyEventResult.handled;
+      if (isTelevision && event is KeyDownEvent) dismissCategoryPreview(context);
       final moved =
           FocusManager.instance.primaryFocus?.focusInDirection(direction) ??
           false;
@@ -444,10 +728,10 @@ class MediaTabView extends StatelessWidget {
       }
       return KeyEventResult.handled;
     },
-    child: _buildContent(context),
+    view: this,
   );
 
-  Widget _buildContent(BuildContext context) {
+  Widget _buildContent(BuildContext context, _MediaFocusScopeState scope) {
     // The rail rides in the *same* scroll view as the grid/list below (as a
     // leading sliver) rather than sitting above it in a fixed-height Column.
     // A fixed height there could exceed the whole available viewport on a
@@ -456,14 +740,29 @@ class MediaTabView extends StatelessWidget {
     // As a sliver it just contributes to the (already scrollable) content
     // and never forces an overflow.
     final showRail = _showsContinueWatching;
+    final hasLastVisible =
+        !(isTelevision && showRail) &&
+        lastPlayedId != null &&
+        visible.any((media) => media.id == lastPlayedId);
+    final appendFailed =
+        isTelevision &&
+        scope._requestedPage != null &&
+        !showingSearch &&
+        error != null &&
+        visible.isNotEmpty &&
+        snapshot?.hasMore == true;
     final focusContinue =
         showRail &&
-        !categoryFilterActive &&
-        (loading || error != null || visible.isEmpty);
+        (loading ||
+            (error != null && !appendFailed) ||
+            visible.isEmpty ||
+            isTelevision);
     final railSliver = showRail
         ? SliverToBoxAdapter(
             child: _MediaPosterRail(
-              title: tr('Continue watching'),
+              title: _supporterResumeLabel(
+                isTelevision ? tr('Recently watched') : tr('Continue watching'),
+              ),
               items: [for (final entry in continueWatching) entry.item],
               resumeEntries: {
                 for (final entry in continueWatching) entry.item.id: entry,
@@ -477,7 +776,7 @@ class MediaTabView extends StatelessWidget {
           )
         : null;
 
-    if (loading || error != null || visible.isEmpty) {
+    if (loading || (error != null && !appendFailed) || visible.isEmpty) {
       final status = _statusBody(context);
       if (railSliver == null) return status;
       return CustomScrollView(
@@ -507,7 +806,8 @@ class MediaTabView extends StatelessWidget {
         final categoryPreviews = showCategories
             ? _completeCategoryPreviews()
             : null;
-        final showFeatured = discovery;
+        final showFeatured = discovery ||
+            (isTelevision && !showingSearch && constraints.maxHeight >= 365);
         final categorySliver = showCategories
             ? SliverList.builder(
                 itemCount: categories.length,
@@ -526,37 +826,90 @@ class MediaTabView extends StatelessWidget {
               )
             : null;
         final browseCount = visible.length;
-        final browseLoadMore = showLoadMore && !showCategories;
-        final hasLastVisible =
-            lastPlayedId != null &&
-            visible.any((media) => media.id == lastPlayedId);
+        final titleCount = totalTitles ?? browseCount;
+        final browseLoadMore =
+            showLoadMore &&
+            !showCategories &&
+            (!isTelevision || appendFailed || scope._manualPage);
         // Keep the banner visible on entry; returning from playback restores
         // the last-played catalogue item when it is still present.
-        final focusFeatured = showFeatured && !hasLastVisible;
-        FocusNode? focusNodeFor(int i) => focusFeatured
+        final focusFeatured = !isTelevision && discovery && !hasLastVisible;
+        FocusNode? focusNodeFor(int i) => focusFeatured || focusContinue
             ? null
             : hasLastVisible
             ? (visible[i].id == lastPlayedId ? firstFocusNode : null)
             : (i == 0 ? firstFocusNode : null);
         bool autofocusFor(int i) =>
             !focusFeatured &&
+            !focusContinue &&
             (hasLastVisible ? visible[i].id == lastPlayedId : i == 0);
-        final featuredSliver = showFeatured
-            ? SliverToBoxAdapter(
-                child: _FeaturedMedia(
-                  item: visible.first,
-                  focusNode: focusFeatured ? firstFocusNode : null,
-                  autofocus: focusFeatured,
-                  onFocusTabs: onFocusTabs,
-                  onOpen: () => onOpenMedia(visible.first),
-                  onPlay: kind == ContentKind.movie
-                      ? () => onResume(visible.first)
-                      : null,
-                ),
-              )
+        final pin =
+            showFeatured &&
+            isTelevision &&
+            constraints.maxWidth >= 450 &&
+            constraints.maxHeight >= 365 &&
+            MediaQuery.textScalerOf(context).scale(14) <= 16;
+        final featured = ValueListenableBuilder(
+          valueListenable: scope._preview,
+          builder: (context, selection, _) {
+            var item = visible.first;
+            ContinueWatchingEntry? resume;
+            if (showRail && selection?.index == -1) {
+              resume = continueWatching
+                  .where((e) => e.item.id == selection!.id)
+                  .firstOrNull;
+            } else if (selection == null && focusContinue) {
+              resume = continueWatching.first;
+            } else if (selection != null &&
+                selection.index >= 0 &&
+                selection.index < visible.length) {
+              final current = visible[selection.index];
+              if (current.id == selection.id) {
+                item = _featuredItem(current, selection.details);
+              }
+            }
+            item = resume?.item ?? item;
+            resume ??= continueWatching
+                .where(
+                  (entry) =>
+                      entry.item.id == item.id && entry.item.kind == item.kind,
+                )
+                .firstOrNull;
+            return _FeaturedMedia(
+              item: item,
+              resume: resume,
+              focusNode: focusFeatured ? firstFocusNode : null,
+              autofocus: focusFeatured,
+              onFocusTabs: onFocusTabs,
+              onOpen: () => onOpenMedia(item),
+              onPlay: kind == ContentKind.movie ? () => onResume(item) : null,
+            );
+          },
+        );
+        final featuredSliver = showFeatured && !pin
+            ? SliverToBoxAdapter(child: featured)
             : null;
+        Widget layout(Widget scroll, {double? rowHeight}) => !pin
+            ? scroll
+            : Column(
+                children: [
+                  SizedBox(
+                    height: rowHeight == null
+                        ? (constraints.maxHeight < 560 ? 176 : 266)
+                        : constraints.maxHeight - rowHeight,
+                    child: RepaintBoundary(child: featured),
+                  ),
+                  Expanded(
+                    // Skip per-poster fades during D-pad repeats on TV.
+                    child: MediaQuery(
+                      data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                      child: scroll,
+                    ),
+                  ),
+                ],
+              );
         if (showCategories) {
-          return CustomScrollView(
+          return layout(CustomScrollView(
             controller: scrollController,
             scrollCacheExtent: const ScrollCacheExtent.pixels(400),
             slivers: [
@@ -571,7 +924,7 @@ class MediaTabView extends StatelessWidget {
                   isFavorite: isFavorite,
                   onOpen: onOpenMedia,
                   onFocusTabs: onFocusTabs,
-                  firstFocusNode: focusFeatured ? null : firstFocusNode,
+                  firstFocusNode: focusFeatured || focusContinue ? null : firstFocusNode,
                   focusedId: hasLastVisible ? lastPlayedId : null,
                   loadMore: showLoadMore
                       ? _MediaLoadMoreCard(
@@ -585,7 +938,7 @@ class MediaTabView extends StatelessWidget {
               ),
               categorySliver!,
             ],
-          );
+          ));
         }
         final catalogueHeading = SliverToBoxAdapter(
           child: _MediaSectionHeading(
@@ -593,16 +946,20 @@ class MediaTabView extends StatelessWidget {
                 ? tr('Search results')
                 : categoryFilterActive
                 ? tr('In this category')
+                : isTelevision
+                ? (kind == ContentKind.movie
+                      ? tr('Recently added movies')
+                      : tr('Recently added series'))
                 : kind == ContentKind.movie
                 ? tr('Browse movies')
                 : tr('Browse series'),
-            detail: visible.length == 1
-                ? tr('{count} title', {'count': visible.length})
-                : tr('{count} titles', {'count': visible.length}),
+            detail: titleCount == 1
+                ? tr('{count} title', {'count': titleCount})
+                : tr('{count} titles', {'count': titleCount}),
           ),
         );
         if (!useGrid) {
-          return CustomScrollView(
+          return layout(CustomScrollView(
             controller: scrollController,
             scrollCacheExtent: const ScrollCacheExtent.pixels(800),
             slivers: [
@@ -612,12 +969,14 @@ class MediaTabView extends StatelessWidget {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
                 sliver: SliverList.builder(
+                  key: scope._catalogue,
                   itemCount: browseCount + (browseLoadMore ? 1 : 0),
                   itemBuilder: (context, i) {
                     if (i == browseCount) {
                       return _MediaLoadMoreTile(
                         snapshot: snapshot,
                         loading: loadingMore,
+                        retry: appendFailed,
                         onPressed: onLoadMore,
                         onFocusTabs: onFocusTabs,
                       );
@@ -626,7 +985,7 @@ class MediaTabView extends StatelessWidget {
                       item: visible[i],
                       favorite: isFavorite(visible[i].id),
                       position: i + 1,
-                      total: visible.length,
+                      total: titleCount,
                       autofocus: autofocusFor(i),
                       focusNode: focusNodeFor(i),
                       onTap: () => onOpenMedia(visible[i]),
@@ -637,7 +996,7 @@ class MediaTabView extends StatelessWidget {
               ),
               ?categorySliver,
             ],
-          );
+          ));
         }
         final grid = MediaGridMetrics.forSize(
           windowSize,
@@ -648,30 +1007,53 @@ class MediaTabView extends StatelessWidget {
         // `SliverGridDelegateWithMaxCrossAxisExtent` can't express the
         // per-width `childAspectRatio` the fixed poster/text split needs.
         final tileWidth = grid.tileWidth(constraints.maxWidth);
-        return CustomScrollView(
+        final ratio = grid.childAspectRatio(tileWidth: tileWidth, textBudget: textBudget);
+        // A D-pad step reveals a whole row. Leave room for the first heading
+        // without exposing a strip of the previous or following posters.
+        final tileHeight = tileWidth / ratio;
+        final rowHeight = pin
+            ? (tileHeight + 64).clamp(
+                constraints.maxHeight * .42,
+                constraints.maxHeight - 108,
+              )
+            : null;
+        final rowGap = rowHeight == null
+            ? grid.mainAxisSpacing
+            : math.max(12.0, rowHeight - tileHeight + 8);
+        return layout(CustomScrollView(
           controller: scrollController,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
+          scrollCacheExtent: isTelevision
+              ? ScrollCacheExtent.pixels(tileHeight + rowGap)
+              : const ScrollCacheExtent.pixels(1000),
           slivers: [
             ?featuredSliver,
-            ?railSliver,
+            if (rowHeight != null && railSliver != null)
+              SliverToBoxAdapter(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: rowHeight),
+                  child: railSliver.child,
+                ),
+              )
+            else
+              ?railSliver,
             catalogueHeading,
             SliverPadding(
-              padding: grid.padding,
+              padding: pin ? grid.padding.copyWith(bottom: rowGap / 2) : grid.padding,
               sliver: SliverGrid(
+                key: scope._catalogue,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: grid.columns,
                   crossAxisSpacing: grid.crossAxisSpacing,
-                  mainAxisSpacing: grid.mainAxisSpacing,
-                  childAspectRatio: grid.childAspectRatio(
-                    tileWidth: tileWidth,
-                    textBudget: textBudget,
-                  ),
+                  mainAxisSpacing: rowGap,
+                  mainAxisExtent: pin ? math.min(tileHeight, rowHeight! - 8) : null,
+                  childAspectRatio: ratio,
                 ),
                 delegate: SliverChildBuilderDelegate((context, i) {
                   if (i == browseCount) {
                     return _MediaLoadMoreCard(
                       snapshot: snapshot,
                       loading: loadingMore,
+                      retry: appendFailed,
                       onPressed: onLoadMore,
                       onFocusTabs: i % grid.columns == 0 ? onFocusTabs : null,
                     );
@@ -680,9 +1062,10 @@ class MediaTabView extends StatelessWidget {
                     item: visible[i],
                     favorite: isFavorite(visible[i].id),
                     position: i + 1,
-                    total: visible.length,
+                    total: titleCount,
                     autofocus: autofocusFor(i),
                     focusNode: focusNodeFor(i),
+                    scrollOnFocus: !pin,
                     textBudget: textBudget,
                     onTap: () => onOpenMedia(visible[i]),
                     onFocusTabs: i % grid.columns == 0 ? onFocusTabs : null,
@@ -692,7 +1075,7 @@ class MediaTabView extends StatelessWidget {
             ),
             ?categorySliver,
           ],
-        );
+        ), rowHeight: rowHeight);
       },
     );
   }
@@ -978,6 +1361,7 @@ class _MediaPosterRailState extends State<_MediaPosterRail> {
   Widget build(BuildContext context) {
     final textBudget = mediaTileTextBudget(context, compact: true);
     return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
@@ -1025,6 +1409,7 @@ class _MediaPosterRailState extends State<_MediaPosterRail> {
               );
               _itemStride = width + grid.spacing;
               final controller = _scrollController ??= ScrollController(
+                keepScrollOffset: !isTelevision || widget.resumeEntries.isEmpty,
                 initialScrollOffset: math.max(0, focusIndex) * _itemStride,
               );
               return SizedBox(
@@ -1126,6 +1511,7 @@ class _MediaSectionHeading extends StatelessWidget {
 /// Its content determines its height so larger accessibility text can reflow.
 class _FeaturedMedia extends StatefulWidget {
   final MediaItem item;
+  final ContinueWatchingEntry? resume;
   final FocusNode? focusNode;
   final bool autofocus;
   final VoidCallback onOpen;
@@ -1134,6 +1520,7 @@ class _FeaturedMedia extends StatefulWidget {
 
   const _FeaturedMedia({
     required this.item,
+    required this.resume,
     required this.focusNode,
     required this.autofocus,
     required this.onOpen,
@@ -1178,15 +1565,36 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
         : item.poster?.isNotEmpty == true
         ? item.poster
         : null;
-    final duration = _mediaDurationLabel(MediaInfo.fromItem(item).durationSeconds);
+    final info = MediaInfo.fromItem(
+      item,
+      playbackDuration: widget.resume?.position.duration,
+    );
+    final duration = _mediaDurationLabel(info.durationSeconds);
+    final endTime = isTelevision && item.kind != ContentKind.series
+        ? _mediaEndTime(
+            context,
+            info.durationSeconds,
+            resume: widget.resume?.position,
+          )
+        : null;
+    final metadata = item.extra['metadata'];
+    final tvmaze = metadata is Map ? metadata['tvmaze'] : null;
+    final logo = tvmaze is Map ? tvmaze['logo_url'] : null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      padding: isTelevision
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(16, 10, 16, 8),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final short = MediaQuery.sizeOf(context).height <= 600;
+          final pinned = constraints.hasBoundedHeight;
+          final short = pinned
+              ? constraints.maxHeight < 220
+              : MediaQuery.sizeOf(context).height <= 600;
           final shortTv = short && isTelevision;
           final compact = constraints.maxWidth < 680 || short;
-          final inset = short
+          final inset = pinned
+              ? (short ? 8.0 : 14.0)
+              : short
               ? 14.0
               : compact
               ? 16.0
@@ -1211,25 +1619,28 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
             ),
           );
           return ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+            key: const ValueKey('media.featured.banner'),
+            borderRadius: isTelevision
+                ? BorderRadius.zero
+                : BorderRadius.circular(14),
             child: Stack(
+              fit: pinned ? StackFit.expand : StackFit.loose,
               children: [
                 Positioned.fill(
                   child: art == null
                       ? fallback
-                      : CachedNetworkImage(
-                          imageUrl: art,
-                          fit: BoxFit.cover,
+                      : _detailsArtwork(
+                          item: item,
+                          url: art,
+                          fallback: fallback,
+                          fade: false,
                           alignment: Alignment.centerRight,
-                          memCacheWidth: imageCacheSize(
-                            context,
-                            constraints.maxWidth,
+                          decodeWidth: math.min(
+                            imageCacheSize(context, pinned
+                                ? MediaQuery.sizeOf(context).width
+                                : constraints.maxWidth),
+                            isLowRamDevice ? 768 : 1280,
                           ),
-                          placeholder: (_, _) => fallback,
-                          errorWidget: (_, url, error) {
-                            logImageFailure(error, url);
-                            return fallback;
-                          },
                         ),
                 ),
                 Positioned.fill(
@@ -1272,19 +1683,16 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
                         : 240,
                   ),
                   padding: EdgeInsets.all(inset),
-                  child: Align(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: constraints.maxWidth < 680
-                            ? constraints.maxWidth
-                            : 600,
-                      ),
+                    child: SizedBox(
+                      width: math.min(constraints.maxWidth - inset * 2, 600),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (!shortTv) ...[
+                          if (!isTelevision) ...[
                             Row(
                               children: [
                                 Container(
@@ -1306,111 +1714,206 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
                                 ),
                               ],
                             ),
-                            SizedBox(height: short ? 10 : 14),
-                          ],
-                          Text(
-                            item.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: short
-                                  ? 23
-                                  : compact
-                                  ? 25
-                                  : 32,
-                              height: 1.1,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -1.1,
+                            SizedBox(
+                              height: pinned
+                                  ? 6
+                                  : short
+                                  ? 10
+                                  : 14,
                             ),
-                          ),
-                          SizedBox(height: short ? 10 : 12),
-                          Wrap(
-                            spacing: 12,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
+                          ],
+                          Row(
                             children: [
-                              Text(
-                                item.kind == ContentKind.movie
-                                    ? tr('MOVIE')
-                                    : tr('SERIES'),
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 1,
-                                  color: AppColors.accent,
+                              if (logo is String &&
+                                  logo.startsWith('https://static.tvmaze.com/'))
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 10),
+                                  child: CachedNetworkImage(
+                                    imageUrl: logo,
+                                    height: short ? 26 : 36,
+                                    width: short ? 80 : 120,
+                                    fit: BoxFit.contain,
+                                    memCacheWidth: imageCacheSize(
+                                      context,
+                                      short ? 80 : 120,
+                                    ),
+                                    errorWidget: (_, _, _) =>
+                                        const SizedBox.shrink(),
+                                  ),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  widget.resume?.displayTitle ?? item.title,
+                                  maxLines: pinned ? 1 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: isTelevision
+                                        ? (short ? 28 : 38)
+                                        : short
+                                        ? 23
+                                        : compact
+                                        ? 25
+                                        : 32,
+                                    height: 1.1,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -1.1,
+                                  ),
                                 ),
                               ),
+                            ],
+                          ),
+                          SizedBox(
+                            height: pinned
+                                ? 4
+                                : short
+                                ? 10
+                                : 12,
+                          ),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: pinned ? 2 : 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (!isTelevision)
+                                Text(
+                                  item.kind == ContentKind.movie
+                                      ? tr('MOVIE')
+                                      : tr('SERIES'),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1,
+                                    color: AppColors.accent,
+                                  ),
+                                ),
                               if (item.year?.isNotEmpty == true)
                                 Text(item.year!),
                               if (duration != null) Text(duration),
+                              if (endTime != null) Text(endTime),
                               if (_hasRating(item))
                                 _RatingBadge(rating: item.rating),
+                              if (info.genres.isNotEmpty)
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 180,
+                                  ),
+                                  child: Text(
+                                    info.genres.join(', '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                             ],
                           ),
-                          if (!shortTv &&
+                          if (pinned ||
                               item.description?.isNotEmpty == true) ...[
-                            SizedBox(height: short ? 10 : 14),
-                            Text(
-                              item.description!,
-                              maxLines: short
-                                  ? 1
-                                  : compact
-                                  ? 2
-                                  : 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.5,
-                                color: Color(0xFFCED2DA),
+                            SizedBox(
+                              height: pinned
+                                  ? 4
+                                  : short
+                                  ? 10
+                                  : 14,
+                            ),
+                            SizedBox(
+                              height: pinned
+                                  ? MediaQuery.textScalerOf(context).scale(14) *
+                                        (short ? 1.5 : 3)
+                                  : null,
+                              child: Text(
+                                item.description ?? '',
+                                maxLines: short
+                                    ? 1
+                                    : compact || pinned
+                                    ? 2
+                                    : 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.5,
+                                  color: Color(0xFFCED2DA),
+                                ),
                               ),
                             ),
                           ],
-                          SizedBox(height: short ? 16 : 22),
-                          Wrap(
-                            spacing: 12,
-                            runSpacing: 10,
-                            children: [
-                              Focus(
-                                canRequestFocus: false,
-                                skipTraversal: true,
-                                onFocusChange: (value) =>
-                                    _revealAction(primaryNode, value),
-                                onKeyEvent: (_, event) =>
-                                    _focusTabsOnLeft(event, widget.onFocusTabs),
-                                child: FilledButton.icon(
-                                  key: const ValueKey('media.featured.primary'),
-                                  focusNode: primaryNode,
-                                  autofocus: widget.autofocus,
-                                  onPressed: widget.onPlay ?? widget.onOpen,
-                                  icon: Icon(
-                                    widget.onPlay != null
-                                        ? Icons.play_arrow_rounded
-                                        : Icons.video_library_outlined,
-                                  ),
-                                  label: Text(
-                                    widget.onPlay != null
-                                        ? tr('Play')
-                                        : tr('View episodes'),
-                                  ),
-                                ),
-                              ),
-                              if (widget.onPlay != null)
+                          SizedBox(
+                            height: pinned
+                                ? 4
+                                : short
+                                ? 16
+                                : 22,
+                          ),
+                          if (isTelevision)
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (widget.resume case final entry?)
+                                  if (_continueWatchingSubtitle(entry)
+                                      case final label?)
+                                    Text(
+                                      label,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                _SourceHints(hints: _mediaBadges(item)),
+                              ],
+                            )
+                          else
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 10,
+                              children: [
                                 Focus(
                                   canRequestFocus: false,
                                   skipTraversal: true,
                                   onFocusChange: (value) =>
-                                      _revealAction(_detailsNode, value),
-                                  child: OutlinedButton.icon(
-                                    focusNode: _detailsNode,
-                                    onPressed: widget.onOpen,
-                                    icon: const Icon(
-                                      Icons.info_outline_rounded,
+                                      _revealAction(primaryNode, value),
+                                  onKeyEvent: (_, event) => _focusTabsOnLeft(
+                                    event,
+                                    widget.onFocusTabs,
+                                  ),
+                                  child: FilledButton.icon(
+                                    key: const ValueKey(
+                                      'media.featured.primary',
                                     ),
-                                    label: Text(tr('More info')),
+                                    focusNode: primaryNode,
+                                    autofocus: widget.autofocus,
+                                    onPressed: widget.onPlay ?? widget.onOpen,
+                                    icon: Icon(
+                                      widget.onPlay != null
+                                          ? Icons.play_arrow_rounded
+                                          : Icons.video_library_outlined,
+                                    ),
+                                    label: Text(
+                                      widget.onPlay != null
+                                          ? tr('Play')
+                                          : tr('View episodes'),
+                                    ),
                                   ),
                                 ),
-                            ],
+                                if (widget.onPlay != null)
+                                  Focus(
+                                    canRequestFocus: false,
+                                    skipTraversal: true,
+                                    onFocusChange: (value) =>
+                                        _revealAction(_detailsNode, value),
+                                    child: OutlinedButton.icon(
+                                      focusNode: _detailsNode,
+                                      onPressed: widget.onOpen,
+                                      icon: const Icon(
+                                        Icons.info_outline_rounded,
+                                      ),
+                                      label: Text(tr('More info')),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          _MetadataAttribution.caption(
+                            item,
+                            reserveSpace: pinned,
                           ),
                         ],
                       ),
@@ -1424,6 +1927,48 @@ class _FeaturedMediaState extends State<_FeaturedMedia> {
       ),
     );
   }
+}
+
+String? _mediaEndTime(
+  BuildContext context,
+  int? seconds, {
+  PlaybackPosition? resume,
+}) {
+  if (seconds == null || seconds <= 0) return null;
+  final elapsed = _hasResume(resume) ? resume!.position.inSeconds : 0;
+  if (elapsed >= seconds) return null;
+  final end = DateTime.now().add(Duration(seconds: seconds - elapsed));
+  return tr('Ends at {time}', {
+    'time': TimeOfDay.fromDateTime(end).format(context),
+  });
+}
+
+final _formatMarker = RegExp(
+  r'\b(4K|UHD|2160P|1080P|FHD|720P|HD|HDR10|HDR|DOLBY VISION|DOLBY ATMOS|ATMOS)\b',
+  caseSensitive: false,
+);
+
+List<String> _mediaBadges(MediaItem item) {
+  final source = [
+    providerSourceTitle(item) ?? item.title,
+    item.extra['quality'],
+    item.extra['resolution'],
+    item.extra['video_codec'],
+    item.extra['audio_codec'],
+  ].whereType<String>().join(' ');
+  final badges = <String>{};
+  for (final match in _formatMarker.allMatches(source)) {
+    final label = match[0]!.toUpperCase();
+    badges.add(switch (label) {
+      'UHD' || '2160P' => '4K',
+      '1080P' => 'FHD',
+      '720P' => 'HD',
+      'DOLBY VISION' => 'Dolby Vision',
+      'ATMOS' || 'DOLBY ATMOS' => 'Dolby Atmos',
+      _ => label,
+    });
+  }
+  return [...badges, ...sourceHintLabels(item)];
 }
 
 String? _mediaDurationLabel(int? seconds) {
@@ -1491,17 +2036,18 @@ String _continueWatchingSemantics(ContinueWatchingEntry entry) {
 final _tmdbArtworkSize = RegExp(r'^w(\d+)(?:_and_h\d+_bestv2)?$');
 
 String _detailsArtworkUrl(MediaItem item, String url, int width) {
-  if (item.kind == ContentKind.movie) return url;
   final uri = Uri.tryParse(url);
   if (uri == null) return url;
-  if (uri.host == 'static.tvmaze.com') {
+  if (uri.host == 'static.tvmaze.com' && width > 210) {
     final metadata = item.extra['metadata'];
     final tvmaze = metadata is Map ? metadata['tvmaze'] : null;
     final image = tvmaze is Map ? tvmaze['image'] : null;
     if (image is Map && image['medium'] == url && image['original'] is String) {
       final original = image['original'] as String;
       final originalUri = Uri.tryParse(original);
-      if (originalUri?.scheme == 'https' && originalUri?.host == uri.host) {
+      if (originalUri != null && originalUri.scheme == 'https' &&
+          originalUri.host == uri.host && originalUri.userInfo.isEmpty &&
+          !originalUri.hasPort) {
         return original;
       }
     }
@@ -1535,12 +2081,16 @@ Widget _detailsArtwork({
   required String url,
   required int decodeWidth,
   required Widget fallback,
+  bool fade = true,
   double? width,
   double? height,
   Alignment alignment = Alignment.center,
 }) {
+  final animate = fade && !isTelevision;
   Widget load(String source) => CachedNetworkImage(
     imageUrl: source,
+    fadeInDuration: animate ? const Duration(milliseconds: 500) : Duration.zero,
+    fadeOutDuration: animate ? const Duration(milliseconds: 1000) : Duration.zero,
     width: width,
     height: height,
     fit: BoxFit.cover,
@@ -1714,6 +2264,7 @@ class MediaListTile extends StatelessWidget {
                       ),
                     ),
                   ],
+                  _MetadataAttribution.caption(item),
                 ],
               ),
             ),
@@ -1777,6 +2328,14 @@ class MediaGridTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final resume = resumeEntry;
     final subtitle = resume == null ? null : _continueWatchingSubtitle(resume);
+    final watched =
+        isTelevision && resume == null && item.extra['watched'] == true;
+    final added = isTelevision && resume == null && !watched
+        ? item.addedSeconds
+        : null;
+    final age = added == null
+        ? null
+        : DateTime.now().millisecondsSinceEpoch ~/ 1000 - added;
     return FocusableCard(
       autofocus: autofocus,
       highlighted: highlighted,
@@ -1843,16 +2402,22 @@ class MediaGridTile extends StatelessWidget {
                           ),
                           alignment: Alignment.bottomLeft,
                           padding: const EdgeInsets.all(8),
-                          child: Text(
-                            item.kind == ContentKind.movie
-                                ? tr('MOVIE')
-                                : tr('SERIES'),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.3,
-                            ),
+                          child: _MetadataAttribution.caption(
+                            item,
+                            posterOnly: true,
+                            fallback: isTelevision
+                                ? const SizedBox.shrink()
+                                : Text(
+                                    item.kind == ContentKind.movie
+                                        ? tr('MOVIE')
+                                        : tr('SERIES'),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 1.3,
+                                    ),
+                                  ),
                           ),
                         ),
                       ),
@@ -1873,6 +2438,42 @@ class MediaGridTile extends StatelessWidget {
                           child: _RatingBadge(
                             rating: item.rating,
                             compact: true,
+                          ),
+                        ),
+                      ),
+                    if (watched ||
+                        (age != null &&
+                            age >= 0 &&
+                            age < Duration.secondsPerDay * 7))
+                      Positioned(
+                        top: favorite ? 34 : 6,
+                        right: 6,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: watched ? AppColors.ink : AppColors.accent,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 3,
+                            ),
+                            child: watched
+                                ? Tooltip(
+                                    message: tr('Watched'),
+                                    child: const Icon(
+                                      Icons.check_rounded,
+                                      size: 15,
+                                    ),
+                                  )
+                                : Text(
+                                    tr('New'),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                           ),
                         ),
                       ),
@@ -2048,12 +2649,14 @@ class _RatingBadge extends StatelessWidget {
 }
 
 class _MediaLoadMoreTile extends StatefulWidget {
+  final bool retry;
   final MediaLibrarySnapshot? snapshot;
   final bool loading;
   final VoidCallback onPressed;
   final VoidCallback? onFocusTabs;
 
   const _MediaLoadMoreTile({
+    this.retry = false,
     required this.snapshot,
     required this.loading,
     required this.onPressed,
@@ -2101,6 +2704,8 @@ class _MediaLoadMoreTileState extends State<_MediaLoadMoreTile> {
             label: Text(
               loading
                   ? tr('Loading')
+                  : widget.retry
+                  ? tr('Retry')
                   : canLoad
                   ? nextPage == null
                         ? tr('Load more')
@@ -2115,6 +2720,7 @@ class _MediaLoadMoreTileState extends State<_MediaLoadMoreTile> {
 }
 
 class _MediaLoadMoreCard extends StatelessWidget {
+  final bool retry;
   final MediaLibrarySnapshot? snapshot;
   final bool loading;
   final VoidCallback onPressed;
@@ -2122,6 +2728,7 @@ class _MediaLoadMoreCard extends StatelessWidget {
   final VoidCallback? onFocusTabs;
 
   const _MediaLoadMoreCard({
+    this.retry = false,
     required this.snapshot,
     required this.loading,
     required this.onPressed,
@@ -2162,6 +2769,8 @@ class _MediaLoadMoreCard extends StatelessWidget {
             Text(
               loading
                   ? tr('Loading')
+                  : retry
+                  ? tr('Retry')
                   : canLoad
                   ? nextPage == null
                         ? tr('Load more')
@@ -2212,12 +2821,20 @@ class _Poster extends StatelessWidget {
             color: AppColors.textLo,
           ),
         );
-        final poster = item.poster;
+        final backdrop = item.backdrop;
+        final poster = item.poster?.isNotEmpty == true ? item.poster : backdrop;
         if (poster == null || poster.isEmpty) return fallback;
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: CachedNetworkImage(
-            imageUrl: poster,
+        // Sliding the TV sidebar must not change the decoded poster's cache key.
+        final target = imageCacheSize(
+          context,
+          isTelevision && !width.isFinite ? kMediaPosterTargetWidth : renderedWidth,
+        );
+        final decodeWidth = isLowRamDevice ? math.min(224, target) : target;
+        final upgraded = _detailsArtworkUrl(item, poster, decodeWidth);
+        Widget load(String source) => CachedNetworkImage(
+            imageUrl: source,
+            fadeInDuration: isTelevision ? Duration.zero : const Duration(milliseconds: 500),
+            fadeOutDuration: isTelevision ? Duration.zero : const Duration(milliseconds: 1000),
             width: renderedWidth,
             height: renderedHeight,
             fit: BoxFit.cover,
@@ -2227,15 +2844,26 @@ class _Poster extends StatelessWidget {
             // The tile's box aspect is fixed now (see
             // [MediaGridMetrics.childAspectRatio]), so the stretch would be
             // uniform rather than per-tile — still wrong, just less obviously.
-            memCacheWidth: imageCacheSize(context, renderedWidth),
-            // Same widget for both states by design; the log is what tells
-            // them apart (see [logImageFailure]).
+            memCacheWidth: decodeWidth,
             errorWidget: (_, url, error) {
               logImageFailure(error, url);
+              if (source == upgraded && upgraded != poster) return load(poster);
+              final original = item.extra['providerPoster'];
+              if (source == poster && original is String && original.isNotEmpty &&
+                  original != poster && original != upgraded) {
+                return load(original);
+              }
+              if (backdrop != null && backdrop.isNotEmpty &&
+                  source != backdrop && backdrop != upgraded && backdrop != poster) {
+                return load(backdrop);
+              }
               return fallback;
             },
             placeholder: (_, _) => fallback,
-          ),
+          );
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: load(upgraded),
         );
       },
     );
@@ -2244,10 +2872,15 @@ class _Poster extends StatelessWidget {
 
 class MediaDetailsSheet extends StatefulWidget {
   final LibraryRepository repo;
+  final SupporterAccess? supporterAccess;
   final MediaItem item;
   final bool favorite;
   final Future<bool> Function() onToggleFavorite;
   final VoidCallback? onPlay;
+  final Future<int?> Function(List<MediaItem>)? onDownload;
+  final Future<int?> Function(List<MediaItem>)? onDownloadSeason;
+  final VoidCallback? onOpenDownloads;
+  final VodDownload? Function()? currentDownload;
   final ValueChanged<MediaItem>? onChanged;
   final Future<({MediaItem item, Future<MediaItem> Function() enrich})>
       Function()? loadProviderDetails;
@@ -2263,10 +2896,15 @@ class MediaDetailsSheet extends StatefulWidget {
   const MediaDetailsSheet({
     super.key,
     required this.repo,
+    this.supporterAccess,
     required this.item,
     required this.favorite,
     required this.onToggleFavorite,
     required this.onPlay,
+    this.onDownload,
+    this.onDownloadSeason,
+    this.onOpenDownloads,
+    this.currentDownload,
     this.onChanged,
     this.loadProviderDetails,
     this.loadSavedState,
@@ -2282,9 +2920,10 @@ class MediaDetailsSheet extends StatefulWidget {
   final VoidCallback? onPlayFromStart;
 
   static bool usesCinematicDialog(BuildContext context) {
+    if (isTelevision) return false;
     final window = MediaQuery.sizeOf(context);
-    return window.width >= (isTelevision ? 720 : 1150) &&
-        window.height >= (isTelevision ? 430 : 640) &&
+    return window.width >= 1150 &&
+        window.height >= 640 &&
         window.aspectRatio >= 1.55 &&
         MediaQuery.textScalerOf(context).scale(14) <= 19;
   }
@@ -2409,11 +3048,16 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   bool _providerDetailsFailed = false;
   late Future<ExternalMetadata?> _metadataFuture = _loadMetadata();
   late Future<MediaLibrarySnapshot>? _seasonsFuture = _loadSeasonsIfNeeded();
+  final _seasonPage = ValueNotifier<MediaLibrarySnapshot?>(null);
   final Map<String, Future<MediaLibrarySnapshot>> _episodeFutures = {};
   bool _refreshingMetadata = false;
+  StreamSubscription<MediaItem>? _detailsProgress;
   bool _openingTrailer = false;
   final _scrollController = ScrollController();
   final _playFocusNode = RoutedFocusNode('media.details.play');
+  final _downloadFocusNode = RoutedFocusNode('media.details.download');
+  final _downloadMessenger = GlobalKey<ScaffoldMessengerState>();
+  bool _preparingDownload = false;
   final _browseEpisodesFocusNode = RoutedFocusNode('media.details.episodes');
   final _fromStartFocusNode = RoutedFocusNode('media.details.fromStart');
   final _trailerFocusNode = RoutedFocusNode('media.details.trailer');
@@ -2471,6 +3115,7 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
     setState(() {
       if (complete) {
         _episodeFutures.clear();
+        _seasonPage.value = null;
         _seasonsFuture = _loadSeasonsIfNeeded();
       }
     });
@@ -2493,14 +3138,18 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   Future<void> _loadProviderDetails() async {
     try {
       final details = await widget.loadProviderDetails!();
-      if (!mounted) return;
+      if (!mounted ||
+          details.item.id != widget.item.id ||
+          details.item.kind != widget.item.kind) {
+        return;
+      }
       setState(() {
         _loadingProviderDetails = false;
         _refreshingMetadata = true;
         _item = details.item;
         _metadataFuture = _loadMetadata();
       });
-      if (!_hasWikimediaMetadata) widget.onChanged?.call(_item);
+      widget.onChanged?.call(_item);
       await _enrichDetails(details.enrich);
     } catch (_) {
       if (!mounted) return;
@@ -2513,18 +3162,29 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   }
 
   Future<void> _enrichDetails(Future<MediaItem> Function() enrich) async {
+    final initial = _item;
+    _detailsProgress = widget.repo.detailsProgress.listen((item) {
+      if (!mounted || item.id != _item.id || item.kind != _item.kind) return;
+      setState(() => _item = item);
+    });
     try {
       final item = await enrich();
-      if (!mounted || identical(item, _item)) return;
+      if (!mounted ||
+          identical(item, initial) ||
+          item.id != widget.item.id ||
+          item.kind != widget.item.kind) {
+        return;
+      }
       setState(() {
         _item = item;
         _metadataFuture = _loadMetadata();
       });
-      // Wikimedia artwork stays on the sheet alongside its attribution.
-      if (!_hasWikimediaMetadata) widget.onChanged?.call(item);
+      widget.onChanged?.call(item);
     } catch (_) {
       // Optional enrichment must leave the provider's details usable.
     } finally {
+      _detailsProgress?.cancel();
+      _detailsProgress = null;
       if (mounted) setState(() => _refreshingMetadata = false);
     }
   }
@@ -2542,7 +3202,9 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         (_) => unawaited(_loadSeriesProgress(prepareNext: true)),
       );
       final sourceId = widget.repo.source.id;
-      final episodes = await db.readCachedSeriesEpisodes(sourceId, _item.id);
+      final episodes = await db.readCachedSeriesEpisodes(
+        sourceId, _item.id, onlyIfStarted: true,
+      );
       final positions = await db.readEpisodePlaybackPositions(
         sourceId,
         episodes.map((episode) => episode.id).toList(),
@@ -2744,8 +3406,11 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
     }
     _seriesPlaybackChanged?.cancel();
     _seriesPlaybackReplaced?.cancel();
+    _detailsProgress?.cancel();
     _scrollController.dispose();
     _playFocusNode.dispose();
+    _downloadFocusNode.dispose();
+    _seasonPage.dispose();
     _browseEpisodesFocusNode.dispose();
     _fromStartFocusNode.dispose();
     _trailerFocusNode.dispose();
@@ -2814,7 +3479,8 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
 
   bool _supportsVisualMetadata(String provider) => switch (provider) {
     'tvmaze' => _item.kind == ContentKind.series,
-    WikimediaClient.providerName => _item.kind == ContentKind.movie,
+    WikimediaClient.providerName =>
+      _item.kind == ContentKind.movie || _item.kind == ContentKind.series,
     _ => true,
   };
 
@@ -2886,6 +3552,111 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
     widget.onPlayEpisode?.call(item);
   }
 
+  Future<void> _download(MediaItem target, [MediaLibrarySnapshot? page]) async {
+    if (_preparingDownload) return;
+    _preparingDownload = true;
+    final messenger = _downloadMessenger.currentState!;
+    String? message;
+    var inLibrary = false;
+    try {
+      final allowed = await requireSupporter(
+        context,
+        SupporterFeature.vodDownloads,
+        access: widget.supporterAccess,
+      );
+      if (!mounted || !allowed) return;
+      messenger
+        ..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(tr('Preparing download…')), persist: true),
+        );
+      var items = [target];
+      if (target.kind == ContentKind.episode && page != null) {
+        items.addAll(page.items.where(
+          (item) => item.id != target.id && alternateEpisode(target, item),
+        ));
+      }
+      if (target.kind == ContentKind.season) {
+        var snapshot = page!;
+        while (snapshot.hasMore) {
+          _clearInheritedLoadToken();
+          final next = await widget.repo.loadMoreMediaFromSnapshot(
+            snapshot,
+            parent: target,
+          );
+          if (!mounted) return;
+          if (next.loadedPages <= snapshot.loadedPages ||
+              next.totalPages < snapshot.totalPages) {
+            throw StateError('Incomplete season');
+          }
+          snapshot = next;
+        }
+        if (snapshot.items.isEmpty ||
+            snapshot.items.any(
+              (episode) =>
+                  episode.kind != ContentKind.episode ||
+                  episode.parentId != target.id,
+            )) {
+          throw StateError('Invalid season');
+        }
+        items = orderPlaybackEpisodes(
+          {for (final episode in snapshot.items) episode.id: episode}.values,
+        );
+      }
+      final handler = target.kind == ContentKind.season
+          ? widget.onDownloadSeason ?? widget.onDownload!
+          : widget.onDownload!;
+      final count = await handler(items);
+      if (count != null) {
+        inLibrary = true;
+        message = count == 0
+            ? tr('Already in downloads')
+            : tr('Added to downloads: {count}', {'count': count});
+      }
+    } catch (_) {
+      message = tr('Could not add to downloads.');
+    } finally {
+      _preparingDownload = false;
+      if (mounted) {
+        messenger.removeCurrentSnackBar();
+        if (message != null) {
+          messenger.showSnackBar(
+            SnackBar(
+              persist: false,
+              behavior: SnackBarBehavior.floating,
+              width: math.min(490, MediaQuery.sizeOf(context).width * .88),
+              backgroundColor: AppColors.panelHi,
+              content: Row(
+                children: [
+                  if (inLibrary) ...[
+                    const Icon(
+                      Icons.download_outlined,
+                      color: AppColors.accent,
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Text(
+                      message,
+                      style: const TextStyle(color: AppColors.textHi),
+                    ),
+                  ),
+                ],
+              ),
+              action: inLibrary && widget.onOpenDownloads != null
+                  ? SnackBarAction(
+                      label: tr('Show downloads'),
+                      textColor: AppColors.accent,
+                      onPressed: widget.onOpenDownloads!,
+                    )
+                  : null,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   Future<void> _openTrailer() async {
     if (_openingTrailer) return;
     _openingTrailer = true;
@@ -2911,15 +3682,19 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   @override
   Widget build(BuildContext context) {
     final window = MediaQuery.sizeOf(context);
-    final referencePanel = MediaDetailsSheet.usesCinematicDialog(context);
+    final referencePanel =
+        isTelevision || MediaDetailsSheet.usesCinematicDialog(context);
     final fullScreen =
-        !referencePanel &&
-        (isTelevision || window.width < kMediaSheetTwoColumnMinWidth);
+        isTelevision ||
+        (!referencePanel && window.width < kMediaSheetTwoColumnMinWidth);
     final short = window.height <= 600;
     final body = LayoutBuilder(
       builder: (context, constraints) {
         final seasonsFuture = _seasonsFuture;
-        final inset = referencePanel
+        final info = MediaInfo.fromItem(_item, playbackDuration: _resume?.duration);
+        final inset = isTelevision
+            ? constraints.maxWidth * 0.045
+            : referencePanel
             ? 25.0
             : (constraints.maxWidth < 680 ? 20.0 : 28.0);
         return Stack(
@@ -2932,21 +3707,34 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                 children: [
                   Focus(
                     canRequestFocus: false,
-                    onKeyEvent: (_, event) {
+                    onKeyEvent: (header, event) {
                       if (event is KeyDownEvent &&
                           event.logicalKey == LogicalKeyboardKey.arrowDown &&
                           (_playFocusNode.hasFocus ||
+                              _downloadFocusNode.hasFocus ||
                               _browseEpisodesFocusNode.hasFocus ||
                               _fromStartFocusNode.hasFocus ||
                               _trailerFocusNode.hasFocus ||
-                              _favoriteFocusNode.hasFocus) &&
-                          _focusSelectedSeason()) {
-                        return KeyEventResult.handled;
+                              _favoriteFocusNode.hasFocus)) {
+                        // Larger text can push actions onto another line.
+                        if (isTelevision && _selectedSeasonFocusNode != null) {
+                          final current =
+                              FocusManager.instance.primaryFocus!.rect;
+                          if (header.traversalDescendants.any(
+                            (node) => node.rect.top > current.bottom,
+                          )) {
+                            return KeyEventResult.ignored;
+                          }
+                        }
+                        if (_focusSelectedSeason()) {
+                          return KeyEventResult.handled;
+                        }
                       }
                       return KeyEventResult.ignored;
                     },
                     child: _cinematicHeader(
                       context,
+                      info,
                       constraints.maxWidth,
                       short,
                       referencePanel,
@@ -2981,6 +3769,8 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                             referencePanel: referencePanel,
                             repo: widget.repo,
                             seasons: seasonsFuture,
+                            onSeasonsChanged: (page) =>
+                                _seasonPage.value = page,
                             historyReady: _seriesHistoryReady,
                             preferredEpisode:
                                 _seriesContinuation ??
@@ -2988,6 +3778,9 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                             episodesFor: _episodes,
                             artworkFallback: _item,
                             onPlayEpisode: _play,
+                            onDownload: widget.onDownload == null
+                                ? null
+                                : _download,
                             onEpisodesChanged: (episodeIds) {
                               final progress = _seriesProgress;
                               if (episodeIds == null
@@ -3023,11 +3816,12 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                           const SizedBox(height: 16),
                         ],
                         _MediaInformation(
-                          info: MediaInfo.fromItem(_item),
+                          info: info,
                           referencePanel: referencePanel,
+                          series: seasonsFuture != null,
                         ),
-                        if (sourceHintLabels(_item) case final hints
-                            when hints.isNotEmpty) ...[
+                        if ((!isTelevision ? sourceHintLabels(_item) : null)
+                            case final hints? when hints.isNotEmpty) ...[
                           _SourceHints(hints: hints),
                           const SizedBox(height: 14),
                         ],
@@ -3088,7 +3882,24 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         );
       },
     );
-    final content = FocusTraversalGroup(policy: _focusPolicy, child: body);
+    final content = FocusTraversalGroup(
+      policy: _focusPolicy,
+      child: widget.onDownload == null
+          ? body
+          : ScaffoldMessenger(
+              key: _downloadMessenger,
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                // Scaffold's drawer action would swallow Escape in the dialog.
+                body: Actions(
+                  actions: {
+                    DismissIntent: Actions.find<DismissIntent>(context),
+                  },
+                  child: body,
+                ),
+              ),
+            ),
+    );
     if (fullScreen) {
       return Material(
         key: const ValueKey('media.details.fullscreen'),
@@ -3132,19 +3943,37 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
 
   Widget _cinematicHeader(
     BuildContext context,
+    MediaInfo info,
     double width,
     bool short,
     bool referencePanel,
   ) {
     final compact = width < 680;
     final series = _item.kind == ContentKind.series;
-    final inset = referencePanel ? 25.0 : (compact ? 22.0 : 32.0);
+    final tv = isTelevision;
+    final unit = (width / 100).clamp(9.0, 17.0);
+    final inset = tv
+        ? width * 0.045
+        : referencePanel
+        ? 25.0
+        : (compact ? 22.0 : 32.0);
+    final buttonSize = Size(
+      64,
+      tv ? math.max(38, unit * (series ? 3.74 : 4.25)) : 34,
+    );
+    final buttonText = tv
+        ? TextStyle(
+            fontSize: math.max(14, unit * (series ? 1.37 : 1.43)),
+            fontWeight: FontWeight.w700,
+          )
+        : null;
     final buttonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(7),
+      borderRadius: BorderRadius.circular(tv ? unit * 0.95 : 7),
     );
     final primaryStyle = referencePanel
         ? FilledButton.styleFrom(
-            minimumSize: const Size(64, 34),
+            minimumSize: buttonSize,
+            textStyle: buttonText,
             padding: const EdgeInsets.symmetric(horizontal: 14),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             backgroundColor: AppColors.accent,
@@ -3160,7 +3989,9 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         : null;
     final actionStyle = referencePanel
         ? OutlinedButton.styleFrom(
-            minimumSize: const Size(64, 34),
+            minimumSize: buttonSize,
+            textStyle: buttonText,
+            backgroundColor: tv ? const Color(0x13FFFFFF) : null,
             padding: const EdgeInsets.symmetric(horizontal: 13),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: buttonShape,
@@ -3172,13 +4003,65 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         : _item.poster?.isNotEmpty == true
         ? _item.poster
         : null;
-    final duration = _mediaDurationLabel(MediaInfo.fromItem(_item).durationSeconds);
+    final duration = _mediaDurationLabel(info.durationSeconds);
     final posterHero = referencePanel && !hasBackdrop && art != null;
     final continuation = _seriesContinuation;
     final continuing = continuation != null && widget.onPlayEpisode != null;
     final continuationPosition = _seriesProgress?.positions[continuation?.id];
     final resumingEpisode = continuing && _hasResume(continuationPosition);
     final resume = _resume;
+    final endTime = tv && _item.kind == ContentKind.movie
+        ? _mediaEndTime(context, info.durationSeconds, resume: resume)
+        : null;
+    final badges = tv ? _mediaBadges(_item) : const <String>[];
+    final seriesProgress = <Widget>[
+      if (_seriesProgress case final progress?
+          when progress.latestEpisode != null) ...[
+        SizedBox(height: referencePanel ? 4 : 14),
+        Container(
+          key: const ValueKey('media.details.seriesProgress'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.ink.withValues(alpha: 0.66),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              Text(
+                tr('Watched episodes: {count}', {
+                  'count': progress.watchedCount,
+                }),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                tr('Last watched: {episode}', {
+                  'episode': _episodeSemanticsLabel(progress.latestEpisode!),
+                }),
+                style: const TextStyle(color: AppColors.textLo, fontSize: 13),
+              ),
+              if (_seriesComplete) ...[
+                Text(
+                  tr('All available episodes watched'),
+                  style: const TextStyle(color: AppColors.accent, fontSize: 13),
+                ),
+              ] else if (continuation != null) ...[
+                Text(
+                  _hasResume(progress.latestPosition)
+                      ? _episodePlaybackLabel(progress.latestPosition!)
+                      : tr('Next episode: {episode}', {
+                          'episode': _episodeSemanticsLabel(continuation),
+                        }),
+                  style: const TextStyle(color: AppColors.accent, fontSize: 13),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ];
     final fromStart = resumingEpisode && widget.onPlayEpisodeFromStart != null
         ? () => widget.onPlayEpisodeFromStart!(continuation)
         : _hasResume(resume)
@@ -3208,18 +4091,20 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         : _detailsArtwork(
             item: _item,
             url: art,
-            alignment: posterHero ? const Alignment(0, -0.55) : Alignment.centerRight,
+            alignment: posterHero
+                ? const Alignment(0, -0.55)
+                : Alignment.centerRight,
             decodeWidth: imageCacheSize(
               context,
-              series && posterHero ? width * 0.54 : width,
-            ),
+              posterHero ? width * 0.54 : width,
+            ).clamp(1, tv ? (posterHero ? 780 : 1280) : 8192),
             fallback: fallback,
           );
     return Stack(
       children: [
         Positioned.fill(
           left: posterHero ? width * 0.46 : 0,
-          child: posterHero
+          child: posterHero && !tv
               ? ShaderMask(
                   blendMode: BlendMode.dstIn,
                   shaderCallback: (bounds) => const LinearGradient(
@@ -3233,12 +4118,19 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [
-                  AppColors.ink.withValues(alpha: 0.85),
-                  AppColors.ink.withValues(alpha: referencePanel ? 0.10 : 0.35),
-                ],
-              ),
+              gradient: tv
+                  ? const LinearGradient(
+                      colors: [AppColors.ink, AppColors.ink, Color(0x180B0D12)],
+                      stops: [0, 0.46, 0.78],
+                    )
+                  : LinearGradient(
+                      colors: [
+                        AppColors.ink.withValues(alpha: 0.85),
+                        AppColors.ink.withValues(
+                          alpha: referencePanel ? 0.10 : 0.35,
+                        ),
+                      ],
+                    ),
             ),
           ),
         ),
@@ -3249,63 +4141,75 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [Colors.transparent, AppColors.ink],
-                stops: const [0.15, 1],
+                stops: tv ? const [0.5, 1] : const [0.15, 1],
               ),
             ),
           ),
         ),
         Container(
           constraints: BoxConstraints(
-            minHeight: referencePanel
+            minHeight: tv
+                ? unit * (series ? 17 : 28.2)
+                : referencePanel
                 ? (series ? 160 : 246)
                 : (series ? 212 : (short ? 240 : 320)),
           ),
           padding: EdgeInsets.fromLTRB(
             inset,
-            referencePanel ? 8 : 18,
+            tv
+                ? unit * (series ? 2.35 : 3.25)
+                : referencePanel
+                ? 8
+                : 18,
             inset,
-            referencePanel ? 7 : (series ? 8 : 20),
+            tv
+                ? unit * (series ? 0.75 : 2.7)
+                : referencePanel
+                ? 7
+                : (series ? 8 : 20),
           ),
           alignment: referencePanel ? Alignment.topLeft : Alignment.bottomLeft,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: EdgeInsets.only(
-                  right: 56,
-                  bottom: referencePanel ? 7 : 20,
-                ),
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      const TextSpan(
-                        text: 'TVBro',
-                        style: TextStyle(color: AppColors.accent),
-                      ),
-                      TextSpan(text: '  /  ${tr('Information')}'),
-                    ],
+              if (!tv) ...[
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: 56,
+                    bottom: referencePanel ? 7 : 20,
                   ),
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        const TextSpan(
+                          text: 'TVBro',
+                          style: TextStyle(color: AppColors.accent),
+                        ),
+                        TextSpan(text: '  /  ${tr('Information')}'),
+                      ],
+                    ),
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
                 ),
-              ),
-              Text(
-                _item.kind == ContentKind.series
-                    ? tr('SERIES')
-                    : _item.kind == ContentKind.episode
-                    ? tr('EPISODE')
-                    : tr('MOVIE'),
-                style: const TextStyle(
-                  color: AppColors.accent,
-                  fontSize: 11,
-                  letterSpacing: 2,
-                  fontWeight: FontWeight.w800,
+                Text(
+                  _item.kind == ContentKind.series
+                      ? tr('SERIES')
+                      : _item.kind == ContentKind.episode
+                      ? tr('EPISODE')
+                      : tr('MOVIE'),
+                  style: const TextStyle(
+                    color: AppColors.accent,
+                    fontSize: 11,
+                    letterSpacing: 2,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-              ),
-              SizedBox(height: referencePanel ? 2 : 10),
+                SizedBox(height: referencePanel ? 2 : 10),
+              ],
               Padding(
-                padding: const EdgeInsets.only(right: 44),
+                padding: EdgeInsets.only(right: tv ? width * 0.28 : 0),
                 child: Text(
                   _item.title,
                   key: const ValueKey('media.details.title'),
@@ -3313,36 +4217,86 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: referencePanel
-                        ? (series ? 32 : 36)
-                        : (compact || short ? 28 : 40),
-                    height: 1.12,
+                    fontSize: tv
+                        ? unit *
+                              (_item.title.length > 18
+                                  ? 3.25
+                                  : series
+                                  ? 4.08
+                                  : 5.15)
+                        : referencePanel
+                        ? (series ? 34 : 43)
+                        : series
+                        ? (compact || short ? 28 : 44)
+                        : (compact || short ? 28 : 54),
+                    height: 1.1,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
+                    letterSpacing: -0.8,
                   ),
                 ),
               ),
-              SizedBox(height: referencePanel ? 4 : 12),
-              Wrap(
-                spacing: 12,
-                runSpacing: referencePanel ? 2 : 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (_item.year?.isNotEmpty == true) Text(_item.year!),
-                  if (duration != null) Text(duration),
-                  if (_seasonsFuture case final seasons? when referencePanel)
-                    FutureBuilder<MediaLibrarySnapshot>(
-                      future: seasons,
-                      builder: (context, snapshot) => snapshot.hasData
-                          ? Text(
+              SizedBox(
+                height: tv
+                    ? unit
+                    : referencePanel
+                    ? 4
+                    : 12,
+              ),
+              DefaultTextStyle.merge(
+                style: tv
+                    ? TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: math.max(14, unit * 1.37),
+                      )
+                    : null,
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: referencePanel ? 2 : 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (tv && _hasRating(_item))
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.star_rounded,
+                            color: AppColors.accent,
+                            size: unit * 1.8,
+                          ),
+                          Text(_item.rating!.toStringAsFixed(1)),
+                        ],
+                      ),
+                    if (_item.year?.isNotEmpty == true) Text(_item.year!),
+                    if (duration != null) Text(duration),
+                    if (_seasonsFuture case final seasons? when referencePanel)
+                      FutureBuilder<MediaLibrarySnapshot>(
+                        future: seasons,
+                        builder: (context, snapshot) => ValueListenableBuilder(
+                          valueListenable: _seasonPage,
+                          builder: (context, page, _) {
+                            final current = page ?? snapshot.data;
+                            if (current == null) return const SizedBox.shrink();
+                            return Text(
                               tr('Seasons: {count}', {
-                                'count': snapshot.data!.items.length,
+                                'count':
+                                    '${current.items.length}${current.hasMore ? '+' : ''}',
                               }),
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                  if (_hasRating(_item)) _RatingBadge(rating: _item.rating),
-                ],
+                            );
+                          },
+                        ),
+                      ),
+                    if (!tv && _hasRating(_item))
+                      _RatingBadge(rating: _item.rating),
+                    if (tv && info.genres.isNotEmpty)
+                      Text(
+                        info.genres.take(3).join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    for (var i = 0; i < badges.length; i += 4)
+                      _SourceHints(hints: badges.sublist(i)),
+                  ],
+                ),
               ),
               if (_item.description case final synopsis?
                   when synopsis.isNotEmpty)
@@ -3350,7 +4304,11 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                   padding: EdgeInsets.only(top: referencePanel ? 5 : 10),
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: referencePanel ? width * 0.57 : 640,
+                      maxWidth: tv
+                          ? width * 0.53
+                          : referencePanel
+                          ? width * 0.57
+                          : 640,
                     ),
                     child: series && !referencePanel
                         ? ExcludeSemantics(
@@ -3375,14 +4333,53 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                               synopsis,
                               style: TextStyle(
                                 color: const Color(0xFFCED2DA),
-                                fontSize: referencePanel ? 13 : 15,
+                                fontSize: tv
+                                    ? math.max(14, unit * 1.53)
+                                    : referencePanel
+                                    ? 13
+                                    : 15,
                                 height: 1.35,
                               ),
                             ),
                           ),
                   ),
                 ),
-              SizedBox(height: referencePanel ? 8 : (series ? 14 : 20)),
+              if (tv) ...seriesProgress,
+              if (endTime != null)
+                Padding(
+                  padding: EdgeInsets.only(top: unit),
+                  child: Wrap(
+                    spacing: unit,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (_hasResume(resume) &&
+                          resume!.duration > Duration.zero) ...[
+                        SizedBox(
+                          width: unit * 13,
+                          child: LinearProgressIndicator(
+                            value: resume.progress,
+                            color: AppColors.accent,
+                            backgroundColor: AppColors.panelHi,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                        if (_remainingLabel(resume) case final left?)
+                          Text(left),
+                      ],
+                      Text(
+                        endTime,
+                        style: const TextStyle(color: AppColors.textLo),
+                      ),
+                    ],
+                  ),
+                ),
+              SizedBox(
+                height: tv
+                    ? unit * (series ? 1 : 1.75)
+                    : referencePanel
+                    ? 8
+                    : (series ? 14 : 20),
+              ),
               Wrap(
                 spacing: 12,
                 runSpacing: 10,
@@ -3392,7 +4389,9 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                     FilledButton.icon(
                       key: const ValueKey('media.details.play'),
                       focusNode: _playFocusNode,
-                      style: primaryStyle,
+                      style: tv && widget.onDownload != null
+                          ? _downloadStyle(actionStyle)
+                          : primaryStyle,
                       autofocus: true,
                       onFocusChange: (value) =>
                           _revealControl(_playFocusNode, value),
@@ -3406,9 +4405,11 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                       ),
                       label: Text(
                         resumingEpisode
-                            ? tr('Resume {episode}', {
-                                'episode': _episodeNumberLabel(continuation),
-                              })
+                            ? _supporterResumeLabel(
+                                tr('Resume {episode}', {
+                                  'episode': _episodeNumberLabel(continuation),
+                                }),
+                              )
                             : continuing
                             ? tr('Play {episode}', {
                                 'episode': _episodeNumberLabel(continuation),
@@ -3440,6 +4441,32 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                       onPressed: _showEpisodes,
                       icon: const Icon(Icons.video_library_outlined),
                       label: Text(tr('View episodes')),
+                    ),
+                  if (widget.onDownload != null &&
+                      (_item.kind == ContentKind.movie ||
+                          _item.kind == ContentKind.episode))
+                    OutlinedButton.icon(
+                      key: const ValueKey('media.details.download'),
+                      focusNode: _downloadFocusNode,
+                      style: _downloadStyle(actionStyle),
+                      onFocusChange: (value) =>
+                          _revealControl(_downloadFocusNode, value),
+                      onPressed: () => _download(_item),
+                      icon: const Icon(Icons.download_outlined),
+                      label: ListenableBuilder(
+                        listenable: VodDownloads.instance,
+                        builder: (context, _) {
+                          final job = widget.currentDownload?.call();
+                          if (job == null) return Text(tr('Download'));
+                          final percent = job.percent;
+                          return Text(
+                            job.status == VodStatus.downloading &&
+                                    percent != null
+                                ? '${job.statusLabel} $percent%'
+                                : job.statusLabel,
+                          );
+                        },
+                      ),
                     ),
                   if (_item.kind == ContentKind.movie ||
                       _item.kind == ContentKind.series)
@@ -3502,13 +4529,15 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                             ),
                             const SizedBox(width: 8),
                           ],
-                          Text(
-                            _loadingProviderDetails
-                                ? tr('Loading provider details…')
-                                : tr('Could not load provider details.'),
-                            style: const TextStyle(
-                              color: AppColors.textLo,
-                              fontSize: 12,
+                          Flexible(
+                            child: Text(
+                              _loadingProviderDetails
+                                  ? tr('Loading provider details…')
+                                  : tr('Could not load provider details.'),
+                              style: const TextStyle(
+                                color: AppColors.textLo,
+                                fontSize: 12,
+                              ),
                             ),
                           ),
                         ],
@@ -3516,68 +4545,7 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
                     ),
                 ],
               ),
-              if (_seriesProgress case final progress?
-                  when progress.latestEpisode != null) ...[
-                SizedBox(height: referencePanel ? 4 : 14),
-                Container(
-                  key: const ValueKey('media.details.seriesProgress'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.ink.withValues(alpha: 0.66),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Wrap(
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 16,
-                    runSpacing: 4,
-                    children: [
-                      Text(
-                        tr('Watched episodes: {count}', {
-                          'count': progress.watchedCount,
-                        }),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        tr('Last watched: {episode}', {
-                          'episode': _episodeSemanticsLabel(
-                            progress.latestEpisode!,
-                          ),
-                        }),
-                        style: const TextStyle(
-                          color: AppColors.textLo,
-                          fontSize: 13,
-                        ),
-                      ),
-                      if (_seriesComplete) ...[
-                        Text(
-                          tr('All available episodes watched'),
-                          style: const TextStyle(
-                            color: AppColors.accent,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ] else if (continuation != null) ...[
-                        Text(
-                          _hasResume(progress.latestPosition)
-                              ? _episodePlaybackLabel(progress.latestPosition!)
-                              : tr('Next episode: {episode}', {
-                                  'episode': _episodeSemanticsLabel(
-                                    continuation,
-                                  ),
-                                }),
-                          style: const TextStyle(
-                            color: AppColors.accent,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+              if (!tv) ...seriesProgress,
             ],
           ),
         ),
@@ -3586,13 +4554,34 @@ class _MediaDetailsSheetState extends State<MediaDetailsSheet> {
   }
 }
 
+ButtonStyle _downloadStyle([ButtonStyle? base]) =>
+    (base ?? const ButtonStyle()).copyWith(
+      backgroundColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.focused)
+            ? AppColors.accent
+            : base?.backgroundColor?.resolve(states),
+      ),
+      foregroundColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.focused)
+            ? AppColors.ink
+            : AppColors.textHi,
+      ),
+      side: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.focused)
+            ? const BorderSide(color: Colors.white, width: 2)
+            : const BorderSide(color: AppColors.line),
+      ),
+    );
+
 class _MediaInformation extends StatelessWidget {
   final MediaInfo info;
   final bool referencePanel;
+  final bool series;
 
   const _MediaInformation({
     required this.info,
     required this.referencePanel,
+    required this.series,
   });
 
   @override
@@ -3625,12 +4614,18 @@ class _MediaInformation extends StatelessWidget {
       padding: EdgeInsets.only(bottom: referencePanel ? 6 : 20),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final tv = isTelevision;
+          final unit = (constraints.maxWidth / 91).clamp(9.0, 17.0);
           final wide =
               constraints.maxWidth >= (referencePanel ? 680 : 880) &&
               MediaQuery.textScalerOf(context).scale(15) <= 20;
           final heading = Theme.of(context).textTheme.titleLarge?.copyWith(
             fontWeight: FontWeight.w700,
-            fontSize: referencePanel ? 19 : null,
+            fontSize: tv
+                ? unit * 2.02
+                : referencePanel
+                ? 19
+                : null,
           );
           final details = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3644,7 +4639,7 @@ class _MediaInformation extends StatelessWidget {
                       (constraints.maxWidth - (columns - 1) * 8) / columns;
                   return Wrap(
                     spacing: 8,
-                    runSpacing: 4,
+                    runSpacing: tv ? unit * 0.65 : 4,
                     children: [
                       for (final (id, label, value) in rows)
                         SizedBox(
@@ -3663,17 +4658,22 @@ class _MediaInformation extends StatelessWidget {
                               children: [
                                 Text(
                                   label,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: AppColors.textLo,
-                                    fontSize: 13,
+                                    fontSize: tv
+                                        ? math.max(13, unit * 1.23)
+                                        : 13,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   value,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: AppColors.textHi,
-                                    fontSize: 15,
+                                    fontSize: tv
+                                        ? math.max(15, unit * 1.44)
+                                        : 15,
+                                    fontWeight: tv ? FontWeight.w600 : null,
                                     height: 1.4,
                                   ),
                                 ),
@@ -3687,6 +4687,32 @@ class _MediaInformation extends StatelessWidget {
               ),
             ],
           );
+          if (tv) {
+            final cast = _tvCast(context, heading, unit);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Divider(color: AppColors.line, height: 2 * unit),
+                if (!series &&
+                    wide &&
+                    rows.isNotEmpty &&
+                    info.cast.isNotEmpty &&
+                    info.cast.length <= 3)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 137, child: details),
+                      SizedBox(width: unit * 3.1),
+                      Expanded(flex: 100, child: cast),
+                    ],
+                  )
+                else ...[
+                  if (info.cast.isNotEmpty) cast,
+                  if (rows.isNotEmpty) details,
+                ],
+              ],
+            );
+          }
           if (info.cast.isEmpty) return details;
           final cast = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3775,11 +4801,92 @@ class _MediaInformation extends StatelessWidget {
     );
   }
 
-  Widget _castPhoto(BuildContext context, MediaCastMember member) {
-    const fallback = ColoredBox(
+  Widget _tvCast(BuildContext context, TextStyle? heading, double unit) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final diameter = unit * 7.32;
+    final name = math.max(14.0, unit * 1.32);
+    final role = math.max(12.0, unit * 1.19);
+    final extent = math.max(unit * 12.5, scaler.scale(name) * 8);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(tr('Cast'), style: heading),
+        const SizedBox(height: 8),
+        SizedBox(
+          height:
+              diameter + 30 + 2.6 * (scaler.scale(name) + scaler.scale(role)),
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            itemExtent: extent,
+            itemCount: info.cast.length,
+            scrollCacheExtent: ScrollCacheExtent.pixels(extent * 2),
+            itemBuilder: (context, index) {
+              final member = info.cast[index];
+              return _MediaInformationEntry(
+                key: ValueKey('media.details.cast.$index'),
+                routeKey: 'media.details.cast.$index',
+                padding: const EdgeInsets.all(4),
+                child: Column(
+                  children: [
+                    _castPhoto(context, member, diameter: diameter),
+                    const SizedBox(height: 6),
+                    Text(
+                      member.name,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: name,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                      ),
+                    ),
+                    if (member.role case final character?)
+                      Text(
+                        character,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: role,
+                          color: AppColors.textLo,
+                          height: 1.25,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _castPhoto(
+    BuildContext context,
+    MediaCastMember member, {
+    double? diameter,
+  }) {
+    final fallback = ColoredBox(
       color: AppColors.panelHi,
       child: Center(
-        child: Icon(Icons.person_outline_rounded, color: AppColors.textLo),
+        child: diameter == null
+            ? const Icon(Icons.person_outline_rounded, color: AppColors.textLo)
+            : FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  member.name
+                      .split(' ')
+                      .take(2)
+                      .map((part) => part.characters.first)
+                      .join(),
+                  style: TextStyle(
+                    color: AppColors.textLo,
+                    fontSize: diameter * 0.28,
+                  ),
+                ),
+              ),
       ),
     );
     final photos = [?member.photoUrl, ...member.photoFallbackUrls];
@@ -3801,10 +4908,10 @@ class _MediaInformation extends StatelessWidget {
 
     return ExcludeSemantics(
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.control),
+        borderRadius: BorderRadius.circular(diameter ?? AppRadius.control),
         child: SizedBox(
-          width: 48,
-          height: 64,
+          width: diameter ?? 48,
+          height: diameter ?? 64,
           child: portrait(0),
         ),
       ),
@@ -3929,6 +5036,18 @@ void _revealDetailsRow(BuildContext context) {
   final viewport = object == null ? null : RenderAbstractViewport.maybeOf(object);
   final scrollable = Scrollable.maybeOf(context);
   if (object == null || viewport == null || scrollable == null) return;
+  if (scrollable.position.axis == Axis.horizontal) {
+    // The actor and its row can be hidden on different axes.
+    Scrollable.ensureVisible(
+      context,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
+    Scrollable.ensureVisible(
+      context,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+    );
+    return;
+  }
   final leading = viewport.getOffsetToReveal(object, 0).offset;
   final trailing = viewport.getOffsetToReveal(object, 1).offset;
   final offset = scrollable.position.pixels;
@@ -3947,6 +5066,48 @@ class _MetadataAttribution extends StatelessWidget {
   const _MetadataAttribution({required this.item});
 
   final MediaItem item;
+
+  static String? _ratingCredit(Map wiki) {
+    final source = wiki['rating_source'];
+    if (source is! String || source.isEmpty) return null;
+    return [
+      source,
+      if (wiki['rating_date'] case final String date) date,
+    ].join(' · ');
+  }
+
+  // The full linked credits are available by opening this tile's details.
+  static Widget caption(
+    MediaItem item, {
+    bool posterOnly = false,
+    bool reserveSpace = false,
+    Widget fallback = const SizedBox.shrink(),
+  }) {
+    final metadata = item.extra['metadata'];
+    final wiki = metadata is Map
+        ? metadata[WikimediaClient.providerName]
+        : null;
+    final parts = [
+      if (wiki is Map) ...[
+        if (wiki['commons_url'] is String) ...[
+          'Commons',
+          if (wiki['commons_artist'] case final String artist) artist,
+          if (wiki['commons_license'] case final String license) license,
+        ],
+        if (!posterOnly && wiki['wikipedia_url'] is String)
+          'Wikipedia CC BY-SA 4.0',
+        ?_ratingCredit(wiki),
+      ],
+      if (metadata is Map && metadata['tvmaze'] is Map) 'TVmaze CC BY-SA 4.0',
+    ];
+    if (parts.isEmpty && !reserveSpace) return fallback;
+    return Text(
+      parts.join(' · '),
+      maxLines: posterOnly ? 3 : 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: posterOnly ? 9 : 11, color: AppColors.textLo),
+    );
+  }
 
   Uri? _link(Object? value, Set<String> hosts) {
     final url = value is String ? Uri.tryParse(value) : null;
@@ -4032,6 +5193,8 @@ class _MetadataAttribution extends StatelessWidget {
         ],
         if (wiki is Map && RegExp(r'^Q[1-9]\d*$').hasMatch('${wiki['id']}'))
           _sourceLink(Uri.https('www.wikidata.org', '/wiki/${wiki['id']}'), tr('Wikidata')),
+        if (wiki is Map)
+          if (_ratingCredit(wiki) case final credit?) Text(credit),
         if (wikipedia != null) ...[
           _sourceLink(wikipedia, tr('Wikipedia (excerpt)')),
           _sourceLink(
@@ -4140,7 +5303,15 @@ class _MetadataStatus extends StatelessWidget {
                   style: const TextStyle(color: AppColors.textLo, fontSize: 12),
                 ),
               ),
-              if (onRefresh != null)
+              if (isTelevision && onRefresh != null)
+                Flexible(
+                  child: OutlinedButton.icon(
+                    onPressed: loading ? null : onRefresh,
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: Text(tr('Refresh metadata')),
+                  ),
+                )
+              else if (onRefresh != null)
                 IconButton(
                   tooltip: tr('Refresh metadata'),
                   visualDensity: VisualDensity.compact,
@@ -4186,24 +5357,30 @@ String _episodeNumberLabel(MediaItem episode) =>
       })
     : episode.title;
 
+String _supporterResumeLabel(String label) => '$label · Supporter';
+
 bool _hasResume(PlaybackPosition? position) =>
     position != null && !position.isFinished && position.position > Duration.zero;
 
 String _episodePlaybackLabel(PlaybackPosition position) => position.isFinished
     ? tr('Watched')
-    : tr('Resume from {position}', {
-        'position': _positionLabel(position.position),
-      });
+    : _supporterResumeLabel(
+        tr('Resume from {position}', {
+          'position': playbackPositionLabel(position.position),
+        }),
+      );
 
 class _SeriesBrowser extends StatefulWidget {
   final bool referencePanel;
   final LibraryRepository repo;
   final Future<MediaLibrarySnapshot> seasons;
+  final ValueChanged<MediaLibrarySnapshot> onSeasonsChanged;
   final bool historyReady;
   final MediaItem? preferredEpisode;
   final Future<MediaLibrarySnapshot> Function(MediaItem season) episodesFor;
   final MediaItem artworkFallback;
   final ValueChanged<MediaItem> onPlayEpisode;
+  final void Function(MediaItem, MediaLibrarySnapshot)? onDownload;
   final ValueChanged<Iterable<String>?> onEpisodesChanged;
 
   final ValueChanged<FocusNode> onSelectedSeasonFocusNode;
@@ -4214,11 +5391,13 @@ class _SeriesBrowser extends StatefulWidget {
     required this.referencePanel,
     required this.repo,
     required this.seasons,
+    required this.onSeasonsChanged,
     required this.historyReady,
     required this.preferredEpisode,
     required this.episodesFor,
     required this.artworkFallback,
     required this.onPlayEpisode,
+    required this.onDownload,
     required this.onEpisodesChanged,
     required this.onSelectedSeasonFocusNode,
     required this.onExitAfterLastSeason,
@@ -4234,7 +5413,8 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
   final _seasonFocusNodes = <String, FocusNode>{};
   final _pages = <String, MediaLibrarySnapshot>{};
   final _pagingTokens = <String, LoadToken>{};
-  final _pagingErrors = <String, Object>{};
+  // A page with no new items also needs a manual fallback, without an error.
+  final _pageFallbacks = <String, Object?>{};
   final _pageFocusNodes = <String, FocusNode>{};
   final _episodeRailKeys = <String, GlobalKey<_EpisodeRailState>>{};
   bool _focusEpisodeWhenReady = false;
@@ -4254,7 +5434,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     }
     _pagingTokens.clear();
     _pages.clear();
-    _pagingErrors.clear();
+    _pageFallbacks.clear();
   }
 
   @override
@@ -4350,7 +5530,8 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Widget _seasonTab(List<MediaItem> seasons, int index, String? selectedId) {
+  Widget _seasonTab(MediaLibrarySnapshot page, int index, String? selectedId) {
+    final seasons = page.items;
     final season = seasons[index];
     final selected = selectedId == season.id;
     final number = season.seasonNumber;
@@ -4380,6 +5561,13 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
           final next = index + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
           if (next >= 0 && next < seasons.length) {
             _focusSeason(seasons[next].id);
+          }
+          if (isTelevision &&
+              key == LogicalKeyboardKey.arrowRight &&
+              next >= seasons.length - 1 &&
+              page.hasMore &&
+              !_showPageControl(page, widget.artworkFallback)) {
+            unawaited(_loadMore(page, widget.artworkFallback));
           }
           return KeyEventResult.handled;
         }
@@ -4413,6 +5601,19 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
           key: ValueKey('media.season.${season.id}'),
           focusNode: node,
           style: ButtonStyle(
+            shape: isTelevision
+                ? const WidgetStatePropertyAll(StadiumBorder())
+                : null,
+            padding: isTelevision
+                ? const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 15, vertical: 6),
+                  )
+                : null,
+            backgroundColor: isTelevision
+                ? WidgetStatePropertyAll(
+                    selected ? AppColors.textHi : AppColors.panelHi,
+                  )
+                : null,
             minimumSize: widget.referencePanel
                 ? const WidgetStatePropertyAll(Size(54, 29))
                 : null,
@@ -4420,12 +5621,14 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
                 ? MaterialTapTargetSize.shrinkWrap
                 : null,
             foregroundColor: WidgetStatePropertyAll(
-              selected ? AppColors.textHi : AppColors.textLo,
+              selected
+                  ? (isTelevision ? AppColors.ink : AppColors.textHi)
+                  : AppColors.textLo,
             ),
             side: WidgetStateProperty.resolveWith(
               (states) => BorderSide(
                 color: states.contains(WidgetState.focused)
-                    ? AppColors.textHi
+                    ? (isTelevision ? AppColors.accent : AppColors.textHi)
                     : selected && !widget.referencePanel
                     ? AppColors.accent
                     : Colors.transparent,
@@ -4445,7 +5648,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
               ),
               if (!widget.referencePanel && showsNumber)
                 Text(numberLabel, style: const TextStyle(fontSize: 12)),
-              if (widget.referencePanel)
+              if (widget.referencePanel && !isTelevision)
                 Container(
                   width: 58,
                   height: 3,
@@ -4462,12 +5665,21 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     );
   }
 
+  bool _showPageControl(MediaLibrarySnapshot snapshot, MediaItem parent) =>
+      snapshot.hasMore &&
+      (!isTelevision ||
+          snapshot.items.isEmpty ||
+          _pageFallbacks.containsKey(_pageKey(parent)));
+
   Future<void> _loadMore(
     MediaLibrarySnapshot snapshot,
     MediaItem parent,
   ) async {
     final key = _pageKey(parent);
-    if (_pagingTokens.containsKey(key)) return;
+    if (_pagingTokens.containsKey(key) ||
+        (_pages[key]?.loadedPages ?? 0) > snapshot.loadedPages) {
+      return;
+    }
     final token = LoadToken();
     setState(() {
       if (parent.kind == ContentKind.season) {
@@ -4475,7 +5687,6 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
         _selectedSeason = parent.id;
       }
       _pagingTokens[key] = token;
-      _pagingErrors.remove(key);
     });
     try {
       widget.repo.loadToken = token;
@@ -4487,17 +5698,27 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
       setState(() {
         _pages[key] = loaded;
         _pagingTokens.remove(key);
+        if (loaded.hasMore && loaded.items.length <= snapshot.items.length) {
+          _pageFallbacks[key] = null;
+        } else {
+          _pageFallbacks.remove(key);
+        }
       });
+      if (parent.kind == ContentKind.series) widget.onSeasonsChanged(loaded);
       widget.onEpisodesChanged(null);
-      if (!loaded.hasMore && _pageFocusNodes[key]?.hasFocus == true) {
+      if (!_showPageControl(loaded, parent) &&
+          _pageFocusNodes[key]?.hasFocus == true) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
           if (parent.kind == ContentKind.series) {
             if (loaded.items.isNotEmpty) {
               _focusSeason(loaded.items.last.id);
             } else {
               widget.onExitAfterLastSeason();
             }
+          } else if (isTelevision && loaded.items.isNotEmpty) {
+            _episodeRailKeys[parent.id]?.currentState?._focusNode
+                .requestFocus();
           } else {
             _focusSeason(parent.id);
           }
@@ -4506,7 +5727,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
     } catch (error) {
       if (!mounted || !identical(_pagingTokens[key], token)) return;
       setState(() {
-        _pagingErrors[key] = error;
+        _pageFallbacks[key] = error;
         _pagingTokens.remove(key);
       });
     }
@@ -4532,7 +5753,16 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
   }) {
     final key = _pageKey(parent);
     final loading = _pagingTokens.containsKey(key);
-    final error = _pagingErrors[key];
+    final error = loading ? null : _pageFallbacks[key];
+    final node = _pageFocusNodes.putIfAbsent(
+      key,
+      () => RoutedFocusNode('media.$key.loadMore'),
+    );
+    if (isTelevision &&
+        parent.kind == ContentKind.series &&
+        snapshot.items.isEmpty) {
+      widget.onSelectedSeasonFocusNode(node);
+    }
     return Column(
       children: [
         if (error != null)
@@ -4562,10 +5792,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
           },
           child: FilledButton.icon(
             key: ValueKey('media.$key.loadMore'),
-            focusNode: _pageFocusNodes.putIfAbsent(
-              key,
-              () => RoutedFocusNode('media.$key.loadMore'),
-            ),
+            focusNode: node,
             onPressed: () => _loadMore(snapshot, parent),
             icon: loading
                 ? const SizedBox.square(
@@ -4650,6 +5877,10 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
           );
         }
         final preferredSeasonId = widget.preferredEpisode?.parentId;
+        final showMore = _showPageControl(
+          seasonSnapshot,
+          widget.artworkFallback,
+        );
         final selectedId = _seasonSelectedManually
             ? _selectedSeason
             : !widget.historyReady
@@ -4680,7 +5911,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
                 children: [
                   for (var i = 0; i < seasons.length; i++) ...[
                     if (i > 0) const SizedBox(width: 8),
-                    _seasonTab(seasons, i, selectedId),
+                    _seasonTab(seasonSnapshot, i, selectedId),
                   ],
                 ],
               ),
@@ -4691,14 +5922,14 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
                   season,
                   backfill,
                   onExitDown: () {
-                    if (seasonSnapshot.hasMore) {
+                    if (showMore) {
                       _focusPage(widget.artworkFallback);
                     } else {
                       widget.onExitAfterLastSeason();
                     }
                   },
                 ),
-            if (seasonSnapshot.hasMore)
+            if (showMore)
               _pageControl(
                 seasonSnapshot,
                 widget.artworkFallback,
@@ -4761,6 +5992,7 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
             }
             final page = _pages[_pageKey(season)] ?? episodeSnapshot.data!;
             final episodes = page.items;
+            final showMore = _showPageControl(page, season);
 
             if (episodes.isEmpty) {
               return Align(
@@ -4792,9 +6024,12 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
                     () => GlobalKey<_EpisodeRailState>(),
                   ),
                   referencePanel: widget.referencePanel,
-                  seasonId: season.id,
+                  season: season,
                   repo: widget.repo,
                   episodes: episodes,
+                  onLoadMore: page.hasMore && !showMore
+                      ? () => _loadMore(page, season)
+                      : null,
                   preferredEpisodeId: widget.preferredEpisode?.id,
                   artworkFallback:
                       season.poster?.isNotEmpty == true ||
@@ -4802,18 +6037,21 @@ class _SeriesBrowserState extends State<_SeriesBrowser> {
                       ? season
                       : widget.artworkFallback,
                   onPlayEpisode: widget.onPlayEpisode,
+                  onDownload: widget.onDownload == null
+                      ? null
+                      : (item) => widget.onDownload!(item, page),
                   onPlaybackLoaded: widget.onEpisodesChanged,
                   onReady: () => _revealSeasonEpisodes(season.id),
                   onExitUp: () => _focusSeason(season.id),
                   onExitDown: () {
-                    if (page.hasMore) {
+                    if (showMore) {
                       _focusPage(season);
                     } else {
                       onExitDown();
                     }
                   },
                 ),
-                if (page.hasMore)
+                if (showMore)
                   _pageControl(
                     page,
                     season,
@@ -4892,6 +6130,7 @@ class _EpisodeCardContent extends StatelessWidget {
               child: Row(
                 children: [
                   Flexible(
+                    fit: isTelevision ? FlexFit.tight : FlexFit.loose,
                     child: Text(
                       title,
                       maxLines: 1,
@@ -4905,8 +6144,11 @@ class _EpisodeCardContent extends StatelessWidget {
                   if (duration != null && duration > 0) ...[
                     const SizedBox(width: 8),
                     Text(
-                      '· ${_mediaDurationLabel(duration)}',
-                      style: const TextStyle(color: Colors.white),
+                      '${isTelevision ? '' : '· '}${_mediaDurationLabel(duration)}',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: isTelevision ? 12 : null,
+                      ),
                     ),
                   ],
                 ],
@@ -4928,7 +6170,11 @@ class _EpisodeCardContent extends StatelessWidget {
                     ),
                     child: Text(
                       _episodePlaybackLabel(playback!),
-                      style: const TextStyle(fontSize: 10, color: Colors.white),
+                      style: TextStyle(
+                        fontSize: isTelevision ? 12 : 10,
+                        color: Colors.white,
+                        fontWeight: isTelevision ? FontWeight.w600 : null,
+                      ),
                     ),
                   ),
                 ),
@@ -4983,7 +6229,7 @@ class _EpisodeCardContent extends StatelessWidget {
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    _positionLabel(Duration(seconds: duration)),
+                    playbackPositionLabel(Duration(seconds: duration)),
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),
@@ -5045,30 +6291,35 @@ class _EpisodeCardContent extends StatelessWidget {
 /// covers the details, so D-pad navigation never depends on an off-screen row.
 class _EpisodeRail extends StatefulWidget {
   final bool referencePanel;
-  final String seasonId;
+  final MediaItem season;
+  String get seasonId => season.id;
   final LibraryRepository repo;
   final List<MediaItem> episodes;
   final String? preferredEpisodeId;
   final MediaItem artworkFallback;
   final ValueChanged<MediaItem> onPlayEpisode;
+  final ValueChanged<MediaItem>? onDownload;
   final ValueChanged<Iterable<String>> onPlaybackLoaded;
   final VoidCallback onExitUp;
   final VoidCallback onExitDown;
   final VoidCallback onReady;
+  final VoidCallback? onLoadMore;
 
   const _EpisodeRail({
     super.key,
     required this.referencePanel,
-    required this.seasonId,
+    required this.season,
     required this.repo,
     required this.episodes,
     required this.preferredEpisodeId,
     required this.artworkFallback,
     required this.onPlayEpisode,
+    required this.onDownload,
     required this.onPlaybackLoaded,
     required this.onExitUp,
     required this.onExitDown,
     required this.onReady,
+    required this.onLoadMore,
   });
 
   @override
@@ -5080,6 +6331,8 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   late final _focusNode = RoutedFocusNode(
     'media.episode.list.${widget.seasonId}',
   );
+  final _episodeDownload = RoutedFocusNode('media.episode.download');
+  final _seasonDownload = RoutedFocusNode('media.season.download');
   late int _selectedIndex = math.max(0, _preferredEpisodeIndex);
   int get _preferredEpisodeIndex => widget.preferredEpisodeId == null
       ? -1
@@ -5090,7 +6343,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   double _itemExtent = 0;
   double _textHeight = 0;
   bool _coveredByRoute = false;
+  bool _cursorMoved = false;
   Map<String, PlaybackPosition> _playback = const {};
+  List<MediaItem>? _readEpisodes;
   StreamSubscription<void>? _playbackChanged;
   StreamSubscription<void>? _playbackReplaced;
   int _playbackLoad = 0;
@@ -5110,15 +6365,31 @@ class _EpisodeRailState extends State<_EpisodeRail> {
     });
   }
 
-  Future<void> _loadPlayback() async {
+  Future<void> _loadPlayback({bool append = false}) async {
     final load = ++_playbackLoad;
+    final previous = _readEpisodes;
+    final episodes = widget.episodes;
+    var start = 0;
+    if (!append) {
+      _readEpisodes = null;
+    } else if (previous != null && previous.length < episodes.length) {
+      // Repeated provider IDs can reorder the list instead of extending it.
+      while (start < previous.length &&
+          previous[start].id == episodes[start].id) {
+        start++;
+      }
+      if (start != previous.length) start = 0;
+    }
     try {
       final positions = await widget.repo.db.readEpisodePlaybackPositions(
         widget.repo.source.id,
-        widget.episodes.map((episode) => episode.id).toList(),
+        episodes.skip(start).map((episode) => episode.id).toList(),
       );
       if (!mounted || load != _playbackLoad) return;
-      setState(() => _playback = positions);
+      setState(() {
+        _readEpisodes = episodes;
+        _playback = start == 0 ? positions : {..._playback, ...positions};
+      });
       widget.onPlaybackLoaded(positions.keys);
     } catch (_) {
       // A failed history read must not prevent browsing or playing episodes.
@@ -5160,11 +6431,11 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   void didUpdateWidget(_EpisodeRail oldWidget) {
     super.didUpdateWidget(oldWidget);
     final episodesChanged = !identical(oldWidget.episodes, widget.episodes);
-    if (episodesChanged) unawaited(_loadPlayback());
+    if (episodesChanged) unawaited(_loadPlayback(append: true));
     final preferenceChanged =
         oldWidget.preferredEpisodeId != widget.preferredEpisodeId;
     if (!episodesChanged && !preferenceChanged) return;
-    final preferred = _preferredEpisodeIndex;
+    final preferred = _cursorMoved ? -1 : _preferredEpisodeIndex;
     if (preferred >= 0 &&
         (preferenceChanged ||
             !oldWidget.episodes.any(
@@ -5184,6 +6455,8 @@ class _EpisodeRailState extends State<_EpisodeRail> {
     unawaited(_playbackChanged?.cancel());
     unawaited(_playbackReplaced?.cancel());
     _focusNode.dispose();
+    _episodeDownload.dispose();
+    _seasonDownload.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -5248,14 +6521,14 @@ class _EpisodeRailState extends State<_EpisodeRail> {
   }
 
   void _move(int delta, {bool animate = true}) {
-    setState(() {
-      _selectedIndex = (_selectedIndex + delta).clamp(
-        0,
-        widget.episodes.length - 1,
-      );
-    });
+    final next = (_selectedIndex + delta).clamp(0, widget.episodes.length - 1);
+    _cursorMoved = isTelevision;
+    if (next != _selectedIndex) setState(() => _selectedIndex = next);
     _focusNode.requestFocus();
     _revealSelected(animate: animate);
+    if (delta > 0 && _selectedIndex >= widget.episodes.length - 2) {
+      widget.onLoadMore?.call();
+    }
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -5263,6 +6536,21 @@ class _EpisodeRailState extends State<_EpisodeRail> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if (widget.onDownload != null) {
+      if (key == LogicalKeyboardKey.arrowDown && !_seasonDownload.hasFocus) {
+        (_episodeDownload.hasFocus ? _seasonDownload : _episodeDownload)
+            .requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp && !_focusNode.hasPrimaryFocus) {
+        (_seasonDownload.hasFocus ? _episodeDownload : _focusNode)
+            .requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (!_focusNode.hasPrimaryFocus && key != LogicalKeyboardKey.arrowDown) {
+        return KeyEventResult.ignored;
+      }
+    }
     if (key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight) {
       _move(
@@ -5290,6 +6578,25 @@ class _EpisodeRailState extends State<_EpisodeRail> {
     return KeyEventResult.ignored;
   }
 
+  String get _caption {
+    final episode = widget.episodes[_selectedIndex];
+    final position = _playback[episode.id];
+    return [
+      if (episode.seasonNumber != null && episode.episodeNumber != null)
+        _episodeNumberLabel(episode),
+      episode.title,
+      if (_hasResume(position)) ?_remainingLabel(position!),
+    ].join(' · ');
+  }
+
+  String get _heading {
+    final number = widget.season.seasonNumber;
+    final label = number == null
+        ? widget.season.title
+        : tr('Season {number}', {'number': number});
+    return "${tr('Episodes')} · $label";
+  }
+
   @override
   Widget build(BuildContext context) => Focus(
     focusNode: _focusNode,
@@ -5298,9 +6605,12 @@ class _EpisodeRailState extends State<_EpisodeRail> {
     child: LayoutBuilder(
       builder: (context, constraints) {
         final available = constraints.maxWidth;
+        final tv = isTelevision;
         final cardWidth = math.min(
           available,
-          available >= 650
+          tv && available >= 600
+              ? (available - _spacing * 2) / 3
+              : available >= 650
               ? ((available - _spacing * 3) / 3).clamp(200.0, 330.0)
               : (available * 0.72).clamp(180.0, 240.0),
         );
@@ -5314,6 +6624,7 @@ class _EpisodeRailState extends State<_EpisodeRail> {
           });
         }
         return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Focus(
               descendantsAreFocusable: false,
@@ -5322,20 +6633,27 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                 children: [
                   Expanded(
                     child: Text(
-                      tr('Episodes: {count}', {
-                        'count': widget.episodes.length,
-                      }),
-                      style: const TextStyle(
-                        color: AppColors.textLo,
-                        fontSize: 12,
-                      ),
+                      tv
+                          ? _heading
+                          : tr('Episodes: {count}', {
+                              'count': widget.episodes.length,
+                            }),
+                      style: tv
+                          ? const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            )
+                          : const TextStyle(
+                              color: AppColors.textLo,
+                              fontSize: 12,
+                            ),
                     ),
                   ),
                   Text(
                     '${_selectedIndex + 1} / ${widget.episodes.length}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: AppColors.textLo,
-                      fontSize: 12,
+                      fontSize: tv ? 14 : 12,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -5348,7 +6666,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                   IconButton(
                     key: ValueKey('media.episodes.${widget.seasonId}.next'),
                     tooltip: tr('Next episode'),
-                    onPressed: _selectedIndex < widget.episodes.length - 1
+                    onPressed:
+                        _selectedIndex < widget.episodes.length - 1 ||
+                            widget.onLoadMore != null
                         ? () => _move(1)
                         : null,
                     icon: const Icon(Icons.chevron_right_rounded),
@@ -5375,8 +6695,8 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                   final episode = widget.episodes[index];
                   final playback = _playback[episode.id];
                   final selected = index == _selectedIndex;
-                  final highlighted = selected && _focusNode.hasFocus;
-                  return Padding(
+                  final highlighted = selected && _focusNode.hasPrimaryFocus;
+                  final card = Padding(
                     padding: const EdgeInsets.symmetric(
                       vertical: kFocusableCardVerticalPadding,
                     ).copyWith(right: _spacing),
@@ -5413,11 +6733,13 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                             ),
                             border: Border.all(
                               color: highlighted
-                                  ? (widget.referencePanel
+                                  ? (widget.referencePanel && !tv
                                         ? Colors.white
                                         : AppColors.accent)
+                                  : tv && selected
+                                  ? AppColors.textLo
                                   : AppColors.line,
-                              width: highlighted ? 2 : 1,
+                              width: highlighted ? (tv ? 3 : 2) : 1,
                             ),
                           ),
                           child: Material(
@@ -5442,9 +6764,58 @@ class _EpisodeRailState extends State<_EpisodeRail> {
                       ),
                     ),
                   );
+                  if (widget.onDownload == null || tv) return card;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      card,
+                      Positioned(
+                        left: 6,
+                        top: kFocusableCardVerticalPadding + 6,
+                        child: ExcludeFocus(
+                          excluding: !selected,
+                          child: IconButton(
+                            focusNode: selected ? _episodeDownload : null,
+                            style: IconButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: Colors.black87,
+                              focusColor: AppColors.accentFill,
+                            ),
+                            tooltip: tr('Download {episode}', {
+                              'episode': _episodeNumberLabel(episode),
+                            }),
+                            onPressed: () => widget.onDownload!(episode),
+                            icon: const Icon(Icons.download_outlined),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
                 },
               ),
             ),
+            if (tv)
+              Text(
+                _caption,
+                style: const TextStyle(color: AppColors.textLo, height: 1.4),
+              ),
+            if (widget.onDownload != null && tv)
+              OutlinedButton.icon(
+                focusNode: _episodeDownload,
+                style: _downloadStyle(),
+                onPressed: () =>
+                    widget.onDownload!(widget.episodes[_selectedIndex]),
+                icon: const Icon(Icons.download_outlined),
+                label: Text(tr('Download episode')),
+              ),
+            if (widget.onDownload != null)
+              OutlinedButton.icon(
+                focusNode: _seasonDownload,
+                style: _downloadStyle(),
+                onPressed: () => widget.onDownload!(widget.season),
+                icon: const Icon(Icons.download_outlined),
+                label: Text(tr('Download season')),
+              ),
           ],
         );
       },

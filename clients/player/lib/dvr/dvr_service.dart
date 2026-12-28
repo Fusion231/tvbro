@@ -67,14 +67,14 @@ class DvrService extends ChangeNotifier {
        // ignore: prefer_initializing_formals
        _retryPolicy = retryPolicy,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
-       _availableDiskBytes = availableDiskBytes ?? _platformAvailableDiskBytes;
+       _availableDiskBytes = availableDiskBytes ?? platformAvailableDiskBytes;
 
   DvrService._()
     : _directory = null,
       _settings = const DvrSettings(),
       _retryPolicy = const DvrRetryPolicy(),
       _httpClientFactory = HttpClient.new,
-      _availableDiskBytes = _platformAvailableDiskBytes;
+      _availableDiskBytes = platformAvailableDiskBytes;
 
   static final DvrService instance = DvrService._();
   static const _foreground = MethodChannel('tvbro/dvr_capture');
@@ -1004,7 +1004,7 @@ class _Capture {
   Future<StreamInfo> Function()? resolveAgain;
   final Completer<void> ready = Completer<void>();
   final Completer<void> finished = Completer<void>();
-  final Completer<void> _cancellation = Completer<void>();
+  Completer<Never>? _cancelWait;
   final List<_MediaSegment> segments = [];
   final Map<String, _Asset> _assets = {};
   final Map<String, String> _remoteAssets = {};
@@ -1108,15 +1108,25 @@ class _Capture {
   void cancel() {
     if (cancelled) return;
     cancelled = true;
-    _cancellation.complete();
+    _cancelWait?.completeError(const _CaptureCancelled());
     _request?.abort();
     client.close(force: true);
   }
 
-  Future<T> _wait<T>(Future<T> future) => Future.any([
-    future,
-    _cancellation.future.then<T>((_) => throw const _CaptureCancelled()),
-  ]);
+  Future<T> _wait<T>(Future<T> future) async {
+    if (cancelled) {
+      future.ignore();
+      throw const _CaptureCancelled();
+    }
+    // Capture reads are serial. A shared future would retain every past read.
+    assert(_cancelWait == null);
+    final signal = _cancelWait = Completer<Never>();
+    try {
+      return await Future.any<T>([future, signal.future]);
+    } finally {
+      _cancelWait = null;
+    }
+  }
 
   Future<void> run() async {
     try {
@@ -2282,7 +2292,7 @@ Future<void> _durableCopy(File source, File destination) async {
   }
 }
 
-Future<int?> _platformAvailableDiskBytes(Directory directory) async {
+Future<int?> platformAvailableDiskBytes(Directory directory) async {
   if (Platform.isAndroid) {
     try {
       return await DvrService._foreground.invokeMethod<int>('availableBytes');

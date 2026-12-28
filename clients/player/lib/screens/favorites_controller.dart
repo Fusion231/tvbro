@@ -29,6 +29,7 @@ class FavoritesController extends ChangeNotifier {
   /// (Re)load the favorites for [kind] from the database.
   Future<void> load(ContentKind kind) => _enqueue(kind, () async {
     final loaded = await repo.db.readFavoriteIds(repo.source.id, kind);
+    if (setEquals(_byKind[kind], loaded)) return;
     _byKind[kind] = loaded;
     if (!_disposed) notifyListeners();
   });

@@ -411,6 +411,7 @@ class LiveTabView extends StatelessWidget {
   final String? selectedCategoryId;
 
   final ValueChanged<String?> onCategorySelected;
+  final int homeVisit;
 
   /// Built lazily (only when the wide preview panel actually renders) so no
   /// video output — native platform view or media_kit texture — is created
@@ -460,6 +461,7 @@ class LiveTabView extends StatelessWidget {
     required this.categories,
     required this.selectedCategoryId,
     required this.onCategorySelected,
+    this.homeVisit = 0,
     required this.previewVideoBuilder,
     required this.previewLoading,
     this.previewRetainVideo = false,
@@ -657,66 +659,65 @@ class LiveTabView extends StatelessWidget {
         metrics.outerPadding,
         8,
       ),
-      child: Row(
-        children: [
-          SizedBox(
-            key: const ValueKey('live.categoryPane'),
-            width: categoryPaneWidth,
-            // Only the category cursor + the sidebar's own focus repaint
-            // this pane; walking the channel list must not.
-            child: ListenableBuilder(
-              listenable: focus.categorySelection,
-              builder: (context, _) => _LiveCategoryPane(
-                categories: categories,
-                selectedCategoryId: selectedCategoryId,
-                selectedIndex: focus.selectedCategoryIndex,
-                focusNode: focus.categoriesFocusNode,
-                onKey: focus.handleCategoriesKey,
-                scrollController: categoryScrollController,
-                onSelected: onCategorySelected,
-                onSelectIndex: (i) => focus.selectCategory(i, reveal: false),
-                rowExtent: categoryRowExtent,
-              ),
+      child: categorySidebarLayout(
+        visit: homeVisit,
+        liveWidth: categoryPaneWidth,
+        onOpen: focus.focusCategories,
+        sidebar: SizedBox(
+          key: const ValueKey('live.categoryPane'),
+          width: categoryPaneWidth,
+          // Only the category cursor + the sidebar's own focus repaint
+          // this pane; walking the channel list must not.
+          child: ListenableBuilder(
+            listenable: focus.categorySelection,
+            builder: (context, _) => _LiveCategoryPane(
+              categories: categories,
+              selectedCategoryId: selectedCategoryId,
+              selectedIndex: focus.selectedCategoryIndex,
+              focusNode: focus.categoriesFocusNode,
+              onKey: focus.handleCategoriesKey,
+              scrollController: categoryScrollController,
+              onSelected: onCategorySelected,
+              onSelectIndex: (i) => focus.selectCategory(i, reveal: false),
+              rowExtent: categoryRowExtent,
             ),
           ),
-          SizedBox(width: metrics.paneGap),
-          Expanded(
-            child: Column(
-              children: [
-                ?header,
-                // The panel follows the channel cursor (it shows the
-                // selected channel until a preview locks it) and its own
-                // controls' focus — but not which list holds the D-pad.
-                ListenableBuilder(
-                  listenable: guideSelection == null
-                      ? focus.previewRegion
-                      : Listenable.merge([
-                          focus.previewRegion,
-                          guideSelection!,
-                        ]),
-                  builder: (context, _) => _buildPreviewPanel(context, metrics),
-                ),
-                SizedBox(height: metrics.paneGap),
-                Expanded(
-                  // The sidebar above stays mounted either way; only this
-                  // slot swaps to the message. Deliberately *not*
-                  // `_buildChannelList` over an empty list — that node
-                  // handles no keys, so arrows would escape to geometry
-                  // traversal instead of staying in the live body.
-                  child:
-                      emptyBody ??
-                      (guideBuilder?.call() ??
-                          _buildChannelList(
-                            context,
-                            metrics,
-                            wide: true,
-                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
-                          )),
-                ),
-              ],
+        ),
+        gap: metrics.paneGap,
+        content: Column(
+          children: [
+            ?header,
+            // The panel follows the channel cursor (it shows the
+            // selected channel until a preview locks it) and its own
+            // controls' focus — but not which list holds the D-pad.
+            ListenableBuilder(
+              listenable: guideSelection == null
+                  ? focus.previewRegion
+                  : Listenable.merge([
+                      focus.previewRegion,
+                      guideSelection!,
+                    ]),
+              builder: (context, _) => _buildPreviewPanel(context, metrics),
             ),
-          ),
-        ],
+            SizedBox(height: metrics.paneGap),
+            Expanded(
+              // The sidebar above stays mounted either way; only this
+              // slot swaps to the message. Deliberately *not*
+              // `_buildChannelList` over an empty list — that node
+              // handles no keys, so arrows would escape to geometry
+              // traversal instead of staying in the live body.
+              child:
+                  emptyBody ??
+                  (guideBuilder?.call() ??
+                      _buildChannelList(
+                        context,
+                        metrics,
+                        wide: true,
+                        padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
+                      )),
+            ),
+          ],
+        ),
       ),
     );
     return body;
@@ -836,6 +837,7 @@ class _LiveCategoryPane extends StatelessWidget {
           selected: id == selectedCategoryId,
           focused: focusNode.hasFocus && index == selectedIndex,
           onTap: () {
+            if (isTelevision) focusNode.requestFocus();
             onSelectIndex(index);
             onSelected(id);
           },
@@ -2036,7 +2038,10 @@ class _ChannelTileState extends State<_ChannelTile> {
             onTap: onTap,
             onLongPress: widget.onLongPress,
             child: AnimatedContainer(
-              duration: appMotion(context, const Duration(milliseconds: 120)),
+              // Remote repeats would keep several rows animating at once.
+              duration: isTelevision
+                  ? Duration.zero
+                  : appMotion(context, const Duration(milliseconds: 120)),
               decoration: BoxDecoration(
                 // Hover is painted by this container, not by the InkWell's
                 // (fully occluded) hoverColor, and stays distinct from the
@@ -2060,11 +2065,15 @@ class _ChannelTileState extends State<_ChannelTile> {
               // With the ring in `decoration` the cursor row had 2 px less
               // height and width than its neighbours — which is why a row that
               // fitted everywhere else overflowed the moment it was selected.
+              // Keep the foreground layer mounted on TV. Removing it also
+              // unmounts the logo, programme and controls on each cursor step.
               foregroundDecoration: active
                   ? BoxDecoration(
                       borderRadius: BorderRadius.circular(AppRadius.tile),
                       border: Border.all(color: AppColors.accent, width: 2),
                     )
+                  : isTelevision
+                  ? const BoxDecoration()
                   : null,
               child: Padding(
                 padding: EdgeInsets.symmetric(

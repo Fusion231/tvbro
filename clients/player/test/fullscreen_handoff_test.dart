@@ -735,7 +735,31 @@ void main() {
       );
     });
 
-    test('a zap turns every resume into a restart on the ended channel', () {
+    test('only a confirmed Android handback resumes a zapped preview', () {
+      PreviewReturnAction returned(FullscreenHandoff decision, bool hasStream) =>
+          decidePreviewReturn(
+            hotSwapped: false,
+            resumePreviewOnReturn: true,
+            zapped: true,
+            decision: decision,
+            previewHasStream: hasStream,
+            retainedNativeZap: true,
+          );
+      expect(
+        returned(FullscreenHandoff.adoptNative, true),
+        PreviewReturnAction.resumeAdopted,
+      );
+      expect(
+        returned(FullscreenHandoff.adoptNative, false),
+        PreviewReturnAction.restartOnEndedChannel,
+      );
+      expect(
+        returned(FullscreenHandoff.adoptEmbedded, true),
+        PreviewReturnAction.restartOnEndedChannel,
+      );
+    });
+
+    test('an unconfirmed zap restarts on the ended channel', () {
       // Once the session has left the launch channel, resuming would put a
       // channel the user navigated away from back in the panel — and, on an
       // adopted engine, leave it holding a single-connection account's only

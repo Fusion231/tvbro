@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/screens/epg_grid_screen.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -43,6 +45,45 @@ class _GuideDatabase implements AppDatabase {
 }
 
 void main() {
+  testWidgets('TV scrolling batches guide reads within the row buffer', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    final db = _GuideDatabase();
+    final source = DemoSource();
+    addTearDown(db.changed.close);
+    addTearDown(source.dispose);
+    addTearDown(() => tester.pumpWidget(const SizedBox()));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EpgGridScreen(
+            repo: LibraryRepository(source: source, db: db),
+            channels: [
+              for (var i = 0; i < 1000; i++)
+                Channel(id: 'ch$i', name: 'Channel $i'),
+            ],
+            embedded: true,
+            rowExtent: 100,
+            now: () => db.at,
+            onPlayChannel: (_) {},
+            onPlayArchive: (_, _) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    db.batches.clear();
+    for (var i = 0; i < 24; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Guide 1 ch24').hitTestable(), findsOneWidget);
+    expect(db.batches.length, lessThanOrEqualTo(4));
+    expect(db.batches.expand((ids) => ids).length, lessThan(40));
+  });
+
   testWidgets(
     'guide refresh retains only the viewport buffer and selected row',
     (tester) async {

@@ -154,6 +154,7 @@ class MpvController(
         mpv.observeProperty("volume", MPVLib.MpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("mute", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
         mpv.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("aid", MPVLib.MpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("track-list/count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
     }
 
@@ -358,6 +359,7 @@ class MpvController(
             "volume" -> {
                 state.volume = (value / 100f).coerceIn(0f, 1f)
             }
+            "aid" -> state.selectedAudioId = value.toString()
             "track-list/count" -> refreshTracks()
         }
     }

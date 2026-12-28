@@ -32,6 +32,8 @@ import '../data/update_installer.dart';
 import '../data/update_service.dart';
 import '../data/update_store.dart';
 import '../dvr/dvr_scheduler.dart';
+import '../downloads/vod_downloads.dart';
+import '../downloads/vod_platform.dart' show onOpenVodDownloads;
 import '../sources/source.dart';
 import '../sources/source_config.dart';
 import '../theme.dart';
@@ -47,8 +49,10 @@ import '../widgets/playlist_expiry_notice.dart';
 import '../widgets/stripe_supporter_trial.dart';
 import '../widgets/supporter_trial_prompt.dart';
 import 'account_screen.dart';
+import '../widgets/supporter_gate.dart';
 import 'channel_list_screen.dart';
 import 'cloud_sync_screen.dart';
+import 'downloads_screen.dart';
 import 'legal_screen.dart';
 import 'profile_pick_screen.dart';
 import 'profile_setup_screen.dart';
@@ -126,6 +130,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (VodDownloads.supported) onOpenVodDownloads = _openDownloads;
     assert(() {
       _installKeyboardLogger();
       return true;
@@ -390,6 +395,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return;
     }
     if (state != AppLifecycleState.resumed || !mounted) return;
+    if (VodDownloads.supported) unawaited(VodDownloads.instance.onForeground());
     unawaited(_resumeApp());
   }
 
@@ -526,6 +532,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (onOpenVodDownloads == _openDownloads) onOpenVodDownloads = null;
     _preloadToken?.cancel();
     _stopCatalogRefresh();
     _refreshStatus.dispose();
@@ -635,6 +642,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return;
     }
     final previousSource = _source;
+    if (VodDownloads.supported) {
+      unawaited(
+        VodDownloads.instance.initialize(widget.db, widget.store).catchError((
+          Object _,
+        ) {
+          DiagnosticsLog.instance.add('downloads', 'Local storage unavailable');
+        }),
+      );
+    }
     final previousProviders = _metadataProviders;
     final sharedPlaylist = src is M3uSource;
     setState(() {
@@ -905,9 +921,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         generation == _loadActiveGeneration &&
         identical(repo, _repo);
     try {
-      final channels = await widget.db.readChannels(repo.source.id);
-      if (!current() || channels.isEmpty) return;
-      await repo.refreshEpg(channels, forceRefresh: forceRefresh);
+      await repo.refreshEpg(null, forceRefresh: forceRefresh, isCurrent: current);
+      if (!current()) return;
       final refresh = repo.pendingEpgRefresh;
       if (refresh == null) return;
       await refresh;
@@ -1319,6 +1334,41 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     await localStore.save(profile.withSnapshot(snapshot));
   }
 
+  bool _openingDownloads = false;
+
+  Future<void> _openDownloads() async {
+    if (_openingDownloads || !mounted) return;
+    _openingDownloads = true;
+    try {
+      await _showDownloads();
+    } finally {
+      _openingDownloads = false;
+    }
+  }
+
+  Future<void> _showDownloads() async {
+    if (!await unlockParentalContent(context) || !mounted) return;
+    try {
+      await VodDownloads.instance.initialize(widget.db, widget.store);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('Could not open downloads.'))),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (VodDownloads.instance.items.isEmpty &&
+        !await requireSupporter(context, SupporterFeature.vodDownloads)) {
+      return;
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const DownloadsScreen()),
+    );
+  }
+
   Future<void> _openRecordings() async {
     if (!await unlockParentalContent(context) || !mounted) return;
     await Navigator.of(context).push<void>(
@@ -1328,6 +1378,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   Future<void> _changeProfile() async {
     ParentalControlService.instance.lock();
+    if (VodDownloads.supported) await VodDownloads.instance.close();
     await _pauseCloudAutoSync();
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -1380,6 +1431,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _openCloudSettings() async {
+    if (VodDownloads.supported) await VodDownloads.instance.close();
     await _pauseForSourcePreferences();
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -1544,6 +1596,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       }
       return _preloadingContent
           ? Scaffold(
+              bottomNavigationBar: VodDownloads.supported
+                  ? SafeArea(
+                      top: false,
+                      child: TextButton.icon(
+                        onPressed: _openDownloads,
+                        icon: const Icon(Icons.download_for_offline_outlined),
+                        label: Text(tr('Downloads')),
+                      ),
+                    )
+                  : null,
               body: LibraryPreloadProgress(
                 stages: _preloadStages,
                 work: work,
@@ -1591,6 +1653,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               onPressed: () => Navigator.of(context)
                   .push(MaterialPageRoute(builder: (_) => const LegalScreen())),
             ),
+            if (VodDownloads.supported)
+              IconButton(
+                tooltip: tr('Downloads'),
+                icon: const Icon(Icons.download_for_offline_outlined),
+                onPressed: _openDownloads,
+              ),
           ],
         ),
         // Edge-to-edge (targetSdk 35+): centred content can still reach the
@@ -1691,6 +1759,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       onBeforeSourcePreferences: _pauseForSourcePreferences,
       onSourcePreferencesChanged: () => unawaited(_resumeSourcePreferences()),
       onOpenRecordings: _openRecordings,
+      onOpenDownloads: VodDownloads.supported ? _openDownloads : null,
       profileName: _profileName,
       profileColorIndex: _profileColorIndex,
       homeHeader: trial,

@@ -12,6 +12,7 @@ enum SupporterFeature {
   favorites,
   automaticFavorites,
   vodResume,
+  vodDownloads,
   multiView,
 }
 

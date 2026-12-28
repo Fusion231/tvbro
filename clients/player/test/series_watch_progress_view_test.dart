@@ -10,6 +10,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/screens/media_tab_view.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -177,12 +178,39 @@ void main() {
       ),
     );
     await pumpUntil(tester, find.text('Season 1'));
-    await pumpUntil(tester, find.text('Episodes: 3'));
+    await pumpUntil(
+      tester,
+      find.text(isTelevision ? 'Episodes · Season 1' : 'Episodes: 3'),
+    );
   }
 
   Finder primary() => find.byKey(const ValueKey('media.details.play'));
   Finder summary() =>
       find.byKey(const ValueKey('media.details.seriesProgress'));
+
+  testWidgets(
+    'TV shows episode progress above the resume and restart actions',
+    (tester) async {
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      await seedSeason(tester);
+      await save(tester, 'bbb', finished: false);
+      MediaItem? restarted;
+      await open(tester, onPlayEpisodeFromStart: (item) => restarted = item);
+      await pumpUntil(tester, summary());
+      expect(
+        tester.getRect(summary()).bottom,
+        lessThan(tester.getRect(primary()).top),
+      );
+      expect(find.text('Resume S1E1 · Supporter'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(restarted?.id, 'bbb');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('series shows watched history and the next episode', (
     tester,
@@ -283,7 +311,7 @@ void main() {
         onPlayEpisode: (episode) => played = episode,
         onPlayEpisodeFromStart: (episode) => restarted = episode,
       );
-      await pumpUntil(tester, find.text('Resume S1E1'));
+      await pumpUntil(tester, find.text('Resume S1E1 · Supporter'));
       final detailsState = tester.state(find.byType(MediaDetailsSheet));
       expect(find.text('Watched episodes: 0'), findsOneWidget);
 
@@ -304,7 +332,7 @@ void main() {
       expect(tester.state(find.byType(MediaDetailsSheet)), same(detailsState));
       expect(find.text('Watched episodes: 1'), findsOneWidget);
       expect(find.text('Next episode: S1E2, Apple BipBop'), findsOneWidget);
-      expect(find.text('Resume S1E1'), findsNothing);
+      expect(find.text('Resume S1E1 · Supporter'), findsNothing);
       expect(restart, findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

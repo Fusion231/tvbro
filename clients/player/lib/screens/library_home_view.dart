@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../data/device_class.dart';
+import '../data/supporter_access.dart';
+import '../data/supporter_status.dart';
 import '../l10n/app_localizations.dart';
 import '../sources/source.dart';
 import '../theme.dart';
 import '../widgets/app_appearance.dart';
+import '../widgets/app_logo.dart';
 import '../widgets/focusable_card.dart';
 import '../widgets/supporter_trial_prompt.dart';
+
+double homeTileGap(double width) => (width * .013).clamp(8.0, 26.0);
 
 KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
   if (!isTelevision ||
@@ -31,14 +36,11 @@ KeyEventResult _moveHomeFocusUp(FocusNode _, KeyEvent event) {
         context.findAncestorWidgetOfExactType<HomeNetworkStatus>() != null;
     final premium =
         context.findAncestorWidgetOfExactType<SupporterTrialPrompt>() != null;
-    if (!network &&
-        !premium &&
-        context.findAncestorWidgetOfExactType<AppBar>() == null) {
-      continue;
-    }
+    final inBar = context.findAncestorWidgetOfExactType<AppBar>() != null;
+    if (!network && !premium && !inBar) continue;
     final bounds = node.rect;
     if (bounds.isEmpty || bounds.center.dy >= origin.center.dy) continue;
-    if (network || premium) {
+    if (!inBar) {
       if (bounds.left < origin.right &&
           bounds.right > origin.left &&
           (alignedDestination == null ||
@@ -71,6 +73,8 @@ class LibraryHomeView extends StatelessWidget {
   final bool autofocusFavorites;
   final VoidCallback? onMultiViewSelected;
   final FocusNode? multiViewFocusNode;
+  final VoidCallback? onDownloadsSelected;
+  final FocusNode? downloadsFocusNode;
   final HomeNetworkStatus? networkStatus;
   final Widget? header;
   final Widget? status;
@@ -86,6 +90,8 @@ class LibraryHomeView extends StatelessWidget {
     this.autofocusFavorites = false,
     this.onMultiViewSelected,
     this.multiViewFocusNode,
+    this.onDownloadsSelected,
+    this.downloadsFocusNode,
     this.networkStatus,
     this.header,
     this.status,
@@ -99,16 +105,23 @@ class LibraryHomeView extends StatelessWidget {
         final size = MediaQuery.sizeOf(context);
         final wide = isWideLayout(size) || size.width >= 700;
         final shortTv = isTelevision && constraints.maxHeight < 500;
+        final inset = constraints.maxWidth * .038;
+        final gap = isTelevision ? homeTileGap(size.width) : 12.0;
         final padding = isTelevision
             ? EdgeInsets.fromLTRB(
-                12,
-                constraints.maxHeight < 380 ? 16 : 30,
-                12,
+                inset,
+                constraints.maxHeight < 380
+                    ? 16
+                    : (size.width * .024).clamp(30, 48),
+                inset,
                 (constraints.maxHeight * 0.035).clamp(10.0, 28.0),
               )
             : EdgeInsets.all(wide && size.width >= 900 ? 36 : 16);
         final tileHeight = isTelevision
-            ? (constraints.maxHeight * 0.24).clamp(72.0, 166.0)
+            ? (size.width * .128).clamp(
+                64.0,
+                (constraints.maxHeight * .27).clamp(64.0, 250.0),
+              )
             : constraints.maxHeight < 380
             ? 106.0
             : 166.0;
@@ -161,6 +174,16 @@ class LibraryHomeView extends StatelessWidget {
               wide: wide,
               height: tileHeight,
             ),
+          if (onDownloadsSelected case final openDownloads?)
+            _tile(
+              id: 'downloads',
+              onTap: openDownloads,
+              focusNode: downloadsFocusNode,
+              autofocus: false,
+              label: tr('Downloads'),
+              wide: wide,
+              height: tileHeight,
+            ),
         ];
 
         final content = SingleChildScrollView(
@@ -188,9 +211,12 @@ class LibraryHomeView extends StatelessWidget {
                               overflow: wide ? TextOverflow.ellipsis : null,
                               style: TextStyle(
                                 color: AppColors.textHi,
-                                fontSize: wide && size.width >= 900 && !shortTv
+                                fontSize: isTelevision
+                                    ? (size.width * .0266).clamp(23, 52)
+                                    : wide && size.width >= 900
                                     ? 32
                                     : 23,
+                                letterSpacing: isTelevision ? -.6 : null,
                                 fontWeight: FontWeight.w600,
                                 height: 1.2,
                               ),
@@ -207,7 +233,7 @@ class LibraryHomeView extends StatelessWidget {
                           ?networkStatus,
                         ],
                       ),
-                      SizedBox(height: shortTv ? 10 : 16),
+                      SizedBox(height: isTelevision ? gap : 16),
                       FocusTraversalGroup(
                         child: wide
                             ? Row(
@@ -215,7 +241,7 @@ class LibraryHomeView extends StatelessWidget {
                                 children: [
                                   for (final (index, tile)
                                       in tiles.indexed) ...[
-                                    if (index > 0) const SizedBox(width: 12),
+                                    if (index > 0) SizedBox(width: gap),
                                     Expanded(child: tile),
                                   ],
                                 ],
@@ -231,7 +257,11 @@ class LibraryHomeView extends StatelessWidget {
                               ),
                       ),
                       if (recentlyWatched != null) ...[
-                        SizedBox(height: shortTv ? 12 : 24),
+                        SizedBox(
+                          height: isTelevision
+                              ? (shortTv ? 1.2 : 2.3) * gap
+                              : 24,
+                        ),
                         recentlyWatched!,
                       ],
                     ],
@@ -241,6 +271,47 @@ class LibraryHomeView extends StatelessWidget {
             ),
           ),
         );
+        if (isTelevision) {
+          final nodes = [
+            focusNodes[ContentKind.live],
+            focusNodes[ContentKind.movie],
+            focusNodes[ContentKind.series],
+            favoritesFocusNode,
+            if (onMultiViewSelected != null) multiViewFocusNode,
+            if (onDownloadsSelected != null) downloadsFocusNode,
+          ];
+          // Keep the content out of the backdrop rebuild as focus moves.
+          return ListenableBuilder(
+            listenable: Listenable.merge(nodes),
+            child: content,
+            builder: (context, child) {
+              final colors = [
+                const Color(0x48942238),
+                const Color(0x48395FBD),
+                const Color(0x486341C6),
+                const Color(0x48B93776),
+                if (onMultiViewSelected != null) const Color(0x483D5499),
+                if (onDownloadsSelected != null) const Color(0x48139399),
+              ];
+              final index = nodes.indexWhere((node) => node?.hasFocus == true);
+              return DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: index < 0
+                      ? null
+                      : RadialGradient(
+                          center: AlignmentDirectional(
+                            ((index + .5) * 2 / nodes.length - 1) * .94,
+                            -.36,
+                          ),
+                          radius: .72,
+                          colors: [colors[index], colors[index].withAlpha(0)],
+                        ),
+                ),
+                child: child,
+              );
+            },
+          );
+        }
         if (wide || status == null) return content;
         return Stack(
           children: [
@@ -271,6 +342,18 @@ class LibraryHomeView extends StatelessWidget {
     required bool wide,
     required double height,
   }) {
+    final title = Text(
+      label,
+      style: TextStyle(
+        color: AppColors.textHi,
+        fontSize: isTelevision
+            ? (height * .145).clamp(15, 36)
+            : wide
+            ? 23
+            : 20,
+        fontWeight: FontWeight.w700,
+      ),
+    );
     return FocusableCard(
       key: ValueKey('home-$id'),
       focusNode: focusNode,
@@ -285,58 +368,176 @@ class LibraryHomeView extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Image.asset(
-                'assets/home/$id.jpg',
-                fit: BoxFit.cover,
-                alignment: Alignment.centerRight,
-                excludeFromSemantics: true,
-              ),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      Color(0xCC090E19),
-                      Color(0x55090E19),
-                      Colors.transparent,
-                    ],
-                    stops: [0, 0.48, 1],
+              if (id == 'downloads')
+                DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.bottomLeft,
+                      end: Alignment.topRight,
+                      colors: [Color(0xFF142958), Color(0xFF139399)],
+                    ),
                   ),
+                  child: Align(
+                    alignment: wide
+                        ? const Alignment(0, -.4)
+                        : const AlignmentDirectional(.84, 0),
+                    child: Icon(
+                      Icons.download_for_offline_outlined,
+                      size: wide ? height * .48 : 46,
+                      color: Colors.white70,
+                    ),
+                  ),
+                )
+              else
+                Image.asset(
+                  'assets/home/$id.jpg',
+                  fit: BoxFit.cover,
+                  alignment: isTelevision
+                      ? const Alignment(.54, 0)
+                      : Alignment.centerRight,
+                  excludeFromSemantics: true,
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: isTelevision
+                      ? const LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment(0, -.12),
+                          colors: [Color(0xCF060811), Color(0x00060811)],
+                        )
+                      : const LinearGradient(
+                          colors: [
+                            Color(0xCC090E19),
+                            Color(0x55090E19),
+                            Colors.transparent,
+                          ],
+                          stops: [0, 0.48, 1],
+                        ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(14),
+                padding: EdgeInsets.all(
+                  isTelevision ? (height * .1).clamp(8, 24) : 14,
+                ),
                 child: Align(
                   alignment: wide
                       ? AlignmentDirectional.bottomStart
                       : AlignmentDirectional.centerStart,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          label,
-                          style: TextStyle(
-                            color: AppColors.textHi,
-                            fontSize: wide ? 23 : 20,
-                            fontWeight: FontWeight.w700,
+                  child: isTelevision
+                      ? Row(
+                          children: [
+                            Expanded(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: AlignmentDirectional.centerStart,
+                                child: title,
+                              ),
+                            ),
+                            if (focusNode != null)
+                              ListenableBuilder(
+                                listenable: focusNode,
+                                builder: (context, _) => SizedBox.square(
+                                  dimension: (height * .14).clamp(14, 34),
+                                  child: focusNode.hasFocus
+                                      ? const FittedBox(
+                                          child: Icon(
+                                            Icons.arrow_forward_rounded,
+                                            color: AppColors.textHi,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              ),
+                          ],
+                        )
+                      : FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              title,
+                              const SizedBox(width: 8),
+                              const Icon(
+                                Icons.arrow_forward_rounded,
+                                color: AppColors.textHi,
+                                size: 20,
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        const Icon(
-                          Icons.arrow_forward_rounded,
-                          color: AppColors.textHi,
-                          size: 20,
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class TvHomeBrand extends StatefulWidget {
+  const TvHomeBrand({super.key, required this.access});
+
+  final SupporterAccess access;
+
+  @override
+  State<TvHomeBrand> createState() => _TvHomeBrandState();
+}
+
+class _TvHomeBrandState extends State<TvHomeBrand> {
+  // Resolve once per Home visit, independently of refresh and focus changes.
+  late final _status = widget.access.status();
+
+  @override
+  Widget build(BuildContext context) {
+    final height = (MediaQuery.sizeOf(context).width * .031).clamp(26.0, 60.0);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        children: [
+          AppLogo(height: height),
+          FutureBuilder<SupporterStatus>(
+            future: _status,
+            builder: (context, snapshot) {
+              if (snapshot.data?.isActiveAt(DateTime.now()) != true) {
+                return const SizedBox.shrink();
+              }
+              const gold = Color(0xFFFFE0A2);
+              return Container(
+                margin: EdgeInsetsDirectional.only(start: height * .35),
+                padding: EdgeInsets.symmetric(
+                  horizontal: height * .22,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0x0EFFCA5A),
+                  border: Border.all(color: const Color(0x59E8C06C)),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.workspace_premium_rounded,
+                      color: gold,
+                      size: height * .5,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Premium',
+                      semanticsLabel: tr('Supporter active'),
+                      style: TextStyle(
+                        fontSize: height * .38,
+                        fontWeight: FontWeight.w600,
+                        color: gold,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

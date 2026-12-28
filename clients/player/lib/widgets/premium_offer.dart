@@ -13,6 +13,7 @@ import 'app_appearance.dart';
 enum PremiumBenefit {
   cloud(Icons.cloud_sync_outlined, 'Cloud sync'),
   resume(Icons.play_circle_outline, 'Resume movies and series'),
+  downloads(Icons.download_outlined, 'Download movies and series'),
   favorites(Icons.star_border_rounded, 'Save favorite channels'),
   recordings(Icons.event_repeat_rounded, 'Schedule recurring recordings'),
   multiView(Icons.splitscreen_rounded, 'Watch two channels at once'),
@@ -77,7 +78,8 @@ class _PremiumOfferDialogState extends State<PremiumOfferDialog>
 
   List<PremiumBenefit> get _benefits => [
     for (final benefit in PremiumBenefit.values)
-      if ((benefit != PremiumBenefit.multiView || widget.showSplitScreen) &&
+      if ((benefit != PremiumBenefit.downloads || widget.initialBenefit == PremiumBenefit.downloads) &&
+          (benefit != PremiumBenefit.multiView || widget.showSplitScreen) &&
           (benefit != PremiumBenefit.favorites || favoritesRequireSupporter))
         benefit,
   ];
@@ -377,6 +379,7 @@ class _BenefitPreview extends StatelessWidget {
   String get _caption => switch (benefit) {
     PremiumBenefit.cloud =>
       'Your progress follows you to another device on the same profile.',
+    PremiumBenefit.downloads => 'Saved on this device',
     PremiumBenefit.resume => 'Playback starts from your saved position.',
     PremiumBenefit.favorites => 'Star a channel to find it in Favorites.',
     PremiumBenefit.recordings => 'Set the schedule once. TVBro records the program on the days you choose.',
@@ -391,6 +394,10 @@ class _BenefitPreview extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final preview = switch (benefit) {
       PremiumBenefit.cloud => _cloud(),
+      PremiumBenefit.downloads => _picture(
+        'episode',
+        const Center(child: Icon(Icons.download_outlined, size: 48)),
+      ),
       PremiumBenefit.resume => _resume(),
       PremiumBenefit.favorites => _favorites(),
       PremiumBenefit.recordings => _recordings(context),

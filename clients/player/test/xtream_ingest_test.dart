@@ -45,6 +45,40 @@ void main() {
     )).rating, 7);
   });
 
+  test('catalog ratings use ten points and reject invalid scores', () {
+    final items = mapMediaItemsFromDecoded([
+      {'stream_id': 1, 'rating': '0', 'rating_5based': '4,2'},
+      {'stream_id': 2, 'rating': '4', 'rating_5based': 2},
+      {'stream_id': 3, 'rating': 'NaN', 'rating_5based': 6},
+      {'stream_id': 4, 'rating': 11, 'rating_5based': 0},
+      {'stream_id': 5, 'imdb_rating': '7,3/10'},
+      {'stream_id': 6, 'rating_imdb': '8.1'},
+      {'stream_id': 7, 'tmdb_rating': 6.5},
+      {'stream_id': 8, 'rating': '4/5'},
+    ], ContentKind.movie);
+    expect(items.map((item) => item.rating), [8.4, 4.0, null, null, 7.3, 8.1, 6.5, null]);
+  });
+
+  test('details fill missing ratings and preserve catalog scores', () async {
+    final source = XtreamSource(
+      sourceId: 'test',
+      host: 'http://host.tv',
+      username: 'u',
+      password: 'p',
+      debugApi: (query) async => query['action'] == 'get_series_info'
+          ? {'info': {'rating_5based': '4.5'}}
+          : {'info': {'rating': 0}, 'movie_data': {'rating': '7,6'}},
+    );
+    addTearDown(source.dispose);
+    const movie = MediaItem(id: '1', title: 'Movie', kind: ContentKind.movie);
+    expect((await source.mediaDetails(movie)).rating, 7.6);
+    expect((await source.mediaDetails(movie.copyWith(rating: 8))).rating, 8);
+    expect(
+      (await source.mediaDetails(movie.copyWith(kind: ContentKind.series))).rating,
+      9,
+    );
+  });
+
   test('catalog covers take precedence over generic stream icons', () {
     for (final kind in [ContentKind.movie, ContentKind.series]) {
       final item = mapMediaItemsFromDecoded([

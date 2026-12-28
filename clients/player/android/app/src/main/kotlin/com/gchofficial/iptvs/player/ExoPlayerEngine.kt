@@ -23,6 +23,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DecoderCounters
@@ -97,10 +98,7 @@ enum class BufferPreset {
  * the resume threshold keeps ExoPlayer in `STATE_BUFFERING`, and once that lasts
  * 8 s the Activity's watchdog reloads the source. Set the resume threshold too
  * close to it and a genuine underrun turns into a reconnect loop instead of a
- * short rebuffer. Roughly 1 s to start / 2 s to resume keeps a ≥4x margin while
- * still holding enough media to ride out normal jitter, and the *sustained*
- * cushion ([MIN_BUFFER_MS]/[MAX_BUFFER_MS]) is what actually absorbs network
- * variance once playing. Pinned by `ExoBufferPolicyTest`.
+ * short rebuffer. Recovery takes at most half the watchdog budget at real-time delivery.
  */
 object ExoBufferPolicy {
     /**
@@ -118,27 +116,11 @@ object ExoBufferPolicy {
         val maxBufferMs: Int,
         val forPlaybackMs: Int,
         val afterRebufferMs: Int,
-    )
+    ) {
+        fun refillThresholdMs(live: Boolean) = if (live) maxBufferMs - 5_000 else minBufferMs
+    }
 
-    /**
-     * The user-selectable buffering presets.
-     *
-     * **Only the sustained cushion moves between them, not the start gates**,
-     * and that is the whole design rather than an oversight. What absorbs
-     * network variance once playing is [Durations.minBufferMs] /
-     * [Durations.maxBufferMs]; the start gates decide how long a zap stares at
-     * black. Raising the gates to "buffer more" would therefore cost the thing
-     * users actually notice while barely helping the thing they are trying to
-     * fix — and it cannot go far anyway, because a stream stuck below the
-     * resume threshold sits in `STATE_BUFFERING`, and
-     * [ReconnectPolicy.STALL_RECONNECT_MS] (8 s) of that reloads the source.
-     * The 4x margin that guards against turning an ordinary underrun into a
-     * reconnect loop caps the resume threshold at 2 s, which `HIGH` already
-     * sits on.
-     *
-     * `NORMAL` is exactly the previously hardcoded tuning, so an install that
-     * never touches the setting plays identically to before.
-     */
+    /** Larger presets raise the recovery threshold while keeping channel startup fast. */
     fun forPreset(preset: BufferPreset): Durations = when (preset) {
         // Zapping-first: a shallower cushion refills sooner after a channel
         // change and starts fractionally faster, at the cost of riding out
@@ -155,21 +137,17 @@ object ExoBufferPolicy {
             forPlaybackMs = 1_000,
             afterRebufferMs = 2_000,
         )
-        // A deep cushion for a link that stutters. Same start gates as NORMAL
-        // on purpose — see above; this buys stall resistance, not latency, and
-        // it costs memory, which is why the ceiling is not higher still on
-        // hardware that is routinely a 2 GiB TV box.
         BufferPreset.HIGH -> Durations(
             minBufferMs = 40_000,
             maxBufferMs = 90_000,
             forPlaybackMs = 1_000,
-            afterRebufferMs = 2_000,
+            afterRebufferMs = 3_000,
         )
         BufferPreset.MAX -> Durations(
             minBufferMs = 60_000,
             maxBufferMs = 120_000,
             forPlaybackMs = 1_000,
-            afterRebufferMs = 2_000,
+            afterRebufferMs = 4_000,
         )
     }
 
@@ -201,7 +179,7 @@ class ExoPlayerEngine(
      * sustained duration gates in place while Auto is active; manual choices
      * still use the exact fixed preset durations.
      */
-    private val bufferPreset: BufferPreset = BufferPreset.NORMAL,
+    bufferPreset: BufferPreset = BufferPreset.NORMAL,
     adaptiveBuffer: Boolean = false,
     private val retryLoads: Boolean = true,
     private val clipVideoToPane: Boolean = false,
@@ -225,6 +203,7 @@ class ExoPlayerEngine(
     override var onEnded: (() -> Unit)? = null
     private val completion = PlaybackCompletion()
     private val connections = ProviderConnectionTracker()
+    @Volatile private var directLiveUri: Uri? = null
     private val httpFactory = DefaultHttpDataSource.Factory()
         .setAllowCrossProtocolRedirects(true)
         .setDefaultRequestProperties(headers)
@@ -415,6 +394,16 @@ class ExoPlayerEngine(
     override val droppedFrameCount: Int
         get() = videoCounters()?.droppedBufferCount ?: -1
 
+    val renderedAudioBuffersWithVideo: Int
+        get() {
+            if (released || !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) ||
+                !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+            ) return -1
+            val counters = player.audioDecoderCounters ?: return -1
+            counters.ensureUpdated()
+            return counters.renderedOutputBufferCount
+        }
+
     /**
      * The video renderer's counters, safe to read from **this** thread.
      *
@@ -472,25 +461,21 @@ class ExoPlayerEngine(
                 "inits=${c.decoderInitCount}"
         }
 
-    /// Reported once per engine, from [load] rather than from `init`.
-    ///
-    /// `onDiagnostic` is a rebindable `var` the *host* assigns after
-    /// construction — `HdrPlayerActivity.startWithExoPlayer` two lines later,
-    /// `SharedEngine` in `bindPreviewCallbacks` — so anything logged in the
-    /// constructor goes to a null callback and never reaches the exportable
-    /// log. This line is the only evidence a user's export carries that the
-    /// preset arrived at all, which is exactly what would have surfaced the
-    /// missing Intent extra without a code read.
-    private var reportedBuffers = false
+    private var rebuffer: LiveRebuffer? = null
+    private var lastLiveResumeMs: Long? = null
+
+    fun rebufferNeedsReconnect(): Boolean? = rebuffer?.let {
+        !userPaused && !state.isSeeking &&
+            it.shouldReconnect(SystemClock.elapsedRealtime(), bufferedAheadMs, connections.totalBytes)
+    }
 
     private fun reportBufferPolicy() {
-        if (reportedBuffers) return
-        reportedBuffers = true
+        val bufferPreset = adaptiveLoadControl.effectivePreset()
         val buffers = ExoBufferPolicy.forPreset(bufferPreset)
         onDiagnostic?.invoke(
             "buffer preset=${bufferPreset.name.lowercase(Locale.US)} " +
-                "min=${buffers.minBufferMs} max=${buffers.maxBufferMs} " +
-                "start=${buffers.forPlaybackMs} resume=${buffers.afterRebufferMs} " +
+                "min=${buffers.refillThresholdMs(adaptiveLoadControl.live)} max=${buffers.maxBufferMs} " +
+                "start=${adaptiveLoadControl.playbackThresholdMs(false)} resume=${buffers.afterRebufferMs} " +
                 "bytes=${adaptiveLoadControl.byteLimit}",
         )
     }
@@ -499,6 +484,7 @@ class ExoPlayerEngine(
         playbackFailure = null
         completion.stop()
         cancelPreviewFrameWatch()
+        adaptiveLoadControl.live = state.isLive && !state.dvrActive
         reportBufferPolicy()
         val item = MediaItem.Builder()
             .setUri(url)
@@ -516,6 +502,17 @@ class ExoPlayerEngine(
         // instead of inheriting a paused / mid-flush decoder, which left the
         // first go-to-live stuck paused. No-op on the initial (idle) load.
         player.stop()
+        lastLiveResumeMs = null
+        directLiveUri = item.localConfiguration?.uri?.takeIf {
+            adaptiveLoadControl.live && Util.inferContentType(it) == C.CONTENT_TYPE_OTHER &&
+                !it.query.orEmpty().contains("play_token=", ignoreCase = true)
+        }
+        httpFactory.setReadTimeoutMs(
+            if (directLiveUri != null) 3_000 else DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS,
+        )
+        // A watchdog reload resets Media3's rebuffering flag even though the same live channel stalled.
+        adaptiveLoadControl.liveReconnect = adaptiveLoadControl.live && state.reconnecting
+        connections.resetDelivery(SystemClock.elapsedRealtime())
         completion.beginLoad()
         state.loadingStream = true
         state.isSeeking = false
@@ -564,6 +561,21 @@ class ExoPlayerEngine(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_BUFFERING && state.isLive && !state.dvrActive &&
+                !state.loadingStream && !state.isSeeking && player.playWhenReady
+            ) {
+                val ahead = bufferedAheadMs
+                rebuffer = LiveRebuffer(SystemClock.elapsedRealtime(), ahead, connections.totalBytes, lastLiveResumeMs)
+                onDiagnostic?.invoke("rebuffer start aheadMs=$ahead")
+            } else {
+                rebuffer?.let {
+                    val now = SystemClock.elapsedRealtime()
+                    lastLiveResumeMs = now.takeIf { playbackState == Player.STATE_READY }
+                    onDiagnostic?.invoke("rebuffer end durationMs=${now - it.startedAtMs} ready=${playbackState == Player.STATE_READY} aheadMs=$bufferedAheadMs")
+                }
+                rebuffer = null
+            }
+            adaptiveLoadControl.liveRebufferStartedAtMs = rebuffer?.startedAtMs
             state.isBuffering = playbackState == Player.STATE_BUFFERING
             state.ended = playbackState == Player.STATE_ENDED
             if (playbackState != Player.STATE_BUFFERING) {
@@ -685,9 +697,12 @@ class ExoPlayerEngine(
     }
 
     init {
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        val source = if (state.isLive) {
+            DefaultMediaSourceFactory(context, LiveTsExtractors(connections) { !state.dvrActive })
+        } else DefaultMediaSourceFactory(context)
+        val mediaSourceFactory = source
             .setDataSourceFactory(DataSource.Factory {
-                ProviderHttpDataSource(httpFactory.createDataSource(), connections)
+                ProviderHttpDataSource(httpFactory.createDataSource(), connections, directLiveUri)
             })
             .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 override fun getFallbackSelectionFor(
@@ -1019,6 +1034,7 @@ class ExoPlayerEngine(
                 player.playbackState == Player.STATE_ENDED)) return
         if (duration > 0L && target >= duration) completion.seekToEnd() else completion.seekBeforeEnd()
         state.isSeeking = true
+        lastLiveResumeMs = null
         player.seekTo(target)
         state.isSeeking = player.playbackState == Player.STATE_BUFFERING
         syncProgress()
@@ -1082,16 +1098,28 @@ class ExoPlayerEngine(
     ): Boolean {
         if (released) return false
         adaptiveLoadControl.setAdaptiveBuffer(enabled, basePreset, reset)
+        if (reset) reportBufferPolicy()
         return true
     }
 
-    override fun setAdaptiveBufferPreset(preset: BufferPreset): Boolean =
-        !released && adaptiveLoadControl.setAdaptivePreset(preset)
+    override fun setAdaptiveBufferPreset(preset: BufferPreset): Boolean {
+        if (released || !adaptiveLoadControl.setAdaptivePreset(preset)) return false
+        reportBufferPolicy()
+        return true
+    }
 
     override fun syncProgress() {
         state.positionMs = player.currentPosition.coerceAtLeast(0)
         state.durationMs = if (player.duration == C.TIME_UNSET) 0 else player.duration
         state.bufferedMs = player.bufferedPosition.coerceAtLeast(0)
+        connections.liveAheadMs = if (directLiveUri != null && !state.dvrActive && player.isPlaying) {
+            (state.bufferedMs - state.positionMs).coerceAtLeast(0)
+        } else 0L
+        if (state.isLive && !state.dvrActive && player.playWhenReady) {
+            connections.sampleKbps(SystemClock.elapsedRealtime())?.let {
+                onDiagnostic?.invoke("delivery kbps=$it loading=${player.isLoading} aheadMs=$bufferedAheadMs")
+            }
+        }
         measureFps()
     }
 

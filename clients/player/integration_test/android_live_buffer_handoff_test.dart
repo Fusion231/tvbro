@@ -5,6 +5,7 @@
 // mode a host observer sends Back twice after TVBRO_HANDOFF_CLOSE_NOW; this keeps
 // measurements on the real native player without adding a production test API.
 // LIVE_HANDOFF_DIRECT_VOD=true checks a fresh native open with episode metadata.
+// LIVE_HANDOFF_ZAP=true switches A → B before handing the player back.
 import 'dart:async';
 import 'dart:io';
 
@@ -16,14 +17,18 @@ import 'package:integration_test/integration_test.dart';
 import 'package:iptvs/data/diagnostics_log.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/player/buffer_preset.dart';
+import 'package:iptvs/player/live_zap_controller.dart';
 import 'package:iptvs/player/player_screen.dart';
 import 'package:iptvs/player/resource_counters.dart';
+import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/live_preview_controller.dart';
 import 'package:iptvs/sources/m3u_source.dart';
 import 'package:iptvs/sources/source.dart';
+import 'package:iptvs/sources/source_config.dart';
 
 const _fixtureUrl = String.fromEnvironment('LIVE_HANDOFF_FIXTURE_URL');
 const _directVod = bool.fromEnvironment('LIVE_HANDOFF_DIRECT_VOD');
+const _zap = bool.fromEnvironment('LIVE_HANDOFF_ZAP') && !_directVod;
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -31,6 +36,8 @@ void main() {
   testWidgets(
     _directVod
         ? 'a fresh native episode open retains controls and playback'
+        : _zap
+        ? 'a live zap hands B back without reopening its transport'
         : 'a different fullscreen buffer retains the live preview',
     (tester) async {
       final fixture = Uri.parse(_fixtureUrl);
@@ -50,6 +57,7 @@ void main() {
       }
 
       var transportStarts = 0;
+      var bStarts = 0;
       var playlistRequests = 0;
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final requests = server.listen((request) async {
@@ -60,6 +68,12 @@ void main() {
             '#EXTINF:-1 tvg-id="handoff-fixture",Synthetic live handoff\n'
             'http://127.0.0.1:${server.port}/live.ts\n',
           );
+          if (_zap) {
+            request.response.write(
+              '#EXTINF:-1 tvg-id="handoff-b",Synthetic live B\n'
+              'http://127.0.0.1:${server.port}/b.ts\n',
+            );
+          }
           await request.response.close();
           return;
         }
@@ -68,6 +82,7 @@ void main() {
             ? 0
             : int.parse(RegExp(r'bytes=(\d+)-').firstMatch(range)!.group(1)!);
         if (start == 0) transportStarts++;
+        if (start == 0 && request.uri.path == '/b.ts') bStarts++;
         request.response.headers.contentType = ContentType('video', 'mp2t');
         request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         if (range != null) {
@@ -96,7 +111,7 @@ void main() {
       }
 
       native.setMethodCallHandler(recordDiagnostic);
-      PlayerScreen.debugSoakAutoCloseMs = 5000;
+      PlayerScreen.debugSoakAutoCloseMs = _zap ? 8000 : 5000;
       addTearDown(() async {
         PlayerScreen.debugSoakAutoCloseMs = null;
         preview.adoptedByFullscreen = false;
@@ -109,7 +124,25 @@ void main() {
       });
 
       final navigator = GlobalKey<NavigatorState>();
-      final channel = (await source.channels()).single;
+      final channels = await source.channels();
+      final channel = _zap ? channels.first : channels.single;
+      final zap = _zap
+          ? LiveZapController(
+              entries: zapEntriesOf(
+                channels,
+                config: SourceConfig(
+                  id: source.id,
+                  label: source.name,
+                  kind: SourceKind.m3u,
+                  fields: {'playlistUrl': source.playlistUrl},
+                ),
+                sourceName: source.name,
+              ),
+              initialIndex: 0,
+              catalog: _FixtureCatalog(source),
+            )
+          : null;
+      if (zap != null) addTearDown(zap.dispose);
       if (!_directVod) {
         await preview.start(channel, bufferPreset: BufferPreset.normal);
         expect(preview.nativeActive, isTrue);
@@ -164,6 +197,7 @@ void main() {
         pageBuilder: (_, _, _) => PlayerScreen(
           title: 'Synthetic live handoff',
           stream: stream,
+          zap: zap,
           adoptNativePreview: !_directVod,
           providerStreamOwner: _directVod ? null : preview.providerStreamOwner,
           bufferPreset: BufferPreset.high,
@@ -220,6 +254,16 @@ void main() {
         'LIVE_HANDOFF firstFrame="$frameNote" '
         'transportStarts=$startsBefore->$transportStarts counters=$countersAfter',
       );
+      if (zap != null) {
+        final nextFrame = _waitForNote(
+          'native first frame sinceLoadMs=',
+          after: log.entries.length,
+        );
+        zap.channelUp();
+        await nextFrame;
+        expect(zap.playing.channelId, channels.last.id);
+        expect(bStarts, greaterThan(0));
+      }
       if (kProfileMode) {
         // Consumed only by the host-side test observer; never a player command.
         // ignore: avoid_print
@@ -228,13 +272,35 @@ void main() {
       await closed.timeout(const Duration(seconds: 15));
       final previewReturns = <String>[];
       if (!_directVod) {
+        final startsAtBack = transportStarts;
+        if (zap != null) {
+          final retained = preview.adoptFullscreenChannel(
+            zap.playing.channel,
+            from: preview.repo,
+            bufferPreset: BufferPreset.high,
+            returned: zap.returnedNativePreview,
+          );
+          expect(
+            decidePreviewReturn(
+              hotSwapped: false,
+              resumePreviewOnReturn: true,
+              zapped: zap.zapped,
+              decision: FullscreenHandoff.adoptNative,
+              previewHasStream: preview.stream != null,
+              retainedNativeZap: retained,
+            ),
+            PreviewReturnAction.resumeAdopted,
+          );
+          expect(preview.stream?.url, endsWith('/b.ts'));
+          await preview.play();
+        }
         preview.adoptedByFullscreen = false;
         await tester.pump();
         // PlayerScreen releases its channel handler when the route disposes.
         // Observe the shared engine's delayed frame sample after that release.
         native.setMethodCallHandler(recordDiagnostic);
         previewReturns.add(await _waitForPreviewFrames());
-        if (kDebugMode) {
+        if (kDebugMode && !_zap) {
           final notesBeforeRepeat = log.entries.length;
           preview.adoptedByFullscreen = true;
           final closedAgain = navigator.currentState!.push(playerRoute());
@@ -257,7 +323,7 @@ void main() {
         }
         expect(
           transportStarts,
-          startsBefore,
+          _zap ? startsAtBack : startsBefore,
           reason: 'Returning to preview must keep the existing HTTP transport',
         );
         expect(playlistRequests, 1, reason: 'Returning must not reload M3U');
@@ -272,6 +338,7 @@ void main() {
         'native_handoff': {
           'buildMode': kProfileMode ? 'profile' : 'debug',
           'directVod': _directVod,
+          if (_zap) 'bStarts': bStarts,
           'routeToLoaderPaintMs': loaderPaintMs,
           'routeToFrameMs': opening.elapsedMilliseconds,
           'transportStartsBefore': startsBefore,
@@ -323,6 +390,27 @@ Future<String> _waitForNote(String text, {int after = 0}) {
   return result.future
       .timeout(const Duration(seconds: 20))
       .whenComplete(() => log.removeListener(changed));
+}
+
+class _FixtureCatalog implements ZapCatalog {
+  _FixtureCatalog(this.source);
+  final Source source;
+
+  @override
+  Future<StreamInfo> resolve(ZapEntry entry) => source.resolve(entry.channel);
+  @override
+  bool isFavorite(ZapEntry entry) => false;
+  @override
+  String? aspectLabelFor(ZapEntry entry) => null;
+  @override
+  BufferPreset bufferPresetFor(ZapEntry entry) => BufferPreset.high;
+  @override
+  ({Programme? now, Programme? next}) epgFor(ZapEntry entry) =>
+      (now: null, next: null);
+  @override
+  void log(String note) {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _Repository implements LibraryRepository {

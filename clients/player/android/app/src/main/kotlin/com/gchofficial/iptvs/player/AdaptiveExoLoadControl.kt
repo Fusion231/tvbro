@@ -1,5 +1,6 @@
 package com.gchofficial.iptvs.player
 
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -29,7 +30,8 @@ class AdaptiveExoLoadControl(
         // The delegate supplies the same allocator and its memory-pressure
         // behavior; the gates below narrow this ceiling to the selected preset.
         .setBufferDurationsMs(
-            ExoBufferPolicy.forPreset(BufferPreset.MAX).minBufferMs,
+            // Only our preset should decide when to refill, including after hitting MAX.
+            ExoBufferPolicy.forPreset(BufferPreset.MAX).maxBufferMs,
             ExoBufferPolicy.forPreset(BufferPreset.MAX).maxBufferMs,
             ExoBufferPolicy.forPreset(BufferPreset.NORMAL).forPlaybackMs,
             ExoBufferPolicy.forPreset(BufferPreset.NORMAL).afterRebufferMs,
@@ -43,6 +45,15 @@ class AdaptiveExoLoadControl(
 
     @Volatile
     private var automatic = adaptive
+
+    @Volatile
+    var live = false
+
+    @Volatile
+    var liveReconnect = false
+
+    @Volatile
+    var liveRebufferStartedAtMs: Long? = null
 
     // Accessed only by the ExoPlayer playback thread.
     private var loading = true
@@ -95,7 +106,7 @@ class AdaptiveExoLoadControl(
         val delegateAllows = delegate.shouldContinueLoading(parameters)
         val policy = ExoBufferPolicy.forPreset(preset)
         val bufferedUs = parameters.bufferedDurationUs
-        val minBufferUs = maxOf(500_000L, policy.minBufferMs * 1_000L)
+        val minBufferUs = maxOf(500_000L, policy.refillThresholdMs(live) * 1_000L)
         val maxBufferUs = policy.maxBufferMs * 1_000L
         val byteCapReached = getAllocator(parameters.playerId).totalBytesAllocated >= byteLimit
 
@@ -108,22 +119,23 @@ class AdaptiveExoLoadControl(
         return loading
     }
 
-    private fun playbackThresholdMs(rebuffering: Boolean): Int {
+    internal fun playbackThresholdMs(rebuffering: Boolean, liveStallMs: Long = 0): Int {
         // A deeper recovery cushion must not delay a channel's first frame.
         if (!rebuffering) {
             return ExoBufferPolicy.forPreset(
                 if (automatic) BufferPreset.NORMAL else preset,
             ).forPlaybackMs
         }
-        return when (preset) {
-            BufferPreset.HIGH -> 3_000
-            BufferPreset.MAX -> 4_000
-            else -> ExoBufferPolicy.forPreset(preset).afterRebufferMs
+        // Avoid a second underrun on a weak feed, but relax the target before the preview's 8 s timeout.
+        if (preset != BufferPreset.LOW && liveStallMs in AdaptiveBufferPolicy.STALL_PROMOTION_DELAY_MS until 6_000L) {
+            return 5_000
         }
+        return ExoBufferPolicy.forPreset(preset).afterRebufferMs
     }
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
-        var thresholdUs = playbackThresholdMs(parameters.rebuffering) * 1_000L
+        val liveStallMs = liveRebufferStartedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L
+        var thresholdUs = playbackThresholdMs(parameters.rebuffering || liveReconnect, liveStallMs) * 1_000L
         if (parameters.targetLiveOffsetUs != C.TIME_UNSET) {
             thresholdUs = minOf(thresholdUs, parameters.targetLiveOffsetUs / 2)
         }

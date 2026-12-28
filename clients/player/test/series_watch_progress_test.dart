@@ -168,6 +168,15 @@ void main() {
       ),
     ]);
     final decrypts = db.vault.decryptCount;
+    Future<List<MediaItem>> history() =>
+        db.readCachedSeriesEpisodes('source', 'series', onlyIfStarted: true);
+    expect(await history(), isEmpty);
+    await db.savePlaybackPosition(
+      'source', ContentKind.episode, 'season-1-404',
+      position: const Duration(minutes: 3),
+      duration: const Duration(minutes: 20),
+    );
+    expect(await history(), hasLength(405));
     final episodes = await db.readCachedSeriesEpisodes('source', 'series');
     expect(episodes, hasLength(405));
     expect(

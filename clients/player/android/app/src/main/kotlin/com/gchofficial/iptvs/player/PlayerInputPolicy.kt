@@ -2,6 +2,12 @@ package com.gchofficial.iptvs.player
 
 /** Input rules shared by the video gestures and the native control callbacks. */
 object PlayerInputPolicy {
+    fun timelineSeekDelta(keyCode: Int): Long? = when (keyCode) {
+        ZapKeyPolicy.KEYCODE_DPAD_LEFT -> -10_000L
+        ZapKeyPolicy.KEYCODE_DPAD_RIGHT -> 10_000L
+        else -> null
+    }
+
     // Android's volume keys belong to the OS even when the player chrome is hidden.
     fun isSystemVolumeKey(keyCode: Int): Boolean =
         keyCode == 24 || keyCode == 25 || keyCode == 164

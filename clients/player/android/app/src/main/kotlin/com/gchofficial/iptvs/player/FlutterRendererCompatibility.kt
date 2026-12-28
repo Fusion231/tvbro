@@ -7,11 +7,15 @@ internal fun FlutterShellArgs.applyFlutterRendererCompatibility(
     manufacturer: String,
     model: String,
     socModel: String?,
+    brand: String,
+    device: String,
 ) {
     val tclG10 = manufacturer.trim().equals("TCL", ignoreCase = true) &&
         model.trim().equals("G10", ignoreCase = true)
-    if (tclG10 || socModel?.trim().equals("RTD2875P", ignoreCase = true)) {
-        // Skia avoids the Impeller paths implicated in these PowerVR TV crashes.
+    val broadcomBox = (brand.equals("Orange", ignoreCase = true) && device == "KSTB7259") ||
+        (brand.equals("TELUS", ignoreCase = true) && device == "SER2024TLU")
+    if (tclG10 || broadcomBox || socModel?.trim().equals("RTD2875P", ignoreCase = true)) {
+        // Skia bypasses the failing PowerVR and Broadcom shader compilers in Impeller.
         remove(FlutterShellArgs.ARG_ENABLE_IMPELLER)
         add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
     } else if (manufacturer.trim().equals("TCL", ignoreCase = true) &&

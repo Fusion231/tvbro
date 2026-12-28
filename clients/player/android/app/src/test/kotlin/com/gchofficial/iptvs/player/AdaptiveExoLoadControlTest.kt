@@ -42,6 +42,26 @@ class AdaptiveExoLoadControlTest {
     }
 
     @Test
+    fun `only live refills after consuming five seconds of a full buffer`() {
+        val control = AdaptiveExoLoadControl(BufferPreset.NORMAL, adaptive = false)
+        control.onPrepared(PlayerId.UNSET)
+        control.live = true
+        assertFalse(control.shouldContinueLoading(parameters(50_000)))
+        assertFalse(control.shouldContinueLoading(parameters(46_000)))
+        assertTrue(control.shouldContinueLoading(parameters(44_999)))
+        assertTrue(control.shouldContinueLoading(parameters(49_000)))
+        assertFalse(control.shouldContinueLoading(parameters(50_000)))
+        control.live = false
+        assertFalse(control.shouldContinueLoading(parameters(16_305)))
+        assertTrue(control.shouldContinueLoading(parameters(14_999)))
+        control.live = true
+        control.setAdaptiveBuffer(false, BufferPreset.MAX, reset = true)
+        assertFalse(control.shouldContinueLoading(parameters(120_000)))
+        assertTrue(control.shouldContinueLoading(parameters(114_999)))
+        control.onReleased(PlayerId.UNSET)
+    }
+
+    @Test
     fun `fullscreen can apply a different manual preset to the preview load control`() {
         val control = AdaptiveExoLoadControl(BufferPreset.NORMAL, adaptive = false)
 
@@ -92,6 +112,33 @@ class AdaptiveExoLoadControlTest {
         assertTrue(control.shouldStartPlayback(parameters(4_000)))
         control.setAdaptivePreset(BufferPreset.NORMAL)
         assertTrue(control.shouldStartPlayback(parameters(2_000)))
+        control.onReleased(PlayerId.UNSET)
+    }
+
+    @Test
+    fun `a sustained live underrun builds a reserve before resuming but never holds the watchdog open`() {
+        val control = AdaptiveExoLoadControl(BufferPreset.NORMAL, adaptive = false)
+        assertEquals(1_000, control.playbackThresholdMs(false, liveStallMs = 2_314))
+        assertEquals(2_000, control.playbackThresholdMs(true, liveStallMs = 999))
+        assertEquals(5_000, control.playbackThresholdMs(true, liveStallMs = 2_314))
+        assertEquals(5_000, control.playbackThresholdMs(true, liveStallMs = 4_587))
+        assertEquals(2_000, control.playbackThresholdMs(true, liveStallMs = 6_000))
+        control.setAdaptiveBuffer(false, BufferPreset.LOW, reset = true)
+        assertEquals(1_500, control.playbackThresholdMs(true, liveStallMs = 2_314))
+    }
+
+    @Test
+    fun `a live reload waits for recovery even when Media3 reports a new start`() {
+        val control = AdaptiveExoLoadControl(BufferPreset.NORMAL, adaptive = true)
+        control.onPrepared(PlayerId.UNSET)
+        control.liveReconnect = true
+        assertFalse(control.shouldStartPlayback(parameters(1_000, rebuffering = false)))
+        assertTrue(control.shouldStartPlayback(parameters(2_000, rebuffering = false)))
+        control.setAdaptivePreset(BufferPreset.MAX)
+        assertFalse(control.shouldStartPlayback(parameters(3_999, rebuffering = false)))
+        assertTrue(control.shouldStartPlayback(parameters(4_000, rebuffering = false)))
+        control.liveReconnect = false
+        assertTrue(control.shouldStartPlayback(parameters(1_000, rebuffering = false)))
         control.onReleased(PlayerId.UNSET)
     }
 

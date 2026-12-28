@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/device_class.dart';
+import 'package:iptvs/data/epg_ingest.dart';
 import 'package:iptvs/data/local_profile_store.dart';
 import 'package:iptvs/data/metadata_config.dart';
 import 'package:iptvs/data/source_store.dart';
@@ -85,6 +86,19 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
   }
+
+  testWidgets('cached startup checks a fresh guide without reloading channels', (
+    tester,
+  ) async {
+    await showHome(tester);
+    final reads = db.channelReads;
+    final checks = db.guideChecks;
+    await tester.pump(const Duration(minutes: 3));
+    await tester.pumpAndSettle();
+    expect(db.guideChecks, greaterThan(checks));
+    expect(db.channelReads, reads);
+    await finish(tester);
+  });
 
   testWidgets('closing unchanged TV settings keeps the library and focus', (
     tester,
@@ -411,6 +425,23 @@ class _CachedStore extends SourceStore {
 
 class _CachedDatabase implements AppDatabase {
   final _cacheIdentities = <String, String>{};
+  int guideChecks = 0;
+  int channelReads = 0;
+
+  @override
+  final epgIngest = EpgIngestCoordinator();
+
+  @override
+  Future<DateTime?> lastEpgSynced(String sourceId) async {
+    guideChecks++;
+    return DateTime.now();
+  }
+
+  @override
+  Future<List<Channel>> readChannels(String sourceId) async {
+    channelReads++;
+    return const [Channel(id: 'a', name: 'A')];
+  }
 
   @override
   Future<bool> migrateSourceCacheIdentity(

@@ -41,6 +41,8 @@ class _SearchRepository implements LibraryRepository {
 
   final calls = <(ContentKind, String, String?)>[];
   final pages = <(int?, int)>[];
+  String? lastAnchor;
+  bool Function()? cancelled;
   final pending = <(ContentKind, String), Completer<List<MediaItem>>>{};
 
   @override
@@ -50,7 +52,11 @@ class _SearchRepository implements LibraryRepository {
     String? categoryId,
     int? limit,
     int offset = 0,
+    String? afterId,
+    bool Function()? isCancelled,
   }) {
+    lastAnchor = afterId;
+    cancelled = isCancelled;
     calls.add((kind, query, categoryId));
     pages.add((limit, offset));
     final result = Completer<List<MediaItem>>();
@@ -135,6 +141,7 @@ void main() {
     expect(repo.calls, singleLetterCalls);
 
     await tester.pumpWidget(search('sp'));
+    expect(repo.cancelled?.call(), isTrue);
     await tester.pump(const Duration(milliseconds: 200));
     expect(repo.calls, singleLetterCalls);
     await tester.pumpWidget(search('spa'));
@@ -182,6 +189,7 @@ void main() {
     await tester.tap(find.text('Load more'));
     await tester.pump();
     expect(repo.pages, [(65, 0), (65, 64)]);
+    expect(repo.lastAnchor, '63');
     repo.pending[(ContentKind.movie, 'movie')]!.completeError(StateError('busy'));
     await tester.pump();
     await tester.tap(find.text('Retry'));

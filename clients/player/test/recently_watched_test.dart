@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/recently_watched_store.dart';
@@ -25,33 +26,42 @@ class _HistoryDatabase implements AppDatabase {
   );
   final episodes = <MediaItem>[];
   final parents = <MediaItem>[];
-  final positions = <String, PlaybackPosition>{};
+  final reads = <ContentKind, List<List<String>>>{};
+  final positions = <PlaybackPosition>[];
 
   @override
-  Future<Channel?> readChannel(String sourceId, String channelId) async =>
-      channelId == channel.id ? channel : null;
+  Future<List<Channel>> readChannelsByIds(
+    String sourceId,
+    List<String> ids,
+  ) async {
+    reads.putIfAbsent(ContentKind.live, () => []).add(ids);
+    return [if (ids.contains(channel.id)) channel];
+  }
 
   @override
   Future<List<MediaItem>> readMediaItemsByIds(
     String sourceId,
     ContentKind kind,
     List<String> ids,
-  ) async => [
-    for (final item in [movie, episode, ...episodes, ...parents])
-      if (item.kind == kind && ids.contains(item.id)) item,
-  ];
+  ) async {
+    if (ids.isNotEmpty) reads.putIfAbsent(kind, () => []).add(ids);
+    return [
+      for (final item in [movie, episode, ...episodes, ...parents])
+        if (item.kind == kind && ids.contains(item.id)) item,
+    ];
+  }
 
   @override
   Future<List<PlaybackPosition>> readRecentPositions(
     String sourceId, {
     int limit = 20,
-  }) async => [];
+  }) async => positions;
 
   @override
   Future<Map<String, PlaybackPosition>> readEpisodePlaybackPositions(
     String sourceId,
     List<String> itemIds,
-  ) async => {for (final id in itemIds) id: ?positions[id]};
+  ) async => {for (final item in positions) if (itemIds.contains(item.itemId)) item.itemId: item};
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -86,6 +96,60 @@ class _HistoryRepository extends LibraryRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets('Home batches history and resume rows by kind on each visit', (
+    tester,
+  ) async {
+    final db = _HistoryDatabase();
+    final store = RecentlyWatchedStore();
+    final repo = LibraryRepository(source: DemoSource(), db: db);
+    addTearDown(store.dispose);
+    addTearDown(repo.source.dispose);
+    for (var i = 0; i < 20; i++) {
+      await store.record(
+        repo.source.id,
+        ContentKind.live,
+        i == 19 ? 'tv' : '$i',
+      );
+      db.positions.add(
+        PlaybackPosition(
+          kind: ContentKind.movie,
+          itemId: i == 19 ? 'film' : '$i',
+          position: const Duration(minutes: 1),
+          duration: const Duration(hours: 1),
+          updatedAt: DateTime(2020, 1, i + 1),
+        ),
+      );
+    }
+    for (var visit = 0; visit < 2; visit++) {
+      db.reads.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RecentlyWatchedView(
+              key: ValueKey(visit),
+              repo: repo,
+              store: store,
+              channelAllowed: (_) => true,
+              mediaAllowed: (_) => true,
+              onPlayChannel: (_) {},
+              onPlayMedia: (_) {},
+              onContinueSeries: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(find.text('News TV')).dx,
+        lessThan(tester.getCenter(find.text('Movie')).dx),
+      );
+      for (final kind in [ContentKind.live, ContentKind.movie]) {
+        expect(db.reads[kind], hasLength(1));
+        expect(db.reads[kind]!.single, hasLength(20));
+      }
+    }
+  });
 
   test(
     'mixed history survives reopening, deduplicates and stays bounded',
@@ -241,13 +305,13 @@ void main() {
       ),
       MediaItem(id: 'series', title: 'Family series', kind: ContentKind.series),
     ]);
-    db.positions[finale.id] = PlaybackPosition(
+    db.positions.add(PlaybackPosition(
       kind: ContentKind.episode,
       itemId: finale.id,
       position: const Duration(minutes: 20),
       duration: const Duration(minutes: 20),
       updatedAt: DateTime(2026),
-    );
+    ));
     await store.record(repo.source.id, ContentKind.episode, finale.id);
     final selected = <MediaItem>[];
     await tester.pumpWidget(
@@ -274,14 +338,89 @@ void main() {
     await repo.source.dispose();
   });
 
-  for (final size in [
-    const Size(360, 800),
-    const Size(960, 540),
-    const Size(1280, 720),
+  testWidgets('TV history shows live and episode details with saved progress', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    final store = RecentlyWatchedStore();
+    final db = _HistoryDatabase();
+    final repo = LibraryRepository(source: DemoSource(), db: db);
+    addTearDown(store.dispose);
+    addTearDown(repo.source.dispose);
+    db.episodes.add(
+      const MediaItem(
+        id: 'new',
+        title: 'The storm',
+        parentId: 'series',
+        kind: ContentKind.episode,
+        seasonNumber: 1,
+        episodeNumber: 2,
+      ),
+    );
+    db.parents.add(
+      const MediaItem(
+        id: 'series',
+        title: 'Family series',
+        kind: ContentKind.series,
+      ),
+    );
+    await store.record(repo.source.id, ContentKind.episode, 'new');
+    await store.record(repo.source.id, ContentKind.live, 'tv');
+    db.positions.add(
+      PlaybackPosition(
+        kind: ContentKind.episode,
+        itemId: 'new',
+        position: const Duration(minutes: 8),
+        duration: const Duration(minutes: 40),
+        updatedAt: DateTime(2020),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RecentlyWatchedView(
+            repo: repo,
+            store: store,
+            channelAllowed: (_) => true,
+            mediaAllowed: (_) => true,
+            onPlayChannel: (_) {},
+            onPlayMedia: (_) {},
+            onContinueSeries: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Family series'), findsOneWidget);
+    expect(find.text('S01E02 · 32 min left'), findsOneWidget);
+    expect(find.text('Live'), findsOneWidget);
+    final progress = find.byType(LinearProgressIndicator);
+    expect(
+      tester.widget<LinearProgressIndicator>(progress).value,
+      closeTo(.2, .001),
+    );
+    final still = tester.getSize(
+      find.descendant(
+        of: find.byKey(const ValueKey('recent-episode-new')),
+        matching: find.byType(ClipRRect),
+      ),
+    );
+    expect(still.aspectRatio, closeTo(16 / 9, .01));
+  });
+
+  for (final (size, television) in const [
+    (Size(360, 800), false),
+    (Size(640, 360), true),
+    (Size(768, 432), true),
+    (Size(960, 540), true),
+    (Size(1280, 720), true),
   ]) {
     testWidgets('home history fits at $size and opens each content kind', (
       tester,
     ) async {
+      debugIsTelevision = television;
+      addTearDown(() => debugIsTelevision = false);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -305,26 +444,52 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.dark,
-          home: Scaffold(
-            body: LibraryHomeView(
-              onSelected: (_) {},
-              focusNodes: nodes,
-              onFavoritesSelected: () {},
-              favoritesFocusNode: favorites,
-              recentlyWatched: RecentlyWatchedView(
-                repo: repo,
-                store: store,
-                channelAllowed: (_) => true,
-                mediaAllowed: (_) => true,
-                onPlayChannel: selected.add,
-                onPlayMedia: selected.add,
-                onContinueSeries: (_) {},
+          home: SafeArea(
+            minimum: television
+                ? EdgeInsets.symmetric(
+                    horizontal: size.width * 0.035,
+                    vertical: size.height * 0.035,
+                  )
+                : EdgeInsets.zero,
+            child: Scaffold(
+              appBar: television ? AppBar(toolbarHeight: 48) : null,
+              body: LibraryHomeView(
+                onSelected: (_) {},
+                focusNodes: nodes,
+                onFavoritesSelected: () {},
+                favoritesFocusNode: favorites,
+                onMultiViewSelected: television ? () {} : null,
+                recentlyWatched: RecentlyWatchedView(
+                  repo: repo,
+                  store: store,
+                  channelAllowed: (_) => true,
+                  mediaAllowed: (_) => true,
+                  onPlayChannel: selected.add,
+                  onPlayMedia: selected.add,
+                  onContinueSeries: (_) {},
+                ),
               ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
+      if (television) {
+        expect(
+          tester
+              .getCenter(find.byKey(const ValueKey('recent-episode-episode')))
+              .dx,
+          closeTo(
+            tester.getCenter(find.byKey(const ValueKey('home-movie'))).dx,
+            1,
+          ),
+        );
+        expect(
+          tester.getRect(find.byKey(const ValueKey('recent-live-tv'))).bottom,
+          lessThanOrEqualTo(size.height * 0.965),
+          reason: 'The first history card should clear the TV safe margin.',
+        );
+      }
       for (final key in [
         'recent-live-tv',
         'recent-episode-episode',

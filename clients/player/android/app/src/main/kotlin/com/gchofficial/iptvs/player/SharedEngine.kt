@@ -386,6 +386,10 @@ object SharedEngine {
         engine?.play()
     }
 
+    fun canReturnAdoptedStream(streamUrl: String, requestHeaders: Map<String, String>): Boolean =
+        adoptedByFullscreen && !stopAfterDetach && pendingOpen == null &&
+            engine != null && url == streamUrl && headers == requestHeaders
+
     fun setPreviewVolume(volume: Float) {
         engine?.setVolume(volume)
     }

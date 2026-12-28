@@ -183,6 +183,33 @@ void main() {
       expect(find.widgetWithText(TextButton, 'Timeshift on'), findsNothing);
     });
 
+    testWidgets('DVR keeps timeline focus while a seek is busy', (
+      tester,
+    ) async {
+      final seeks = <Duration>[];
+      await pumpOverlay(tester, isLive: true, dvr: dvr, onDvrSeek: seeks.add);
+      final timeline = Focus.of(
+        tester.element(find.byKey(const ValueKey('dvr-timeline'))),
+      );
+      timeline.requestFocus();
+      await tester.pump();
+      expect(timeline.hasPrimaryFocus, isTrue);
+      await pumpOverlay(
+        tester,
+        isLive: true,
+        dvr: const DvrControls(
+          available: true,
+          active: true,
+          busy: true,
+          end: Duration(minutes: 12),
+        ),
+        onDvrSeek: seeks.add,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      expect(seeks, isEmpty);
+      expect(timeline.hasPrimaryFocus, isTrue);
+    });
+
     testWidgets('dragging the disk timeline commits only on release', (
       tester,
     ) async {

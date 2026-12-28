@@ -430,7 +430,7 @@ class HdrPlayerActivity : ComponentActivity() {
             nowMs = System.currentTimeMillis(),
             rendered = active.renderedFrameCount,
             dropped = active.droppedFrameCount,
-        )?.let { logNative("playback $it") }
+        )?.let { logNative("playback $it aheadMs=${active.bufferedAheadMs}") }
     }
 
     /**
@@ -609,6 +609,7 @@ class HdrPlayerActivity : ComponentActivity() {
         // offers no quick-list button, exactly as before.
         uiState.canZap = intent.getBooleanExtra(EXTRA_ZAP_ENABLED, false)
         uiState.currentEpisodeId = intent.getStringExtra(EXTRA_CURRENT_EPISODE_ID)
+        uiState.seriesTitle = intent.getStringExtra(EXTRA_SERIES_TITLE)?.takeIf { it.isNotBlank() }
         val episodesStartedAtMs = SystemClock.elapsedRealtime()
         uiState.episodes = runCatching {
             val rows = JSONArray(
@@ -622,7 +623,7 @@ class HdrPlayerActivity : ComponentActivity() {
         uiState.dvrAvailable = intent.getBooleanExtra(EXTRA_DVR_AVAILABLE, false)
         uiState.dvrActive = intent.getBooleanExtra(EXTRA_DVR_ACTIVE, false)
         adaptiveBuffer = adaptiveBuffer && uiState.isLive && !uiState.dvrActive
-        adaptiveBufferPolicy.reset()
+        resetBufferPolicy()
         dvrPlaybackId = intent.getLongExtra(EXTRA_DVR_PLAYBACK_ID, 0L)
 
         if (shared != null) {
@@ -703,7 +704,7 @@ class HdrPlayerActivity : ComponentActivity() {
                     videoView = active.view,
                     callbacks = playerCallbacks(),
                     onVideoViewCreated = { logNative("startup video view created") },
-                    chromeReady = startupChromeReady.value,
+                    chromeReady = startupChromeReady.value && !showStartupLoader,
                     showStartupLoader = showStartupLoader,
                 )
                 if (firstComposition) {
@@ -874,9 +875,13 @@ class HdrPlayerActivity : ComponentActivity() {
         engineState.value = next
     }
 
+    private fun resetBufferPolicy() {
+        adaptiveBufferPolicy.reset(protectLarge = !adaptiveBuffer && bufferPreset == BufferPreset.HIGH)
+    }
+
     private fun configureAdaptiveBuffer(reset: Boolean) {
         val active = engine ?: return
-        if (reset) adaptiveBufferPolicy.reset()
+        if (reset) resetBufferPolicy()
         if (!active.configureAdaptiveBuffer(adaptiveBuffer, bufferPreset, reset)) {
             logNative("adaptive buffer unavailable on ${active.javaClass.simpleName}")
         }
@@ -1117,7 +1122,7 @@ class HdrPlayerActivity : ComponentActivity() {
         bufferPreset = nextBufferPreset
         if (nextAdaptiveBuffer != adaptiveBuffer) {
             adaptiveBuffer = nextAdaptiveBuffer
-            configureAdaptiveBuffer(reset = adaptiveBuffer)
+            configureAdaptiveBuffer(reset = true)
         }
         (args["aspect"] as? String)?.let { label ->
             AspectMode.entries.firstOrNull { it.label == label }?.let {
@@ -1179,6 +1184,7 @@ class HdrPlayerActivity : ComponentActivity() {
         // wrong — see [FrameLivenessWatch] for the failure it catches.
         val claimsHealthy =
             uiState.isPlaying && !uiState.isBuffering && !uiState.ended
+        val exo = engine as? ExoPlayerEngine
         val frameStalled = frameLiveness.sample(
             nowMs = now,
             playingNormally = claimsHealthy,
@@ -1187,6 +1193,12 @@ class HdrPlayerActivity : ComponentActivity() {
             // dropping frames is behind, not wedged, and no recovery this
             // watchdog can order makes a decoder faster.
             droppedFrames = engine?.droppedFrameCount ?: -1,
+            audioBuffers = exo?.renderedAudioBuffersWithVideo ?: -1,
+            rebuildDecoder = {
+                val sent = exo?.rebuildVideoDecoder() == true
+                logNative("live decoder rebuild audio advancing sent=$sent ${exo?.videoFrameCounters.orEmpty()}")
+                sent
+            },
         )
         val stalled = uiState.isBuffering || uiState.ended || frameStalled
         reconnectBudget.observe(now, uiState.positionMs, claimsHealthy && !frameStalled)
@@ -1209,7 +1221,11 @@ class HdrPlayerActivity : ComponentActivity() {
         val threshold = when {
             frameStalled -> 0L
             uiState.ended -> ReconnectPolicy.ENDED_RECONNECT_MS
-            else -> ReconnectPolicy.STALL_RECONNECT_MS
+            else -> when (exo?.rebufferNeedsReconnect()) {
+                true -> 0L
+                false -> return
+                null -> ReconnectPolicy.STALL_RECONNECT_MS
+            }
         }
         stallKind = when {
             frameStalled -> "noframes"
@@ -1220,8 +1236,9 @@ class HdrPlayerActivity : ComponentActivity() {
     }
 
     private fun observeAdaptiveBuffer(nowMs: Long, frameStalled: Boolean) {
-        if (!adaptiveBuffer || !uiState.isLive || uiState.dvrActive || dvrSuspended) return
+        if (!uiState.isLive || uiState.dvrActive || dvrSuspended) return
         val active = engine ?: return
+        if (!adaptiveBuffer && !(adaptiveBufferPolicy.protectLarge && active is ExoPlayerEngine)) return
         val next = adaptiveBufferPolicy.observe(
             nowMs = nowMs,
             playing = uiState.isPlaying && !uiState.isBuffering && !uiState.ended && !frameStalled,
@@ -1229,13 +1246,18 @@ class HdrPlayerActivity : ComponentActivity() {
             ended = uiState.ended,
             bufferAheadMs = active.bufferedAheadMs,
         ) ?: return
-        if (!active.setAdaptiveBufferPreset(next)) {
+        val applied = if (adaptiveBuffer) active.setAdaptiveBufferPreset(next)
+            else active.configureAdaptiveBuffer(false, next, reset = true)
+        if (!applied) {
             logNative("adaptive buffer update unavailable preset=${next.name.lowercase()}")
             return
         }
-        logNative(
-            "auto buffer preset=${next.name.lowercase()} aheadMs=${active.bufferedAheadMs}",
-        )
+        val reason = when {
+            uiState.isBuffering -> "stall"
+            active.bufferedAheadMs < AdaptiveBufferPolicy.MINIMUM_HEALTHY_BUFFER_AHEAD_MS -> "drain"
+            else -> "stable"
+        }
+        logNative("live buffer preset=${next.name.lowercase()} reason=$reason aheadMs=${active.bufferedAheadMs}")
     }
 
     /**
@@ -1329,7 +1351,7 @@ class HdrPlayerActivity : ComponentActivity() {
         // all three used to arrive as the same silent black screen.
         logNative(
             "live reconnect attempt=$reconnectAttempt force=$force " +
-                "kind=${if (force) "error" else stallKind}" +
+                "kind=${if (force) "error" else stallKind} aheadMs=${engine?.bufferedAheadMs}" +
                 // Frame tallies at the moment of the decision: they are what
                 // separate a decoder throwing frames away to catch up from one
                 // that has stopped emitting, which read identically from every
@@ -2168,6 +2190,13 @@ class HdrPlayerActivity : ComponentActivity() {
             val result = Intent()
             result.putExtra("nativeOpenId", intent.getLongExtra("nativeOpenId", 0L))
             result.putExtra(RESULT_INACTIVITY_RESET, inactivityReset)
+            // Return the transport identity only. Dart already owns the locator and reservation.
+            if (adoptedShared && dvrPlaybackId > 0 && !inactivityReset &&
+                uiState.isPlaying && !uiState.dvrActive && !uiState.reconnecting &&
+                !providerRefused && SharedEngine.canReturnAdoptedStream(url, headers)
+            ) {
+                result.putExtra("sharedPlaybackId", dvrPlaybackId)
+            }
             var hasResult = false
             selectedEpisodeId?.let { result.putExtra(RESULT_SELECTED_EPISODE_ID, it) }
             if (!uiState.isLive) {
@@ -2197,10 +2226,8 @@ class HdrPlayerActivity : ComponentActivity() {
         // Hand the adopted engine back *now*, not in onDestroy. The result
         // above reaches Dart as soon as MainActivity resumes, while onDestroy
         // of a finishing Activity waits for the next one to go idle — on a
-        // busy TV box, seconds. A zapped session's return leg (stop,
-        // re-resolve, open the ended channel) ran entirely inside that gap and
-        // found the engine still adopted; and an un-zapped return sat on the
-        // preview's frozen last frame until it closed.
+        // busy TV box, seconds. The preview needs its surface back before
+        // Dart resumes playback or replaces a lost engine.
         handBackSharedEngine()
         if (enteredPip) restoreMainTaskAfterPip()
         super.finish()
@@ -2373,6 +2400,7 @@ class HdrPlayerActivity : ComponentActivity() {
         const val EXTRA_OPEN_STARTED_AT_MS = "open_started_at_ms"
         const val EXTRA_EPISODES_TOKEN = "episodes_token"
         const val EXTRA_CURRENT_EPISODE_ID = "current_episode_id"
+        const val EXTRA_SERIES_TITLE = "series_title"
         const val EXTRA_DVR_AVAILABLE = "dvr_available"
         const val EXTRA_DVR_ACTIVE = "dvr_active"
         const val EXTRA_DVR_PLAYBACK_ID = "dvr_playback_id"

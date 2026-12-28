@@ -1,7 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../data/app_database.dart';
+import '../data/device_class.dart';
 import '../data/library_repository.dart';
 import '../data/recently_watched_store.dart';
 import '../l10n/app_localizations.dart';
@@ -11,6 +13,7 @@ import '../theme.dart';
 import '../widgets/app_appearance.dart';
 import '../widgets/focusable_card.dart';
 import '../widgets/image_utils.dart';
+import 'library_home_view.dart' show homeTileGap;
 
 typedef _RecentItem = ({
   Object item,
@@ -90,19 +93,32 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
       }
     }
     combined.sort((a, b) => b.watchedAt.compareTo(a.watchedAt));
-    final items = <Object>[];
+    final ids = <ContentKind, List<String>>{};
     for (final entry in combined) {
-      if (entry.kind == ContentKind.live) {
-        final channel = await repo.db.readChannel(repo.source.id, entry.itemId);
-        if (channel != null) items.add(channel);
+      (ids[entry.kind] ??= []).add(entry.itemId);
+    }
+    final byId = <(ContentKind, String), Object>{};
+    for (final MapEntry(key: kind, value: keys) in ids.entries) {
+      if (kind == ContentKind.live) {
+        for (final channel in await repo.db.readChannelsByIds(
+          repo.source.id,
+          keys,
+        )) {
+          byId[(kind, channel.id)] = channel;
+        }
       } else {
-        items.addAll(
-          await repo.db.readMediaItemsByIds(repo.source.id, entry.kind, [
-            entry.itemId,
-          ]),
-        );
+        for (final item in await repo.db.readMediaItemsByIds(
+          repo.source.id,
+          kind,
+          keys,
+        )) {
+          byId[(kind, item.id)] = item;
+        }
       }
     }
+    final items = [
+      for (final entry in combined) ?byId[(entry.kind, entry.itemId)],
+    ];
     final episodeParents = {
       for (final item in items.whereType<MediaItem>())
         if (item.kind == ContentKind.episode && item.parentId != null)
@@ -132,14 +148,23 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
             repo.source.id,
             episodeParents.keys.toList(),
           );
+    final resume = {
+      for (final p in positions)
+        if (p.progress > 0 && !p.isFinished) (p.kind, p.itemId): p,
+    };
     return [
       for (final item in items)
-        if (item is MediaItem && item.kind == ContentKind.episode)
+        if (item is MediaItem)
           (
             item: item,
-            seriesId: seriesIds[item.id],
-            series: seriesById[seriesIds[item.id]],
-            position: episodePositions[item.id],
+            seriesId: item.kind == ContentKind.episode
+                ? seriesIds[item.id]
+                : null,
+            series: item.kind == ContentKind.episode
+                ? seriesById[seriesIds[item.id]]
+                : null,
+            position: resume[(item.kind, item.id)] ??
+                (item.kind == ContentKind.episode ? episodePositions[item.id] : null),
           )
         else
           (item: item, seriesId: null, series: null, position: null),
@@ -158,13 +183,20 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
     children: [
       Text(
         tr('Recently watched'),
-        style: const TextStyle(
+        style: TextStyle(
           color: AppColors.textHi,
-          fontSize: 20,
+          fontSize: isTelevision
+              ? (MediaQuery.sizeOf(context).width * .0196).clamp(16, 38)
+              : 20,
+          height: isTelevision ? 1.2 : null,
           fontWeight: FontWeight.w700,
         ),
       ),
-      const SizedBox(height: 12),
+      SizedBox(
+        height: isTelevision
+            ? (MediaQuery.sizeOf(context).width * .0146 - 6).clamp(4, 22)
+            : 12,
+      ),
       FutureBuilder<List<_RecentItem>>(
         future: _items,
         builder: (context, snapshot) {
@@ -207,6 +239,46 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
             );
           }
           final scale = MediaQuery.textScalerOf(context);
+          if (isTelevision) {
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final gap = homeTileGap(MediaQuery.sizeOf(context).width);
+                final width = (constraints.maxWidth - 4 * gap) / 5;
+                final height = (width - 2 * kFocusableCardBorderWidth) * 9 / 16;
+                final title = (width * .083).clamp(12.0, 28.0);
+                final detail = (width * .068).clamp(10.0, 23.0);
+                return SizedBox(
+                  height:
+                      height +
+                      2 *
+                          (kFocusableCardVerticalPadding +
+                              kFocusableCardBorderWidth) +
+                      scale.scale(title) * 1.3 +
+                      scale.scale(detail) * 1.4 +
+                      gap +
+                      3,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    scrollCacheExtent: ScrollCacheExtent.pixels(width * 2),
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => SizedBox(width: gap),
+                    itemBuilder: (context, index) => SizedBox(
+                      width: width,
+                      child: _card(
+                        context,
+                        items[index],
+                        scale,
+                        height,
+                        titleSize: title,
+                        detailSize: detail,
+                        gap: gap,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          }
           return SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -217,7 +289,7 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
                     padding: const EdgeInsets.only(right: 12),
                     child: SizedBox(
                       width: 156,
-                      child: _card(context, item, scale),
+                      child: _card(context, item, scale, 90),
                     ),
                   ),
               ],
@@ -228,7 +300,9 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
     ],
   );
 
-  Widget _card(BuildContext context, _RecentItem entry, TextScaler scale) {
+  Widget _card(BuildContext context, _RecentItem entry, TextScaler scale, double artworkHeight, {
+    double titleSize = 13, double detailSize = 11, double gap = 12,
+  }) {
     if (entry.item case final MediaItem episode
         when entry.position?.isFinished == true) {
       return FutureBuilder<MediaItem?>(
@@ -249,6 +323,8 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
             context,
             entry,
             scale,
+            artworkHeight,
+            titleSize: titleSize, detailSize: detailSize, gap: gap,
             loadingContinuation:
                 snapshot.connectionState != ConnectionState.done,
             continuation: next != null && widget.mediaAllowed(next)
@@ -258,27 +334,38 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
         },
       );
     }
-    return _mediaCard(context, entry, scale);
+    return _mediaCard(context, entry, scale, artworkHeight,
+        titleSize: titleSize, detailSize: detailSize, gap: gap);
   }
 
   Widget _mediaCard(
     BuildContext context,
     _RecentItem entry,
-    TextScaler scale, {
+    TextScaler scale,
+    double artworkHeight, {
     MediaItem? continuation,
     bool loadingContinuation = false,
+    double titleSize = 13,
+    double detailSize = 11,
+    double gap = 12,
   }) {
     final item = entry.item;
     final channel = item is Channel ? item : null;
     final media = item is MediaItem ? item : null;
     final title = channel?.name ?? entry.series?.title ?? media!.title;
-    final artwork = channel?.logo ?? entry.series?.poster ?? media?.poster;
+    final artwork = isTelevision
+        ? channel?.logo ??
+              media?.backdrop ??
+              entry.series?.backdrop ??
+              media?.poster ??
+              entry.series?.poster
+        : channel?.logo ?? entry.series?.poster ?? media?.poster;
     final label = channel != null
         ? tr('TV')
         : media!.kind == ContentKind.movie
         ? tr('Movies')
         : tr('Series');
-    final subtitle = loadingContinuation
+    final fallbackSubtitle = loadingContinuation
         ? tr('Loading')
         : continuation != null
         ? tr('Continue watching {episode}', {
@@ -298,13 +385,44 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
       color: AppAppearance.raised,
       child: Center(child: Icon(icon, size: 32, color: AppColors.textLo)),
     );
+    final resume = isTelevision && entry.position?.isFinished == false ? entry.position : null;
+    final remaining = resume == null ? null : resume.duration - resume.position;
+    final details = [
+      if (isTelevision && channel != null) tr('Live'),
+      if (isTelevision &&
+          media?.seasonNumber != null &&
+          media?.episodeNumber != null)
+        tr('S{season}E{episode}', {
+          'season': media!.seasonNumber.toString().padLeft(2, '0'),
+          'episode': media.episodeNumber.toString().padLeft(2, '0'),
+        }),
+      if (remaining != null)
+        remaining.inMinutes < 1
+            ? tr('Less than a min left')
+            : tr('{minutes} min left', {'minutes': remaining.inMinutes}),
+    ];
+    final subtitle = details.isNotEmpty && !loadingContinuation && continuation == null
+        ? details.join(' · ')
+        : fallbackSubtitle;
+    final image = artwork == null || artwork.isEmpty
+        ? fallback
+        : CachedNetworkImage(
+            imageUrl: artwork,
+            fit: channel != null ? BoxFit.contain : BoxFit.cover,
+            memCacheWidth: imageCacheSize(
+              context,
+              isTelevision ? artworkHeight * 16 / 9 : 140,
+            ),
+            placeholder: (_, _) => fallback,
+            errorWidget: (_, _, _) => fallback,
+          );
     return FocusableCard(
       key: ValueKey(
         'recent-${channel != null ? 'live' : media!.kind.name}-${channel?.id ?? media!.id}',
       ),
       centerOnFocus: false,
       enabled: !loadingContinuation,
-      semanticsLabel: entry.series == null && continuation == null
+      semanticsLabel: entry.series == null && continuation == null && details.isEmpty
           ? '$label: $title'
           : '$label: $title, $subtitle',
       onTap: () {
@@ -317,46 +435,77 @@ class _RecentlyWatchedViewState extends State<RecentlyWatchedView> {
         }
       },
       child: Padding(
-        padding: const EdgeInsets.all(8),
+        padding: isTelevision ? EdgeInsets.zero : const EdgeInsets.all(8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: SizedBox(
-                height: 90,
+                height: artworkHeight,
                 width: double.infinity,
-                child: artwork == null || artwork.isEmpty
-                    ? fallback
-                    : CachedNetworkImage(
-                        imageUrl: artwork,
-                        fit: channel != null ? BoxFit.contain : BoxFit.cover,
-                        memCacheWidth: imageCacheSize(context, 140),
-                        placeholder: (_, _) => fallback,
-                        errorWidget: (_, _, _) => fallback,
+                child: resume == null
+                    ? image
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          image,
+                          Positioned(
+                            left: gap / 2,
+                            right: gap / 2,
+                            bottom: gap / 2,
+                            child: LinearProgressIndicator(
+                              value: resume.progress,
+                              color: const Color(0xFFFF475C),
+                              backgroundColor: Colors.white38,
+                              minHeight: (gap * .22).clamp(3, 6),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                        ],
                       ),
               ),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: isTelevision ? gap * .5 : 8),
             SizedBox(
-              height: scale.scale(13) * 2.6,
+              height: isTelevision ? null : scale.scale(13) * 2.6,
+              width: double.infinity,
               child: Text(
                 title,
-                maxLines: 2,
+                maxLines: isTelevision ? 1 : 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 13,
+                style: TextStyle(
+                  fontSize: titleSize,
+                  fontWeight: isTelevision ? FontWeight.w600 : null,
                   height: 1.3,
                   color: AppColors.textHi,
                 ),
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              subtitle,
-              maxLines: continuation == null ? 1 : 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11, color: AppColors.textLo),
+            SizedBox(height: isTelevision ? 2 : 4),
+            Row(
+              children: [
+                if (isTelevision && channel != null) ...[
+                  Icon(
+                    Icons.circle,
+                    size: detailSize * .55,
+                    color: const Color(0xFFFF475C),
+                  ),
+                  SizedBox(width: detailSize * .4),
+                ],
+                Flexible(
+                  child: Text(
+                    subtitle,
+                    maxLines: continuation == null ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: detailSize,
+                      height: isTelevision ? 1.4 : null,
+                      color: AppColors.textLo,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

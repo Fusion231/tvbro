@@ -49,7 +49,7 @@ class MediaInfo {
     this.durationSeconds,
   });
 
-  factory MediaInfo.fromItem(MediaItem item) {
+  factory MediaInfo.fromItem(MediaItem item, {Duration? playbackDuration}) {
     final fields = _fields(item.extra).toList();
     final metadata = item.extra['metadata'];
     final wikimedia = metadata is Map ? metadata['wikimedia'] : null;
@@ -93,6 +93,7 @@ class MediaInfo {
     final movie = item.kind == ContentKind.movie;
     final minimum = movie ? 5 * 60 : 1;
     final itemDuration = item.durationSeconds;
+    final playedSeconds = movie ? playbackDuration?.inSeconds : null;
     return MediaInfo._(
       cast: [
         for (final entry in cast.entries)
@@ -169,8 +170,9 @@ class MediaInfo {
         'first_air_date',
         'released',
       ]),
-      durationSeconds:
-          (item.kind == ContentKind.episode
+      durationSeconds: playedSeconds != null && playedSeconds > 0
+          ? playedSeconds
+          : (item.kind == ContentKind.episode
               ? episodeClockDuration(item.extra)
               : null) ??
           _firstDuration(fields, minimum: minimum) ??
@@ -350,13 +352,18 @@ String? _firstText(List<Map> fields, List<String> keys) {
 }
 
 int? _firstDuration(List<Map> fields, {int minimum = 1}) {
+  int? shortDuration;
   for (final map in fields) {
     // Some IPTV panels put a minute count in duration_secs beside a full clock.
     final clock = parseMediaClockDuration(map['duration']);
-    if (clock != null && clock >= minimum) return clock;
+    if (clock != null &&
+        (clock >= minimum || clock == _duration(map['duration_secs']))) {
+      return clock;
+    }
     for (final key in const ['duration_secs', 'duration_seconds', 'duration']) {
       final seconds = _duration(map[key]);
       if (seconds != null && seconds >= minimum) return seconds;
+      shortDuration ??= seconds;
     }
     final runtime = _duration(map['runtime'], minutes: true);
     if (runtime != null && runtime >= minimum) return runtime;
@@ -368,7 +375,7 @@ int? _firstDuration(List<Map> fields, {int minimum = 1}) {
       }
     }
   }
-  return null;
+  return shortDuration;
 }
 
 int? _duration(Object? value, {bool minutes = false}) {

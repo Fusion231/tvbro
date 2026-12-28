@@ -21,6 +21,19 @@ import 'package:iptvs/widgets/tv_text_field.dart';
 
 class _IdReads {
   int count = 0;
+  int names = 0;
+}
+
+class _CountedCategory extends Category {
+  const _CountedCategory(this.reads) : super(id: 'news', title: 'News');
+
+  final _IdReads reads;
+
+  @override
+  String get id {
+    reads.count++;
+    return 'news';
+  }
 }
 
 class _CountedChannel extends Channel {
@@ -30,6 +43,12 @@ class _CountedChannel extends Channel {
 
   final String _id;
   final _IdReads reads;
+
+  @override
+  String get name {
+    reads.names++;
+    return 'Match $_id';
+  }
 
   @override
   String get id {
@@ -80,6 +99,7 @@ class _CacheRepository extends LibraryRepository {
       );
 
   List<Channel> channels;
+  List<Category> categories = const [];
   final changes = StreamController<ContentKind>.broadcast(sync: true);
 
   @override
@@ -89,7 +109,7 @@ class _CacheRepository extends LibraryRepository {
   Future<LibrarySnapshot> load({bool forceRefresh = false}) async =>
       LibrarySnapshot(
         channels: channels,
-        categories: const [],
+        categories: categories,
         fromCache: true,
         syncedAt: DateTime(2026),
       );
@@ -174,6 +194,74 @@ void main() {
   Set<String> programmeIds(WidgetTester tester) => tester
       .widget<GlobalSearchView>(find.byType(GlobalSearchView))
       .programmeChannelIds!;
+
+  testWidgets('opening unfiltered Live only visits the viewport', (tester) async {
+    final reads = _IdReads();
+    final repo = _CacheRepository('live', [
+      for (var i = 0; i < 50000; i++) _CountedChannel('$i', reads),
+    ]);
+    addTearDown(repo.changes.close);
+    addTearDown(() => tester.pumpWidget(const SizedBox()));
+    await tester.pumpWidget(screen(repo, configFor(repo.source.id)));
+    await pumpUpdates(tester);
+    await tester.tap(find.byKey(const ValueKey('home-live')));
+    await pumpUpdates(tester);
+    final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+    expect(tab.resolvePreviewChannel(), same(repo.channels.first));
+    expect(reads.count, lessThan(1000));
+    expect(tab.visible, same(repo.channels));
+  });
+
+  testWidgets('typing in Movies does not search the retained live list', (
+    tester,
+  ) async {
+    final reads = _IdReads();
+    final repo = _CacheRepository('other-tab', [
+      for (var i = 0; i < 100; i++) _CountedChannel('$i', reads),
+    ]);
+    addTearDown(repo.changes.close);
+    await openSearch(tester, repo, configFor(repo.source.id));
+    await tester.tap(find.byTooltip('Home'));
+    await pumpUpdates(tester);
+    await tester.tap(find.byKey(const ValueKey('home-movie')));
+    await pumpUpdates(tester);
+    expect(
+      tester.widget<GlobalSearchView>(find.byType(GlobalSearchView)).kind,
+      ContentKind.movie,
+    );
+    final field = tester.widget<TvTextField>(find.byType(TvTextField));
+    reads.names = 0;
+    field.onChanged!('another movie');
+    await pumpUpdates(tester);
+    expect(reads.names, 0);
+  });
+
+  testWidgets('100 channel steps reuse category IDs until settings change', (
+    tester,
+  ) async {
+    final reads = _IdReads();
+    final repo = _CacheRepository('steps', const [
+      Channel(id: 'a', name: 'Match A'),
+      Channel(id: 'b', name: 'Match B'),
+    ])..categories = [_CountedCategory(reads)];
+    addTearDown(repo.changes.close);
+    final config = configFor(repo.source.id);
+    await openSearch(tester, repo, config);
+    tester.widget<TvTextField>(find.byType(TvTextField)).onChanged!('');
+    await pumpUpdates(tester);
+    final focus = tester.widget<LiveTabView>(find.byType(LiveTabView)).focus;
+    expect(focus.orderedCategoryIds(), [null, 'news']);
+    reads.count = 0;
+    for (var i = 0; i < 100; i++) {
+      focus.selectChannel(i % 2, reveal: false);
+    }
+    expect(reads.count, 0);
+    await tester.pumpWidget(
+      screen(repo, config.withHiddenCategories(ContentKind.live, {'news'})),
+    );
+    await pumpUpdates(tester);
+    expect(focus.orderedCategoryIds(), [null]);
+  });
 
   testWidgets('50k-channel search reuses IDs without another catalog scan', (
     tester,

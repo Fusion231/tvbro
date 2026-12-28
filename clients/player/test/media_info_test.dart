@@ -298,6 +298,20 @@ void main() {
     },
   );
 
+  test('movie details reconcile minutes mislabeled as seconds', () {
+    int? seconds(Map<String, dynamic> info) => MediaInfo.fromItem(
+      item({'details': {'info': info}}),
+    ).durationSeconds;
+
+    expect(seconds({'duration_secs': 162, 'duration': '02:42:00', 'runtime': 162}), 9720);
+    expect(seconds({'duration_secs': '99', 'duration': '01:39:00'}), 5940);
+    expect(seconds({'duration_secs': 165, 'duration': '02:32:00', 'runtime': 165}), 9120);
+    expect(seconds({'duration_secs': 99, 'runtime': '99'}), 5940);
+    expect(seconds({'duration_secs': 99, 'duration': '00:01:39', 'runtime': 99}), 99);
+    expect(seconds({'duration_secs': 7205, 'runtime': 120}), 7205);
+    expect(seconds({'duration_secs': 99}), 99);
+  });
+
   test('duration units and item duration fallback are preserved', () {
     for (final entry in <Map<String, dynamic>, int>{
       {'duration_seconds': '1200'}: 1200,

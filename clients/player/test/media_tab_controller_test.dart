@@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/net.dart';
 import 'package:iptvs/screens/media_tab_controller.dart';
@@ -65,6 +66,19 @@ class _GatedRepo extends LibraryRepository {
 
   Completer<List<MediaItem>> enrichGate(String key) => _enrichGates[key]!.last;
 
+  final focusGates = <String, Completer<MediaItem>>{};
+  MediaItem? providerResult;
+
+  @override
+  Future<({MediaItem item, Future<MediaItem> Function() enrich})>
+  prepareMediaDetails(MediaItem item) async {
+    final gate = focusGates[item.id] = Completer<MediaItem>();
+    return (item: providerResult ?? item, enrich: () => gate.future);
+  }
+
+  final batches = <List<String>>[];
+  final firstBatch = Completer<void>();
+
   @override
   Future<MediaLibrarySnapshot> loadMedia(
     ContentKind kind, {
@@ -96,16 +110,20 @@ class _GatedRepo extends LibraryRepository {
     String? categoryId,
     int? limit,
     int offset = 0,
+    String? afterId,
+    bool Function()? isCancelled,
   }) {
     return _next(_searchGates, query).future;
   }
 
   @override
-  Future<List<MediaItem>> enrichMediaMetadata(
+  Future<List<MediaItem>> previewMediaBatch(
     List<MediaItem> items, {
-    int? limit,
+    bool Function(MediaItem)? allowed,
   }) {
     if (items.isEmpty) return Future.value(items);
+    if (!firstBatch.isCompleted) firstBatch.complete();
+    batches.add(items.map((item) => item.id).toList());
     return _next(_enrichGates, items.first.id).future;
   }
 }
@@ -115,6 +133,16 @@ class _GatedCatalogRead implements AppDatabase {
 
   final AppDatabase db;
   final reads = <(int?, int)>[];
+  int countReads = 0;
+
+  @override
+  Future<Map<String?, int>> mediaCategoryCounts(
+    String sourceId,
+    ContentKind kind,
+  ) {
+    countReads++;
+    return db.mediaCategoryCounts(sourceId, kind);
+  }
 
   @override
   Future<bool> migrateSourceCacheIdentity(
@@ -215,6 +243,50 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
+  test('favorites read only starred rows, even past page one', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final source = DemoSource();
+    const identity = 'cached-favorites';
+    await db.migrateSourceCacheIdentity(source.id, source.name, identity);
+    await db.replaceMediaLibrary(
+      source.id,
+      ContentKind.movie,
+      const [],
+      [for (var index = 0; index < 100; index++) _item('movie-$index')],
+      completeCatalog: true,
+    );
+    for (final id in ['movie-99', 'movie-2']) {
+      await db.setFavorite(source.id, ContentKind.movie, id, true);
+    }
+    await db.setFavorite(source.id, ContentKind.series, 'movie-3', true);
+    await db.setFavorite('other', ContentKind.movie, 'movie-4', true);
+    final browsing = MediaTabController(
+      kind: ContentKind.movie,
+      repo: LibraryRepository(
+        source: source,
+        db: db,
+        autoEnrichMetadata: false,
+        sourceCacheIdentity: identity,
+      ),
+    );
+    addTearDown(browsing.dispose);
+    await browsing.setCategory(kFavoritesCategoryId);
+    expect(browsing.error, isNull);
+    expect(browsing.snapshot!.items.map((item) => item.id), [
+      'movie-2',
+      'movie-99',
+    ]);
+    expect(browsing.snapshot!.hasMore, isFalse);
+    for (final id in ['movie-2', 'movie-99']) {
+      await db.setFavorite(source.id, ContentKind.movie, id, false);
+    }
+    await browsing.resetFavoritesCategoryToAll();
+    expect(browsing.categoryId, isNull);
+    expect(browsing.snapshot!.items.first.id, 'movie-0');
+    expect(browsing.snapshot!.items, hasLength(64));
+    expect(browsing.snapshot!.hasMore, isTrue);
+  });
+
   test(
     'a saved catalogue reads another page only on demand',
     () async {
@@ -226,7 +298,10 @@ void main() {
         source.id,
         ContentKind.movie,
         const [],
-        [for (var index = 0; index < 100; index++) _item('movie-$index')],
+        [
+          for (var index = 0; index < 100; index++)
+            _item('movie-$index', categoryId: index < 80 ? 'action' : null),
+        ],
         completeCatalog: true,
       );
       final gatedDb = _GatedCatalogRead(db);
@@ -243,6 +318,7 @@ void main() {
       await browsing.load();
       expect(browsing.error, isNull);
       expect(gatedDb.reads, [(65, 0)]);
+      expect(browsing.snapshot?.categoryCounts, {'action': 80, null: 20});
       expect(browsing.snapshot?.items.first.id, 'movie-0');
       expect(browsing.snapshot?.items, hasLength(64));
       expect(browsing.snapshot?.hasMore, isTrue);
@@ -252,6 +328,19 @@ void main() {
       expect(browsing.snapshot?.items.last.id, 'movie-99');
       expect(browsing.snapshot?.hasMore, isFalse);
       expect(browsing.loading, isFalse);
+      await browsing.setCategory('action');
+      expect(browsing.snapshot?.categoryCounts?['action'], 80);
+      expect(gatedDb.countReads, 1);
+      await db.replaceMediaLibrary(
+        source.id,
+        ContentKind.movie,
+        const [],
+        [for (var i = 0; i < 90; i++) _item('movie-$i', categoryId: 'action')],
+        completeCatalog: true,
+      );
+      await browsing.load();
+      expect(browsing.snapshot?.categoryCounts?['action'], 90);
+      expect(gatedDb.countReads, 2);
     },
   );
 
@@ -397,6 +486,166 @@ void main() {
     },
   );
 
+  test('home warms eight permitted local titles before a tab is loaded', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(
+      kind: ContentKind.movie, repo: repo, isPreviewAllowed: (row) => row.id != 'm0',
+    );
+    final rows = List.generate(12, (i) => _item('m$i', categoryId: i == 1 ? 'hidden' : null));
+    await db.replaceMediaLibrary('demo', ContentKind.movie, const [], rows, completeCatalog: true);
+    final first = repo.firstBatch.future;
+    final preload = controller.preload({'hidden'});
+    await first;
+    expect(repo.batches.single, [for (var i = 2; i < 10; i++) 'm$i']);
+    expect(controller.snapshot, isNull);
+    expect(repo.focusGates, isEmpty);
+    repo.enrichGate('m2').complete([]);
+    await preload;
+  });
+
+  test('TV prepares a batch ahead, skips locked rows and waits for focus for details', () async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(
+      kind: ContentKind.movie, repo: repo, isPreviewAllowed: (row) => row.id != 'm1',
+    );
+    final rows = List.generate(20, (i) => _item('m$i'));
+    controller.snapshot = _snapshot(rows);
+    controller.browseWindow(rows, 0, 2, visibleCount: 2);
+    await _flush();
+    expect(repo.focusGates, isEmpty);
+    expect(repo.batches.single, ['m0', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
+    controller.browseWindow(const [], 0, 2);
+    repo.enrichGate('m0').complete([_item('m0', description: 'Late')]);
+    await _flush();
+    expect(controller.snapshot!.items.first.description, isNull);
+    expect(repo.batches, hasLength(1));
+  });
+
+  test('scrolling by one row keeps the next titles together', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final rows = List.generate(30, (i) => _item('m$i'));
+    controller.snapshot = _snapshot(rows);
+    controller.browseWindow(rows, 0, 1, visibleCount: 8);
+    repo.enrichGate('m0').complete(rows.sublist(0, 8));
+    await _flush();
+    repo.enrichGate('m8').complete(rows.sublist(8, 16));
+    await _flush();
+    controller.browseWindow(rows, 1, 1, visibleCount: 8);
+    expect(repo.batches, hasLength(2));
+    controller.browseWindow(rows, 8, 1, visibleCount: 8);
+    expect(repo.batches.last, [for (var i = 16; i < 24; i++) 'm$i']);
+  });
+
+  test('scroll replaces pending batches and publishes the latest window once', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final rows = List.generate(64, (i) => _item('m$i'));
+    controller.snapshot = _snapshot(rows);
+    var updates = 0;
+    controller.addListener(() => updates++);
+    controller.browseWindow(rows, 0, 2, visibleCount: 2);
+    controller.browseWindow(rows, 56, 2, visibleCount: 2);
+    expect(repo.batches.single, hasLength(8));
+    repo.enrichGate('m0').complete([_item('m0', description: 'First')]);
+    await _flush();
+    expect(repo.batches.last, [for (var i = 56; i < 64; i++) 'm$i']);
+    repo.enrichGate('m56').complete([
+      for (var i = 56; i < 64; i++) _item('m$i', description: 'Done'),
+    ]);
+    await _flush();
+    expect(updates, 1);
+    expect(controller.snapshot!.items.first.description, isNull);
+    expect(controller.snapshot!.items.last.description, 'Done');
+    controller.browseWindow(controller.snapshot!.items, 56, 2, visibleCount: 2);
+    expect(repo.batches, hasLength(2));
+  });
+
+  test('next focus does not wait for slow enrichment of the previous title', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final first = _item('one');
+    final second = _item('two');
+    final a = controller.previewFocused(first);
+    await _flush();
+    final b = controller.previewFocused(second);
+    await _flush();
+    expect(repo.focusGates.keys, ['one', 'two']);
+    repo.focusGates['two']!.complete(second);
+    expect(await b, same(second));
+    repo.focusGates['one']!.complete(first);
+    await a;
+  });
+
+  test('focus keeps only the last selection and details beat a late tile', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final first = _item('first');
+    final second = _item('second');
+    controller.snapshot = _snapshot([first]);
+    controller.browseWindow([first], 0, 1);
+    final a = controller.previewFocused(first);
+    final b = controller.previewFocused(second);
+    final again = controller.previewFocused(first);
+    repo.focusGates['first']!.complete(first);
+    await _flush();
+    expect(repo.focusGates.keys, ['first']);
+    expect(await again, same(first));
+    await Future.wait([a, b]);
+    controller.replaceItems({'first': first.copyWith(description: 'Details')});
+    repo.enrichGate('first').complete([first.copyWith(description: 'Tile')]);
+    await _flush();
+    expect(controller.snapshot!.items.single.description, 'Details');
+  });
+
+  test('provider rating reaches tile before external lookup finishes', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final item = _item('movie');
+    controller.snapshot = _snapshot([item]);
+    controller.browseWindow([item], 0, 1);
+    repo.providerResult = item.copyWith(rating: 8.7, description: 'Provider');
+    final focus = controller.previewFocused(item);
+    await _flush();
+    expect(controller.snapshot!.items.single.rating, 8.7);
+    expect(controller.snapshot!.items.single.description, 'Provider');
+    repo.focusGates[item.id]!.complete(repo.providerResult!.copyWith(year: '2024'));
+    await focus;
+    expect(controller.snapshot!.items.single.year, '2024');
+  });
+
+  test('auto off never sends a focused or visible item', () async {
+    final movie = _item('m');
+    controller.browseWindow([movie], 0, 1);
+    expect(await controller.previewFocused(movie), same(movie));
+    expect(repo._enrichGates, isEmpty);
+  });
+
+  test('a locked detail response stays out of the visible catalogue', () async {
+    controller.dispose();
+    repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
+    controller = MediaTabController(kind: ContentKind.movie, repo: repo);
+    final item = _item('movie');
+    controller.snapshot = _snapshot([item]);
+    controller.browseWindow([item], 0, 1);
+    repo.providerResult = item.copyWith(categoryId: 'locked', rating: 7);
+    final preview = controller.previewFocused(
+      item, allowed: (row) => row.categoryId != 'locked',
+    );
+    repo.focusGates[item.id]!.complete(repo.providerResult!);
+    await preview;
+    expect(controller.snapshot!.items.single, same(item));
+  });
+
   test('old enrichment cannot mutate a newer category\'s result', () async {
     controller.dispose(); // swap in a repo with auto-enrichment enabled
     repo = _GatedRepo(source: DemoSource(), db: db, autoEnrichMetadata: true);
@@ -405,7 +654,8 @@ void main() {
     unawaited(controller.setCategory('A'));
     await _flush();
     repo.loadGate('A').complete(_snapshot([_item('a1', categoryId: 'A')]));
-    await _flush(); // let the auto-enrich for A start (and block on its gate)
+    await _flush();
+    controller.browseWindow(controller.snapshot!.items, 0, 1);
 
     unawaited(controller.setCategory('B'));
     await _flush();

@@ -21,6 +21,7 @@ import '../data/diagnostics_log.dart';
 import '../data/library_repository.dart';
 import '../data/provider_stream_gate.dart';
 import '../data/load_token.dart';
+import '../data/movie_versions.dart';
 import '../data/net.dart' show sourceLoadErrorMessage;
 import '../data/dvr_runtime.dart';
 import '../data/epg_models.dart';
@@ -29,6 +30,8 @@ import '../data/parental_controls.dart';
 import '../data/source_store.dart';
 import '../data/recently_watched_store.dart';
 import '../data/supporter_access.dart';
+import '../downloads/vod_downloads.dart';
+import '../downloads/vod_options.dart';
 import '../dvr/dvr_service.dart';
 import '../sources/source.dart';
 import '../sources/source_config.dart';
@@ -56,6 +59,7 @@ import '../player/multiview_session.dart';
 import '../player/zap_quick_list.dart';
 import '../player/player_screen.dart';
 import '../player/playback_error.dart';
+import 'category_sidebar_row.dart';
 import 'channel_list_chrome.dart';
 import 'epg_grid_screen.dart';
 import 'epg_mapping_screen.dart';
@@ -79,6 +83,8 @@ import 'profile_pick_screen.dart';
 import 'sources_screen.dart';
 import 'source_settings_screen.dart';
 import 'recording_schedule_dialog.dart';
+import 'vod_choice_dialog.dart';
+import 'downloads_screen.dart' show DownloadCompleteNotice;
 
 /// True only when the active local recording belongs to this exact provider
 /// channel. Channel IDs are provider-scoped and can collide across sources.
@@ -376,22 +382,15 @@ enum PreviewReturnAction {
 /// easy to get wrong can be pinned without a libmpv engine
 /// (`test/fullscreen_handoff_test.dart`).
 ///
-/// That rule is [zapped]: once an in-player zap has moved the session off the
-/// launch channel, **no** resume is correct. Resuming would put the channel
-/// the user navigated away from back in the panel — captioned as if it were
-/// the one they were just watching — and on an adopted engine it is also the
-/// thing still holding a single-connection account's only slot. Wherever the
-/// un-zapped session would have brought a preview back, a zapped one
-/// **restarts it on the ended channel** instead (stop first, then resolve, for
-/// the single-connection reason), so backing out looks the same whether or not
-/// the user zapped. It is checked after only the two cases that describe a
-/// player which can no longer be used at all.
+/// After a zap, only a confirmed Android handback can resume in place.
+/// Otherwise stop before resolving the last channel on a single-slot account.
 PreviewReturnAction decidePreviewReturn({
   required bool hotSwapped,
   required bool resumePreviewOnReturn,
   required bool zapped,
   required FullscreenHandoff decision,
   required bool previewHasStream,
+  bool retainedNativeZap = false,
 }) {
   if (hotSwapped) return PreviewReturnAction.discardPlayer;
   // Phone sheet handoff: nothing shows the preview after fullscreen.
@@ -406,7 +405,10 @@ PreviewReturnAction decidePreviewReturn({
   } else {
     resume = PreviewReturnAction.none;
   }
-  if (!zapped) return resume;
+  if (!zapped ||
+      (decision.adoptsNativePreview && retainedNativeZap && previewHasStream)) {
+    return resume;
+  }
   // An adopted engine is restarted on the ended channel whether or not the
   // preview still reports a stream. A zap that changed something baked into
   // the engine (a cross-source zap's headers, another source's buffer preset)
@@ -437,6 +439,7 @@ class ChannelListScreen extends StatefulWidget {
   final Future<void> Function()? onRefreshSource;
   final ValueListenable<String?>? refreshStatus;
   final Future<void> Function()? onOpenRecordings;
+  final Future<void> Function()? onOpenDownloads;
   final VoidCallback? onSourcePreferencesChanged;
   final Future<void> Function()? onBeforeSourcePreferences;
   final SupporterAccess? supporterAccess;
@@ -462,6 +465,7 @@ class ChannelListScreen extends StatefulWidget {
     this.onRefreshSource,
     this.refreshStatus,
     this.onOpenRecordings,
+    this.onOpenDownloads,
     this.onSourcePreferencesChanged,
     this.onBeforeSourcePreferences,
     this.supporterAccess,
@@ -488,10 +492,22 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     final key = (_live.channels, widget.config, _parental.revision);
     if (_organizedKey == key) return _organizedCache!;
     _organizedKey = key;
+    _channelsByIdKey = null;
+    _channelsByIdCache = null;
     _programmeChannelIdsKey = null;
     _programmeChannelIdsCache = null;
-    return _organizedCache = widget.config.channelOrganization
-        .apply(_live.channels)
+    final organization = widget.config.channelOrganization;
+    final customized =
+        organization.names.isNotEmpty ||
+        organization.order.isNotEmpty ||
+        organization.hidden.isNotEmpty;
+    final channels = customized
+        ? organization.apply(_live.channels)
+        : _live.channels;
+    if (!_parental.unavailable && !_parental.rules.enabled) {
+      return _organizedCache = channels;
+    }
+    return _organizedCache = channels
         .where((channel) => _channelAllowed(channel, widget.config))
         .toList();
   }
@@ -726,6 +742,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   final _sectionHomeFocusNode = RoutedFocusNode('library.home');
   final _multiViewEntryFocus = RoutedFocusNode('library.multiview');
   final _multiViewHomeFocus = RoutedFocusNode('content.tab.multiview');
+  final _downloadsHomeFocus = RoutedFocusNode('content.tab.downloads');
   // Search moves this toolbar out of the live pane; keep its editor focused.
   final _sectionToolbarKey = GlobalKey();
   bool _showFavorites = false;
@@ -919,6 +936,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   bool _handleTvBrowseKey(KeyEvent event) {
     // Observe keys before child controls consume them, including held keys.
     _resetTvIdleTimer();
+    if (isTelevision &&
+        event is KeyDownEvent &&
+        _focus.channelsFocusNode.hasFocus) {
+      final target = _focus.channelsFocusNode.context;
+      if (target != null) dismissCategoryPreview(target);
+    }
     return false;
   }
 
@@ -948,10 +971,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       scrollController: _scrollController,
       categoryScrollController: _categoryScrollController,
       visibleChannels: () => _visible,
-      orderedCategoryIds: () => [
-        null,
-        for (final category in _liveCategoriesForUi) category.id,
-      ],
+      orderedCategoryIds: _orderedLiveCategoryIds,
       channelRowExtent: _liveChannelRowExtent,
       categoryRowExtent: _liveCategoryRowExtent,
       isWide: _isWide,
@@ -1013,9 +1033,13 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         kind: MediaTabController(
           kind: kind,
           repo: widget.repo,
+          isPreviewAllowed: _mediaAllowed,
           onEnrichError: _showSnack,
         ),
     };
+    if (_showHome && widget.repo.autoEnrichMetadata && widget.repo.canEnrichMetadata) {
+      unawaited(_preloadMedia(widget.repo));
+    }
     _live.addListener(_reloadChangedCatalogs);
     for (final controller in _mediaControllers.values) {
       controller.addListener(_reloadChangedCatalogs);
@@ -1038,7 +1062,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         ContentKind.movie,
         ContentKind.series,
       ]) {
-        unawaited(_loadFavorites(kind));
+        unawaited(_reloadReplacedFavorites(kind));
       }
       unawaited(_globalFavorites.load());
     });
@@ -1330,6 +1354,13 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     _syncEpgRefreshActivity();
   }
 
+  Future<void> _preloadMedia(LibraryRepository repo) async {
+    for (final kind in const [ContentKind.movie, ContentKind.series]) {
+      if (!mounted || !_showHome || !_tvBrowseResumed || widget.repo != repo) return;
+      await _media(kind).preload(_hiddenCategories(kind));
+    }
+  }
+
   void _reloadChangedCatalogs() {
     if (_catalogReloadQueued || _pendingCatalogChanges.isEmpty) return;
     _catalogReloadQueued = true;
@@ -1349,7 +1380,11 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           final controller = _media(kind);
           if (controller.loading) continue;
           _pendingCatalogChanges.remove(kind);
-          if (controller.snapshot != null) _loadMediaTab(kind);
+          if (controller.snapshot != null) {
+            _loadMediaTab(kind);
+          } else if (_showHome && widget.repo.canEnrichMetadata) {
+            unawaited(controller.preload(_hiddenCategories(kind)));
+          }
         }
       }
     });
@@ -1369,6 +1404,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     String? category,
     bool switchCategory = false,
     bool forceRefresh = false,
+    bool enterContent = false,
   }) async {
     if (switchCategory &&
         category == kFavoritesCategoryId &&
@@ -1376,12 +1412,36 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       return;
     }
     final controller = _media(kind);
-    if (switchCategory) {
-      unawaited(controller.setCategory(category));
-    } else {
-      unawaited(controller.load(forceRefresh: forceRefresh));
-    }
+    final origin = FocusManager.instance.primaryFocus;
+    if (enterContent) controller.lastPlayedId = null;
+    final load = switchCategory
+        ? controller.setCategory(category)
+        : controller.load(forceRefresh: forceRefresh);
     unawaited(_loadFavorites(kind));
+    await load;
+    if (!enterContent || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // A slow provider must not move focus after the user has left the row.
+      if (!mounted ||
+          _showHome ||
+          _showFavorites ||
+          _searchActive ||
+          _tab != kind ||
+          controller != _media(kind) ||
+          controller.categoryId != category ||
+          FocusManager.instance.primaryFocus != origin) {
+        return;
+      }
+      final first = controller.firstFocusNode;
+      final target = first.context;
+      if (target == null ||
+          !first.canRequestFocus ||
+          !first.ancestors.contains(_browseFocusNodes[kind])) {
+        return;
+      }
+      dismissCategoryPreview(target);
+      first.requestFocus();
+    });
   }
 
   @override
@@ -1410,6 +1470,9 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     _categoryScrollController.dispose();
     _guideSelection.dispose();
     _sectionHomeFocusNode.dispose();
+    _multiViewEntryFocus.dispose();
+    _multiViewHomeFocus.dispose();
+    _downloadsHomeFocus.dispose();
     _favoritesTabFocusNode.dispose();
     _favoritesBrowseFocusNode.dispose();
     _favoritesFirstFocusNode.dispose();
@@ -1506,8 +1569,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     if (_searchActive && !wasSearching) {
       unawaited(_preview.stop());
     }
-    _focus.resetChannelSelection();
-    _focus.clampSelection();
+    if (!_showFavorites && _tab == ContentKind.live) {
+      _focus.resetChannelSelection();
+      _focus.clampSelection();
+    }
     if (!_searchActive &&
         !_showFavorites &&
         _tab != ContentKind.live &&
@@ -1533,6 +1598,22 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       _favorites.isFavorite(kind, id);
 
   Future<void> _loadFavorites(ContentKind kind) => _favorites.load(kind);
+
+  Future<void> _reloadReplacedFavorites(ContentKind kind) async {
+    final controller = _mediaControllers[kind];
+    await _loadFavorites(kind);
+    if (!mounted ||
+        controller == null ||
+        controller != _mediaControllers[kind] ||
+        controller.categoryId != kFavoritesCategoryId) {
+      return;
+    }
+    if (_favoriteIds(kind).isEmpty) {
+      await controller.resetFavoritesCategoryToAll();
+    } else {
+      await controller.load();
+    }
+  }
 
   /// Set an absolute favorite state (used by the fullscreen player's overlay
   /// star, which reports the desired final state rather than a toggle). Reuses
@@ -1669,13 +1750,20 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       }
       _focus.clampSelection();
     }
-    if (!nowEmpty) return favorite;
+    if (!nowEmpty) {
+      // A search result can be starred while the Favorites category is selected.
+      if (favorite &&
+          _mediaControllers[kind]?.categoryId == kFavoritesCategoryId) {
+        unawaited(_media(kind).load());
+      }
+      return favorite;
+    }
     // Emptying the Favorites view leaves nothing to select — fall back to All.
     setState(() {
       if (kind == ContentKind.live && _categoryId == kFavoritesCategoryId) {
         _categoryId = null;
       } else if (kind != ContentKind.live) {
-        _media(kind).resetFavoritesCategoryToAll();
+        unawaited(_media(kind).resetFavoritesCategoryToAll());
       }
     });
     return favorite;
@@ -1733,6 +1821,26 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           title: tr('Favorites · All sources'),
         ),
       ...cats,
+    ];
+  }
+
+  (List<Category>, SourceConfig, int, Set<String>, List<GlobalFavoriteChannel>)?
+  _liveCategoryKey;
+  List<String?>? _liveCategoryIds;
+
+  List<String?> _orderedLiveCategoryIds() {
+    final key = (
+      _live.categories,
+      widget.config,
+      _parental.revision,
+      _favoriteIds(ContentKind.live),
+      _globalFavorites.items,
+    );
+    if (_liveCategoryKey == key) return _liveCategoryIds!;
+    _liveCategoryKey = key;
+    return _liveCategoryIds = [
+      null,
+      for (final category in _liveCategoriesForUi) category.id,
     ];
   }
 
@@ -1796,9 +1904,8 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   )?
   _visibleKey;
 
-  // Preview and last-played resolution look channels up by id on every body
-  // rebuild — which is every D-pad press — and they search the *unfiltered*
-  // catalogue, so an unmemoized scan is O(N) per keypress on a large portal.
+  // Build an index only for lookups outside the visible cursor, e.g. a
+  // playing preview retained across a category change.
   // Keyed on the channel list's identity, like _visibleCache above: the
   // controller reassigns a fresh list on change.
   Map<String, Channel>? _channelsByIdCache;
@@ -1837,6 +1944,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           )
           .toList();
     }
+    if (_categoryId == null) return _unhiddenLiveChannels();
     // The cross-source view is not a filter over the loaded catalog — its rows
     // come from the cache across every source, so it replaces the list rather
     // than narrowing it. Category hiding is per-source and deliberately not
@@ -1893,6 +2001,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   // fresh collections on every mutation (`_replaceItems` copies the snapshot and
   // the search results), so a stale hit is impossible.
   List<MediaItem>? _visibleMediaCache;
+  int? _visibleTitleCount;
   (
     ContentKind,
     MediaTabController,
@@ -1921,7 +2030,14 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     );
     if (_visibleMediaKey == key) return _visibleMediaCache!;
     _visibleMediaKey = key;
-    return _visibleMediaCache = _computeVisibleMedia(kind);
+    final visible = _computeVisibleMedia(kind);
+    if (kind == ContentKind.movie &&
+        controller.categoryId != kFavoritesCategoryId) {
+      final grouped = groupMovieVersions(visible);
+      if (grouped.length != visible.length) _visibleTitleCount = null;
+      return _visibleMediaCache = grouped;
+    }
+    return _visibleMediaCache = visible;
   }
 
   List<MediaItem> _computeVisibleMedia(ContentKind kind) {
@@ -1930,6 +2046,28 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     final favoritesView = controller.categoryId == kFavoritesCategoryId;
     final favs = favoritesView ? _favoriteIds(kind) : null;
     final hidden = _hiddenCategories(kind);
+    _visibleTitleCount = null;
+    final counts = controller.snapshot?.categoryCounts;
+    if (counts != null && q.isEmpty && !favoritesView) {
+      final category = controller.categoryId;
+      if (category != null) {
+        _visibleTitleCount = counts[category];
+      } else {
+        var total = 0;
+        for (final entry in counts.entries) {
+          if (!hidden.contains(entry.key) &&
+              _parental.allows(
+                widget.config.id,
+                '',
+                categoryId: entry.key,
+                kind: kind,
+              )) {
+            total += entry.value;
+          }
+        }
+        _visibleTitleCount = total;
+      }
+    }
     if (q.length >= 2 && controller.searchQuery == _query.trim()) {
       final results = controller.searchResults;
       return results.where((item) {
@@ -3320,19 +3458,19 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       // it would caption and play something the user navigated away from
       // minutes ago, and on an adopted engine it would be the one still
       // holding this account's single connection.
-      final zapped = zap.zapped;
+      final returned = zap.returnedNativePreview;
+      final zapped = zap.zapped || returned != null;
       final endedRecording = _recordingFor(
         zap.playing.channel,
         _repoFor(zap.playing.config),
       );
+      var retainedNativeZap = false;
       if (zapped && decision.seamless && endedRecording == null) {
-        // The adopted engine really is playing the zapped-to channel, so say
-        // so before anything acts on the controller's state — an EOF landing
-        // in this window would otherwise restart the launch channel.
-        _preview.adoptFullscreenChannel(
+        retainedNativeZap = _preview.adoptFullscreenChannel(
           zap.playing.channel,
           from: _repoFor(zap.playing.config),
           bufferPreset: _bufferPresetForChannel(zap.playing.channel),
+          returned: returned,
         );
       }
       switch (decidePreviewReturn(
@@ -3341,6 +3479,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         zapped: zapped,
         decision: decision,
         previewHasStream: _preview.stream != null,
+        retainedNativeZap: retainedNativeZap,
       )) {
         case PreviewReturnAction.discardPlayer:
           // The fullscreen player re-pointed this player's video output at the
@@ -3379,7 +3518,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             );
           }
         case PreviewReturnAction.resumeAdopted:
-          if (_recordingFor(channel, playRepo) != null) {
+          if (endedRecording != null) {
             await _preview.stop(clearSelection: true);
           } else {
             await _preview.play();
@@ -3800,10 +3939,8 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     final currentKey = focusRouteKey(currentFocus);
     final fromFeatured =
         !_showFavorites &&
-        (currentKey.startsWith('media.featured.') ||
-            currentKey == 'media.${_tab.name}.first') &&
         _tab == item.kind &&
-        _visibleMedia(_tab).firstOrNull?.id == item.id;
+        MediaTabView.featuredItem(currentFocus)?.id == item.id;
     // A pointer can open a poster while the remote still has another focused.
     final opener = fromFeatured || currentKey == itemFocusKey
         ? currentFocus
@@ -3888,6 +4025,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         'resolve ${item.kind.name} source=${repo.source.name} title=${item.title} id=${item.id}',
       );
       List<MediaItem>? episodes;
+      String? seriesTitle;
       var playing = item;
       var playFromStart = fromStart;
       var useEpisodeResume = !fromStart;
@@ -3921,7 +4059,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           message: tr('Loading stream…'),
           load: (token) async {
             final playlist = episodes ??
-                await loadPlaybackEpisodes(repo, current, token: token);
+                await loadPlaybackEpisodes(
+                  repo,
+                  current,
+                  token: token,
+                  onSeriesTitle: (value) => seriesTitle = value,
+                );
             if (token.isCancelled) throw const LoadCancelledException();
             final stream = await repo.resolveMedia(current);
             return (
@@ -3960,6 +4103,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                     return _isLiveOpenCurrent(generation) ? window : empty;
                   }
                 : null,
+            seriesTitle: seriesTitle,
             onPlaybackStarted: (started) => unawaited(
               _recentlyWatched.record(
                 started.sourceId,
@@ -4120,6 +4264,11 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       return playbackItem;
     }
 
+    MediaItem withSeriesCategory(MediaItem episode, MediaItem parent) =>
+        episode.categoryId == null && parent.kind == ContentKind.series
+        ? episode.copyWith(categoryId: parent.categoryId)
+        : episode;
+
     Future<void> playEpisode(
       MediaItem episode, {
       bool fromStart = false,
@@ -4127,11 +4276,94 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       final parent = await allowedPlaybackItem();
       if (parent == null || !mounted) return;
       await _playMedia(
-        episode.categoryId == null && parent.kind == ContentKind.series
-            ? episode.copyWith(categoryId: parent.categoryId)
-            : episode,
+        withSeriesCategory(episode, parent),
         fromStart: fromStart,
         owner: owner,
+      );
+    }
+
+    Future<List<MediaItem>> versions(MediaItem movie) async {
+      if (movie.kind != ContentKind.movie) return [movie];
+      final hidden = _hiddenCategories(ContentKind.movie, owner);
+      try {
+        return await movieVersions(
+          repo.db,
+          owner.id,
+          movie,
+          visible: (edition) => !hidden.contains(edition.categoryId) &&
+              _mediaAllowed(edition, owner),
+        );
+      } catch (_) {
+        // A failed catalog lookup must not block playing the original file.
+        return [movie];
+      }
+    }
+
+    var downloadItem = item;
+    Future<int?> download(
+      BuildContext sheet,
+      List<MediaItem> selected, {
+      bool season = false,
+    }) async {
+      final parent = await allowedPlaybackItem();
+      if (parent == null || !mounted) return null;
+      final items = isPlayable
+          ? await versions(parent)
+          : [
+              for (final episode in selected)
+                withSeriesCategory(episode, parent),
+            ];
+      if (!mounted) return null;
+      if (items.any((item) => !_mediaAllowed(item, owner)) &&
+          (!await unlockParentalContent(context) || !mounted)) {
+        return null;
+      }
+      final queue = VodDownloads.instance;
+      final remaining = queue.remaining(repo, items);
+      if (remaining.isEmpty) return 0;
+      final choices = season
+          ? seasonVersions(items, remaining: remaining.toSet())
+          : [
+              for (final item in remaining) [item],
+            ];
+      if (choices.isEmpty) return 0;
+      await queue.refreshSpace();
+      if (!mounted || !sheet.mounted) return null;
+      final title = season
+          ? [
+              parent.title,
+              if (selected.first.seasonNumber case final number?)
+                tr('Season {number}', {'number': number}),
+            ].join(' · ')
+          : isPlayable
+          ? parent.title
+          : selected.first.title;
+      final options = queue.options(repo, choices);
+      final VodOption? result;
+      try {
+        result = await showDialog<VodOption>(
+          context: sheet,
+          builder: (_) => VodChoiceDialog(
+            title: title,
+            season: season,
+            options: options,
+            freeBytes: queue.availableBytes,
+          ),
+        );
+      } finally {
+        queue.cancelInspection();
+      }
+      if (result == null ||
+          !mounted ||
+          !_mediaAllowed(parent, owner) ||
+          result.items.any((item) => !_mediaAllowed(item, owner))) {
+        return null;
+      }
+      if (isPlayable) downloadItem = result.items.first;
+      return queue.enqueue(
+        repo,
+        result.items,
+        seriesTitle: parent.kind == ContentKind.series ? parent.title : null,
       );
     }
 
@@ -4154,6 +4386,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               ),
         builder: (context) => MediaDetailsSheet(
           repo: repo,
+          supporterAccess: widget.supporterAccess,
           item: item,
           loadProviderDetails: () async {
             final details = await providerDetails;
@@ -4201,13 +4434,27 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             return !wasFavorite;
           },
           onChanged: (replacement) {
-            if (!foreign) _replaceMediaItem(replacement);
+            if (mounted &&
+                !foreign &&
+                identical(repo, widget.repo) &&
+                replacement.id == item.id &&
+                replacement.kind == item.kind &&
+                _mediaAllowed(replacement, owner)) {
+              _replaceMediaItem(replacement);
+            }
           },
           // Episodes picked in the series browser play through the same path as
           // movies, so "Continue watching" reloads on return (the details used to
           // push its own player, which skipped that reload — the series rail then
           // went stale until a manual refresh).
           onPlayEpisode: playEpisode,
+          onDownload: VodDownloads.supported
+              ? (items) => download(context, items)
+              : null,
+          onDownloadSeason: (items) => download(context, items, season: true),
+          onOpenDownloads: widget.onOpenDownloads,
+          currentDownload: () =>
+              VodDownloads.instance.forItem(repo, downloadItem),
           onPlayEpisodeFromStart: (episode) =>
               playEpisode(episode, fromStart: true),
           onPlay: isPlayable ? () => Navigator.of(context).pop(false) : null,
@@ -4220,7 +4467,28 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       if (mounted) _blurLibraryForDetails.value = false;
     }
     if (playFromStart != null && mounted) {
-      final allowed = await allowedPlaybackItem();
+      var allowed = await allowedPlaybackItem();
+      if (allowed == null || !mounted) return;
+      final editions = await versions(allowed);
+      if (!mounted || editions.isEmpty) return;
+      if (editions.length > 1) {
+        allowed = await showDialog<MediaItem>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(tr('Play')),
+            children: [
+              for (final (index, edition) in editions.indexed)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, edition),
+                  child: Text(
+                    movieQualityLabel(edition) ??
+                        tr('Version {number}', {'number': index + 1}),
+                  ),
+                ),
+            ],
+          ),
+        );
+      }
       if (allowed != null && mounted) {
         await _playMedia(allowed, fromStart: playFromStart, owner: owner);
       }
@@ -4281,6 +4549,11 @@ class _ChannelListScreenState extends State<ChannelListScreen>
 
   void _selectTab(ContentKind kind) {
     if (!_showHome && _tab == kind && !_showFavorites) return;
+    final startOnRecent = isTelevision &&
+        _showHome &&
+        !_searchActive &&
+        kind != ContentKind.live &&
+        _media(kind).continueWatching.any((entry) => _mediaAllowed(entry.item));
     _abandonLiveOpen();
     final previous = _tab;
     if (previous == ContentKind.live && kind != ContentKind.live) {
@@ -4314,7 +4587,17 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     }
     if (!_searchActive && kind != ContentKind.live) {
       final controller = _media(kind);
-      if (controller.snapshot == null && !controller.loading) {
+      if (startOnRecent) {
+        _lastBrowseFocus.remove(kind);
+        _lastMediaCategoryFocus.remove(kind);
+        _returnToMediaCategories.remove(kind);
+        if (controller.scrollController.hasClients) {
+          controller.scrollController.jumpTo(0);
+        }
+      }
+      if (startOnRecent && controller.categoryId != null) {
+        _loadMediaTab(kind, switchCategory: true);
+      } else if (controller.snapshot == null && !controller.loading) {
         _loadMediaTab(kind);
       }
     }
@@ -4326,6 +4609,8 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       }
       // Let the first row's autofocus run when an in-flight load mounts it.
       if (kind == ContentKind.live ? _live.loading : _media(kind).loading) {
+        // The recent shelf is already mounted while All replaces a filter.
+        if (startOnRecent) _restoreBrowseFocus();
         return;
       }
       if (!_restoreBrowseFocus()) _focusTabs();
@@ -4390,7 +4675,9 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     }
     _showFavorites = false;
     if (_isFavoritesCategory(_categoryId)) _categoryId = null;
-    if (_tab != ContentKind.live) _media(_tab).resetFavoritesCategoryToAll();
+    if (_tab != ContentKind.live) {
+      unawaited(_media(_tab).resetFavoritesCategoryToAll());
+    }
     _returnHome();
   }
 
@@ -4639,6 +4926,30 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     return false;
   }
 
+  Widget _toolbarButton(FocusNode node, Widget button) {
+    if (!isTelevision) return button;
+    return ListenableBuilder(
+      listenable: node,
+      child: button,
+      builder: (context, child) => DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.control),
+          border: node.hasFocus
+              ? Border.all(color: AppColors.accent, width: 2)
+              : null,
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  bool get _tvCatalog =>
+      isTelevision &&
+      _isWide() &&
+      !_showFavorites &&
+      (_tab == ContentKind.movie || _tab == ContentKind.series);
+
   Widget _buildSectionToolbar(BuildContext context) => Focus(
     key: _sectionToolbarKey,
     canRequestFocus: false,
@@ -4679,14 +4990,83 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       children: [
         Padding(
           padding: const EdgeInsets.only(left: 12),
-          child: IconButton(
-            focusNode: _sectionHomeFocusNode,
-            tooltip: tr('Home'),
-            icon: const Icon(Icons.home_outlined),
-            onPressed: _returnHome,
-          ),
+          child: _tvCatalog
+              ? ListenableBuilder(
+                  listenable: _sectionHomeFocusNode,
+                  builder: (context, _) => IconButton(
+                    focusNode: _sectionHomeFocusNode,
+                    tooltip: tr('Home'),
+                    style: const ButtonStyle(
+                      overlayColor: WidgetStatePropertyAll(Colors.transparent),
+                    ),
+                    icon: AnimatedScale(
+                      scale: _sectionHomeFocusNode.hasFocus ? 1.18 : 1,
+                      duration: appMotion(
+                        context,
+                        const Duration(milliseconds: 130),
+                      ),
+                      child: Icon(
+                        Icons.home_outlined,
+                        size: 28,
+                        color: _sectionHomeFocusNode.hasFocus
+                            ? AppColors.accent
+                            : AppColors.textHi,
+                      ),
+                    ),
+                    onPressed: _returnHome,
+                  ),
+                )
+              : _toolbarButton(
+                  _sectionHomeFocusNode,
+                  IconButton(
+                    focusNode: _sectionHomeFocusNode,
+                    tooltip: tr('Home'),
+                    icon: const Icon(Icons.home_outlined),
+                    onPressed: _returnHome,
+                  ),
+                ),
         ),
-        Expanded(child: _buildToolbar(context)),
+        if (_tvCatalog) ...[
+          const SizedBox(width: 12),
+          const AppLogo(height: 24),
+          const SizedBox(height: 22, child: VerticalDivider(width: 32)),
+          Expanded(
+            child: Text(
+              [
+                _tab == ContentKind.movie ? tr('Movies') : tr('Series'),
+                if (_media(_tab).categoryId != null)
+                  if (_mediaCategoriesForUi(_tab)
+                          .where(
+                            (category) =>
+                                category.id == _media(_tab).categoryId,
+                          )
+                          .firstOrNull
+                      case final category?)
+                    category.title,
+              ].join('   /   '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          ListenableBuilder(
+            listenable: _focus.searchCellFocusNode,
+            child: _buildToolbar(context),
+            builder: (context, child) => AnimatedContainer(
+              width:
+                  MediaQuery.sizeOf(context).width *
+                  (_searchActive || _focus.searchCellFocusNode.hasFocus
+                      ? 0.50
+                      : 0.34),
+              duration: isLowRamDevice
+                  ? Duration.zero
+                  : appMotion(context, const Duration(milliseconds: 160)),
+              curve: Curves.easeOutCubic,
+              child: child,
+            ),
+          ),
+        ] else
+          Expanded(child: _buildToolbar(context)),
       ],
     ),
   );
@@ -4774,6 +5154,30 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   @override
   Widget build(BuildContext context) {
     final fullHomeBackdrop = _showHome && isTelevision;
+    final width = MediaQuery.sizeOf(context).width;
+    final inset = width * .038;
+    final profile =
+        _showHome &&
+            (widget.onChangeProfile != null || widget.onProfileSettings != null)
+        ? ProfileAvatarButton(
+            profileName: widget.profileName,
+            colorIndex: widget.profileColorIndex,
+            onChangeProfile: widget.onChangeProfile,
+            onProfileSettings: widget.onProfileSettings,
+          )
+        : null;
+    Widget homeActions(Widget actions) => isTelevision
+        ? Padding(
+            padding: EdgeInsetsDirectional.only(end: inset),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: width * .66),
+              child: SizedBox(
+                height: (width * .038).clamp(48, 80),
+                child: FittedBox(child: actions),
+              ),
+            ),
+          )
+        : actions;
     // **A messenger scoped to this screen**, not `MaterialApp`'s.
     //
     // The app-level messenger lives *above* the Navigator, so anything it is
@@ -4793,19 +5197,32 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           backgroundColor: fullHomeBackdrop ? Colors.transparent : null,
           appBar: _showHome
               ? AppBar(
-                  toolbarHeight: isTelevision ? 48 : null,
+                  toolbarHeight: isTelevision
+                      ? (width * .0795).clamp(48, 132)
+                      : null,
                   backgroundColor: fullHomeBackdrop
                       ? Colors.transparent
                       : AppAppearance.background,
-                  title: const AppLogo(height: 30),
-                  leading:
-                      (widget.onChangeProfile != null ||
-                          widget.onProfileSettings != null)
-                      ? ProfileAvatarButton(
-                          profileName: widget.profileName,
-                          colorIndex: widget.profileColorIndex,
-                          onChangeProfile: widget.onChangeProfile,
-                          onProfileSettings: widget.onProfileSettings,
+                  titleSpacing: isTelevision ? inset : null,
+                  title: isTelevision
+                      ? TvHomeBrand(
+                          key: ValueKey(widget.supporterAccess),
+                          access:
+                              widget.supporterAccess ??
+                              SupporterAccess.instance,
+                        )
+                      : const AppLogo(height: 30),
+                  leading: isTelevision ? null : profile,
+                  automaticallyImplyLeading: !isTelevision || profile == null,
+                  flexibleSpace: isTelevision
+                      ? Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Divider(
+                            indent: inset,
+                            endIndent: inset,
+                            color: const Color(0x13FFFFFF),
+                            height: 1,
+                          ),
                         )
                       : null,
                   // Group the actions so D-pad traversal treats them as one cluster (reached
@@ -4813,10 +5230,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                   // straight to the rightmost icon.
                   actions: [
                     FocusTraversalGroup(
-                      child: Row(
+                      child: homeActions(Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (widget.onProfileSettings != null)
+                          if (isTelevision && Platform.isAndroid)
+                            const HomeNetworkStatus(),
+                          if (!isTelevision && widget.onProfileSettings != null)
                             _isWide()
                                 ? TextButton.icon(
                                     onPressed: widget.onProfileSettings,
@@ -4948,9 +5367,21 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                               ),
                             ),
                           ],
-                          const SizedBox(width: 4),
+                          if (isTelevision && profile != null) ...[
+                            const SizedBox(
+                              height: 22,
+                              child: VerticalDivider(width: 24),
+                            ),
+                            profile,
+                            if (widget.onProfileSettings != null)
+                              TextButton(
+                                onPressed: widget.onProfileSettings,
+                                child: Text(tr('TVBro account')),
+                              ),
+                          ] else
+                            const SizedBox(width: 4),
                         ],
-                      ),
+                      )),
                     ),
                   ],
                   bottom: _resolving
@@ -5014,8 +5445,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                           ? () => unawaited(_openMultiView(fromHome: true))
                           : null,
                       multiViewFocusNode: _multiViewHomeFocus,
+                      onDownloadsSelected: widget.onOpenDownloads,
+                      downloadsFocusNode: _downloadsHomeFocus,
                       autofocusFavorites: _showFavorites,
-                      networkStatus: Platform.isAndroid
+                      networkStatus: !isTelevision && Platform.isAndroid
                           ? const HomeNetworkStatus()
                           : null,
                       header: widget.homeHeader,
@@ -5049,6 +5482,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                             _playRecentlyWatchedMedia(episode, fromStart: true),
                       ),
                     ),
+                  if (_showHome &&
+                      widget.onOpenDownloads != null &&
+                      !_resolving &&
+                      !_parental.unavailable &&
+                      (!_parental.rules.enabled || _parental.unlocked))
+                    DownloadCompleteNotice(VodDownloads.instance.completed),
                 ],
               ),
             ),
@@ -5224,6 +5663,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         _categoryId != kAllSourcesFavoritesCategoryId;
     final loadingMultiView =
         _multiViewOpening && ModalRoute.isCurrentOf(context) != false;
+    final wide = _isWide();
     final openMultiView = _multiViewOpening || _resolving
         ? null
         : () => unawaited(_openMultiView());
@@ -5238,27 +5678,22 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         : const Icon(Icons.view_column_rounded, size: 20);
     final liveActions = <Widget>[
       if (showMultiView)
-        if (_isWide())
-          Tooltip(
-            message: tr('MultiView'),
-            child: TextButton.icon(
+        Tooltip(
+          message: tr('MultiView'),
+          child: _toolbarButton(
+            _multiViewEntryFocus,
+            TextButton.icon(
               focusNode: _multiViewEntryFocus,
               onPressed: openMultiView,
-              icon: multiViewIcon,
-              label: Text(tr('MultiView')),
+              icon: wide ? multiViewIcon : null,
+              label: wide ? Text(tr('MultiView')) : multiViewIcon,
               style: TextButton.styleFrom(
                 minimumSize: const Size(0, 40),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
             ),
-          )
-        else
-          IconButton(
-            tooltip: tr('MultiView'),
-            focusNode: _multiViewEntryFocus,
-            onPressed: openMultiView,
-            icon: multiViewIcon,
           ),
+        ),
       if (!_searchActive) ...[
         if (showMultiView) const SizedBox(width: 8),
         ChannelToolbarIconButton(
@@ -5267,7 +5702,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
           icon: _usesIntegratedGuide
               ? Icons.view_list_rounded
               : Icons.calendar_view_day_rounded,
-          onPressed: _isWide() && _categoryId != kAllSourcesFavoritesCategoryId
+          onPressed: wide && _categoryId != kAllSourcesFavoritesCategoryId
               ? _toggleLiveGuide
               : _openEpgGrid,
         ),
@@ -5279,7 +5714,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
         ? liveActions.isEmpty
               ? null
               : Row(mainAxisSize: MainAxisSize.min, children: liveActions)
-        : _searchActive || !widget.repo.canEnrichMetadata
+        : _tvCatalog || _searchActive || !widget.repo.canEnrichMetadata
         ? null
         : ChannelToolbarIconButton(
             tooltip: _media(_tab).enriching
@@ -5296,7 +5731,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
                 : () => _media(_tab).enrichVisible(_visibleMedia(_tab)),
           );
     return ChannelToolbar(
-      singleRow: _isWide(),
+      singleRow: wide,
       searchController: _searchController,
       query: _query,
       hintText: _showFavorites
@@ -5319,8 +5754,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
               _tab == ContentKind.live
           ? _focus.handleSearchCellKey
           : null,
-      categoryControl:
-          _searchActive || _showFavorites || _isWide()
+      categoryControl: _searchActive || _showFavorites || wide
           ? null
           : (_tab == ContentKind.live
                 ? ChannelCategoryDropdown(
@@ -5444,8 +5878,10 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     final controller = _media(kind);
     final visible = _visibleMedia(kind);
     final media = MediaTabView(
+      key: ObjectKey(controller),
       kind: kind,
       visible: visible,
+      totalTitles: _visibleTitleCount,
       snapshot: controller.snapshot,
       loading:
           controller.loading &&
@@ -5461,6 +5897,13 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       firstFocusNode: controller.firstFocusNode,
       isFavorite: (id) => _isFavorite(kind, id),
       onOpenMedia: _openMedia,
+      browseWindow: widget.repo.autoEnrichMetadata && widget.repo.canEnrichMetadata
+          ? controller.browseWindow
+          : null,
+      previewFocused: widget.repo.autoEnrichMetadata
+          ? controller.previewFocused
+          : null,
+      isPreviewAllowed: _mediaAllowed,
       onLoadMore: controller.loadMore,
       onRetry: () => _loadMediaTab(kind, forceRefresh: true),
       continueWatching: controller.continueWatching
@@ -5473,22 +5916,37 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       padding: isTelevision
           ? const EdgeInsets.only(top: 4, bottom: 8)
           : const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Row(
-        children: [
-          MediaCategoryBar(
-            key: ValueKey('media.${kind.name}.categoryPane'),
-            categories: _mediaCategoriesForUi(kind),
-            value: controller.categoryId,
-            onChanged: (value) {
-              _loadMediaTab(kind, category: value, switchCategory: true);
-              _scrollToTop();
-            },
-            onFocusContent: _restoreBrowseFocus,
-            onFocusTabs: _focusTabs,
-          ),
-          const SizedBox(width: 12),
-          Expanded(child: media),
-        ],
+      child: categorySidebarLayout(
+        visit: _homeVisit,
+        onOpen: () => _focusMediaCategories(kind),
+        sidebar: MediaCategoryBar(
+          key: ValueKey('media.${kind.name}.categoryPane'),
+          categories: _mediaCategoriesForUi(kind),
+          refreshing: controller.enriching,
+          onRefreshMetadata: isTelevision && widget.repo.canEnrichMetadata
+              ? controller.enriching
+                    ? controller.cancelEnrich
+                    : () {
+                        if (!controller.loading && !controller.searching) {
+                          controller.enrichVisible(visible);
+                        }
+                      }
+              : null,
+          value: controller.categoryId,
+          onChanged: (value) {
+            _loadMediaTab(
+              kind,
+              category: value,
+              switchCategory: true,
+              enterContent: isTelevision,
+            );
+            _scrollToTop();
+          },
+          onFocusContent: _restoreBrowseFocus,
+          onFocusTabs: _focusTabs,
+        ),
+        gap: 12,
+        content: media,
       ),
     );
   }
@@ -5547,6 +6005,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     // knows the extent the list is about to be built with.
     _resyncLiveRowExtent();
     return LiveTabView(
+      homeVisit: _homeVisit,
       header: _toolbarInLivePane ? _buildSectionToolbar(context) : null,
       loading: _live.loading,
       epgRefreshing: !crossSourceView && _epgRefreshing,
@@ -5605,7 +6064,12 @@ class _ChannelListScreenState extends State<ChannelListScreen>
       onCatchup: _showCatchupSheet,
       categories: _liveCategoriesForUi,
       selectedCategoryId: _categoryId,
-      onCategorySelected: _selectCategory,
+      onCategorySelected: (id) async {
+        await _selectCategory(id);
+        if (mounted && isTelevision && _categoryId == id) {
+          _focus.focusChannelsFromCategory();
+        }
+      },
       previewVideoBuilder: () => PreviewVideo(preview: _preview),
       previewLoading: _preview.loading,
       previewRetainVideo: _preview.nativeActive,
@@ -5687,7 +6151,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             previewActive ? _preview.channelId : null,
             preferSourceId: previewSourceId,
           ) ??
-          byId(_focus.selectedChannelId) ??
+          _focus.selectedChannel ??
           byId(_preview.channelId, preferSourceId: previewSourceId) ??
           byId(_lastPlayedLiveChannelId) ??
           visible.first;

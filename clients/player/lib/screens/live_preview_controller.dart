@@ -944,24 +944,31 @@ class LivePreviewController extends ChangeNotifier {
   /// Re-points this controller at the channel a fullscreen session **zapped
   /// to** while it held this controller's engine.
   ///
-  /// Only meaningful for an adopted handoff (Android's shared native engine,
-  /// or the embedded seamless one), where the engine playing is literally the
-  /// preview's. The fullscreen route changes the channel on that engine
-  /// without this controller hearing about it, so on return its
-  /// `channelId`/`_activeChannel`/`_activeRepo` would describe the *launch*
-  /// channel: the panel would caption the wrong programme, `isPreviewing`
-  /// would answer for the wrong row, and — worst — a clean EOF would restart
-  /// the channel the user left rather than the one on screen.
+  /// Only reuse a returned locator when the same native player still owns
+  /// the reservation. A replaced or lost player needs a fresh resolve.
   ///
   /// Must be called **before** [adoptedByFullscreen] is cleared, for the same
   /// ordering reason the resume does: recovery must not be handed back while
   /// the controller still believes in the old channel.
-  void adoptFullscreenChannel(
+  bool adoptFullscreenChannel(
     Channel channel, {
     required LibraryRepository from,
     required BufferPreset bufferPreset,
+    ({StreamInfo stream, Object owner})? returned,
   }) {
-    if (_disposed) return;
+    if (_disposed) return false;
+    if (returned != null) {
+      if (!adoptedByFullscreen ||
+          !nativeActive ||
+          stream == null ||
+          error != null ||
+          !identical(providerStreamOwner, returned.owner) ||
+          from.source.id != previewSourceId) {
+        return false;
+      }
+      stream = returned.stream;
+      _openingStreamUrl = returned.stream.url;
+    }
     _prefetchedPlaybackPreferences = null;
     _activeChannel = channel;
     _activeRepo = from;
@@ -970,6 +977,7 @@ class LivePreviewController extends ChangeNotifier {
       channelId = channel.id;
       error = null;
     });
+    return returned != null;
   }
 
   /// Stop the preview player. [clearSelection] also drops the previewing

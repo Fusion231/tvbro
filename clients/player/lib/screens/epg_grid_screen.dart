@@ -407,6 +407,14 @@ class _EpgGridScreenState extends State<EpgGridScreen>
   Future<void> _runBatch() async {
     _batchScheduled = false;
     _pruneProgrammeCache();
+    // A one-row TV scroll would otherwise query and rebuild the grid per key.
+    // Fill the existing scroll buffer on a miss, keeping the initial read small.
+    if (widget.embedded &&
+        isTelevision &&
+        _programmes.isNotEmpty &&
+        _pendingBatch.length == 1) {
+      _pendingBatch.addAll(_retainedChannelIds!.where(_requested.add));
+    }
     final ids = _pendingBatch.toList();
     _pendingBatch.clear();
     if (ids.isEmpty) return;
@@ -1171,7 +1179,6 @@ class _EpgGridScreenState extends State<EpgGridScreen>
     final row = _ChannelRow(
       channel: channel,
       epgRefreshing: widget.epgRefreshing,
-      programmes: programmes,
       layouts: layouts,
       isSelectedRow: selected,
       playing: playing,
@@ -1458,14 +1465,9 @@ class _CellLayout {
   });
 }
 
-class _ChannelRow extends StatelessWidget {
+class _ChannelRow extends StatefulWidget {
   final bool epgRefreshing;
-  /// Subtle full-row lift behind the selected channel (sits over the scaffold
-  /// ink; the cells keep their own fills on top).
-  static final Color _rowTint = AppColors.panelHi.withValues(alpha: 0.45);
-
   final Channel channel;
-  final List<Programme> programmes;
   final List<_CellLayout> layouts;
   final bool isSelectedRow;
   final bool playing;
@@ -1486,7 +1488,6 @@ class _ChannelRow extends StatelessWidget {
   const _ChannelRow({
     required this.channel,
     required this.epgRefreshing,
-    required this.programmes,
     required this.layouts,
     required this.isSelectedRow,
     required this.playing,
@@ -1502,8 +1503,25 @@ class _ChannelRow extends StatelessWidget {
   });
 
   @override
+  State<_ChannelRow> createState() => _ChannelRowState();
+}
+
+class _ChannelRowState extends State<_ChannelRow> {
+  static final Color _rowTint = AppColors.panelHi.withValues(alpha: 0.45);
+  var _previousCells = <int, _ProgrammeCell>{};
+
+  @override
+  void didUpdateWidget(_ChannelRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.layouts, oldWidget.layouts)) _previousCells.clear();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    var previousCells = <int, _ProgrammeCell>{};
+    final channel = widget.channel;
+    final isSelectedRow = widget.isSelectedRow;
+    final focused = widget.focused;
+    final fontSize = widget.fontSize;
     Widget? emptyCell;
     // A full-row lift plus an accent bar in the channel column marks the active
     // channel across the whole width — so it's clear *which* row the cursor is on
@@ -1514,10 +1532,10 @@ class _ChannelRow extends StatelessWidget {
       child: Row(
         children: [
           SizedBox(
-            width: channelColumnWidth,
+            width: widget.channelColumnWidth,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: onTapChannel,
+              onTap: widget.onTapChannel,
               child: Stack(
                 children: [
                   Padding(
@@ -1562,7 +1580,7 @@ class _ChannelRow extends StatelessWidget {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: playing
+                              color: widget.playing
                                   ? AppColors.accent
                                   : AppColors.textHi,
                               fontSize: fontSize,
@@ -1573,7 +1591,7 @@ class _ChannelRow extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (playing) ...[
+                        if (widget.playing) ...[
                           const SizedBox(width: 6),
                           Icon(
                             Icons.play_circle_fill_rounded,
@@ -1605,11 +1623,12 @@ class _ChannelRow extends StatelessWidget {
           Expanded(
             child: ClipRect(
               child: ValueListenableBuilder<double>(
-                valueListenable: hOffset,
+                valueListenable: widget.hOffset,
                 builder: (context, offset, _) {
-                  if (programmes.isEmpty) {
+                  final layouts = widget.layouts;
+                  if (layouts.isEmpty) {
                     return emptyCell ??= Semantics(
-                      label: epgRefreshing
+                      label: widget.epgRefreshing
                           ? '${channel.name}, ${tr('Loading guide…')}, ${tr('Play live')}'
                           : tr(
                               '{channel}, no programme information, play live',
@@ -1618,7 +1637,7 @@ class _ChannelRow extends StatelessWidget {
                       button: true,
                       selected: isSelectedRow,
                       child: GestureDetector(
-                        onTap: onTapChannel,
+                        onTap: widget.onTapChannel,
                         behavior: HitTestBehavior.opaque,
                         child: Container(
                           margin: const EdgeInsets.symmetric(vertical: 2),
@@ -1639,7 +1658,7 @@ class _ChannelRow extends StatelessWidget {
                             ),
                           ),
                           child: Text(
-                            epgRefreshing
+                            widget.epgRefreshing
                                 ? tr('Loading guide…')
                                 : tr('No programme information'),
                             style: TextStyle(
@@ -1656,10 +1675,10 @@ class _ChannelRow extends StatelessWidget {
                   // cells aren't focus targets — nothing to strand.
                   const buffer = 240.0;
                   final from = offset - buffer;
-                  final to = offset + timelineWidth + buffer;
+                  final to = offset + widget.timelineWidth + buffer;
                   // One clock read per row per frame instead of one per cell —
                   // and it makes currentness consistent across the whole row.
-                  final now = clock();
+                  final now = widget.clock();
                   final cells = <Widget>[];
                   final visibleCells = <int, _ProgrammeCell>{};
                   // The selected cell is appended last so it paints above any
@@ -1677,9 +1696,13 @@ class _ChannelRow extends StatelessWidget {
                     );
                     final isPast = !p.stop.isAfter(now);
                     final isCurrent = !isPast && !p.start.isAfter(now);
-                    final previous = previousCells[i];
-                    // Pan usually changes only the cell's position.
+                    final previous = _previousCells[i];
+                    final selected = i == widget.selectedIndex;
+                    // A row change only affects the selected cell's styling.
                     final content = previous != null &&
+                            previous.selected == selected &&
+                            previous.focused == (selected && focused) &&
+                            previous.fontSize == fontSize &&
                             previous.contentInset == inset &&
                             previous.isCurrent == isCurrent &&
                             previous.isPast == isPast
@@ -1688,12 +1711,12 @@ class _ChannelRow extends StatelessWidget {
                             programme: p,
                             contentInset: inset,
                             semanticsLabel: layout.semanticsLabel,
-                            selected: i == selectedIndex,
-                            focused: focused,
+                            selected: selected,
+                            focused: selected && focused,
                             fontSize: fontSize,
                             isCurrent: isCurrent,
                             isPast: isPast,
-                            onTap: () => onTapProgramme(p),
+                            onTap: () => widget.onTapProgramme(p),
                           );
                     visibleCells[i] = content;
                     final cell = Positioned(
@@ -1704,14 +1727,14 @@ class _ChannelRow extends StatelessWidget {
                       bottom: 2,
                       child: content,
                     );
-                    if (i == selectedIndex) {
+                    if (selected) {
                       selectedCell = cell;
                     } else {
                       cells.add(cell);
                     }
                   }
                   if (selectedCell != null) cells.add(selectedCell);
-                  previousCells = visibleCells;
+                  _previousCells = visibleCells;
                   return Stack(clipBehavior: Clip.hardEdge, children: cells);
                 },
               ),

@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var keyboardChannel: MethodChannel
     private var supporterBilling: SupporterBilling? = null
     private var networkStatusChannel: NetworkStatusChannel? = null
+    private var vodDownloadChannel: VodDownloadChannel? = null
     private var keyboardVisible = false
     private var multiViewSystemUiState: MultiViewSystemUiState? = null
 
@@ -67,7 +68,7 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun getFlutterShellArgs(): FlutterShellArgs = super.getFlutterShellArgs().apply {
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
-        applyFlutterRendererCompatibility(Build.MANUFACTURER, Build.MODEL, socModel)
+        applyFlutterRendererCompatibility(Build.MANUFACTURER, Build.MODEL, socModel, Build.BRAND, Build.DEVICE)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,6 +87,13 @@ class MainActivity : FlutterActivity() {
             insets
         }
         ViewCompat.requestApplyInsets(content)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == VodDownloadService.OPEN_DOWNLOADS) {
+            vodDownloadChannel?.openDownloads()
+        }
     }
 
     override fun onStop() {
@@ -144,6 +152,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         supporterBilling = SupporterBilling(this, flutterEngine.dartExecutor.binaryMessenger)
         networkStatusChannel = NetworkStatusChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        vodDownloadChannel = VodDownloadChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "iptvs/app_session")
             .setMethodCallHandler { call, result ->
                 if (call.method == "consumeInactivityReset") {
@@ -357,6 +366,7 @@ class MainActivity : FlutterActivity() {
                         putExtra(HdrPlayerActivity.EXTRA_DVR_AVAILABLE, args["dvrAvailable"] as? Boolean ?: false)
                         putExtra(HdrPlayerActivity.EXTRA_EPISODES_TOKEN, episodeToken)
                         putExtra(HdrPlayerActivity.EXTRA_CURRENT_EPISODE_ID, args["currentEpisodeId"] as? String)
+                        putExtra(HdrPlayerActivity.EXTRA_SERIES_TITLE, args["seriesTitle"] as? String)
                         putExtra(HdrPlayerActivity.EXTRA_DVR_ACTIVE, args["dvrActive"] as? Boolean ?: false)
                         putExtra(HdrPlayerActivity.EXTRA_DVR_PLAYBACK_ID, (args["dvrPlaybackId"] as? Number)?.toLong() ?: 0L)
                         (args["sourceName"] as? String)?.let {
@@ -694,6 +704,8 @@ class MainActivity : FlutterActivity() {
         supporterBilling = null
         networkStatusChannel?.dispose()
         networkStatusChannel = null
+        vodDownloadChannel?.dispose()
+        vodDownloadChannel = null
         DvrCaptureBridge.unregister(flutterEngine)
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -959,6 +971,9 @@ class MainActivity : FlutterActivity() {
                 }
                 data?.takeIf { it.hasExtra("nativeOpenId") }?.let {
                     put("nativeOpenId", it.getLongExtra("nativeOpenId", 0L))
+                }
+                data?.takeIf { it.hasExtra("sharedPlaybackId") }?.let {
+                    put("sharedPlaybackId", it.getLongExtra("sharedPlaybackId", 0L))
                 }
                 if (positionMs >= 0L) {
                     put("positionMs", positionMs)

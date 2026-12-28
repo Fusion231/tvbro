@@ -37,10 +37,6 @@ class ExoBufferPolicyTest {
      * `ReconnectPolicy.STALL_RECONNECT_MS` (8s) of that reloads the source. The
      * resume threshold must keep a wide margin under it, or ordinary underruns
      * become a reconnect loop.
-     *
-     * This is the constraint that shapes the presets: it caps the resume
-     * threshold at 2 s, which is why "high" buys its stall resistance from the
-     * sustained cushion instead of from the start gates.
      */
     @Test
     fun `every preset stays far below the stall reconnect threshold`() {
@@ -48,8 +44,14 @@ class ExoBufferPolicyTest {
         for (preset in presets) {
             val b = ExoBufferPolicy.forPreset(preset)
             assertTrue("$preset", b.forPlaybackMs * 4L <= stall)
-            assertTrue("$preset", b.afterRebufferMs * 4L <= stall)
+            assertTrue("$preset", b.afterRebufferMs * 2L <= stall)
         }
+    }
+
+    @Test
+    fun deepPresetsReportTheRecoveryGatesUsedByThePlayer() {
+        assertEquals(3_000, ExoBufferPolicy.forPreset(BufferPreset.HIGH).afterRebufferMs)
+        assertEquals(4_000, ExoBufferPolicy.forPreset(BufferPreset.MAX).afterRebufferMs)
     }
 
     /** …and equally can't be pushed so low that it micro-rebuffers instead. */

@@ -848,6 +848,13 @@ class XtreamSource
       year:
           _firstString(info, ['releasedate', 'release_date', 'year']) ??
           item.year,
+      rating: (item.rating ?? 0) > 0 && item.rating! <= 10
+          ? item.rating
+          : _xtreamRating([
+              info,
+              if (details['movie_data'] case final Map movieData) movieData,
+              details,
+            ]),
       extra: {...item.extra, 'details': details},
     );
     return fillXtreamMediaRating(detailed);
@@ -1497,9 +1504,27 @@ int _archiveDays(dynamic archive, dynamic duration) {
   return days > 0 ? days : kDefaultArchiveDays;
 }
 
-double? _parseDouble(String? value) {
-  if (value == null) return null;
-  return double.tryParse(value.replaceAll(',', '.'));
+double? _parseDouble(String? value) =>
+    value == null ? null : double.tryParse(value.replaceAll(',', '.'));
+
+double? _xtreamRating(List<Map> fields) {
+  for (final (key, scale) in const [
+    ('rating', 10), ('rating_5based', 5),
+    ('imdb_rating', 10), ('rating_imdb', 10), ('tmdb_rating', 10),
+  ]) {
+    for (final data in fields) {
+      final value = data[key];
+      if (value == null) continue;
+      final raw = value.toString().trim().replaceAll(',', '.');
+      final score = double.tryParse(
+        raw.endsWith('/$scale') ? raw.substring(0, raw.lastIndexOf('/')) : raw,
+      );
+      if (score != null && score > 0 && score <= scale) {
+        return scale == 5 ? score * 2 : score;
+      }
+    }
+  }
+  return null;
 }
 
 /// Recovers scores from catalog rows and saved details, including old 5-point scores.
@@ -1529,18 +1554,6 @@ MediaItem fillXtreamMediaRating(MediaItem item) {
             ])
           : null);
   return score == null || score == existing ? item : item.copyWith(rating: score);
-}
-
-double? _xtreamRating(List<Map> fields) {
-  for (final (key, scale) in [('rating', 1), ('rating_5based', 2)]) {
-    for (final values in fields) {
-      final score = _parseDouble(values[key]?.toString());
-      if (score != null && score > 0 && score <= 10 / scale) {
-        return score * scale;
-      }
-    }
-  }
-  return null;
 }
 
 int? _parseDurationSeconds(String? value) {

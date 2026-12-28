@@ -344,9 +344,15 @@ void main() {
         await episodeStep(
           'measure expansion',
           measure('episodes_expand', () async {
-            await episodeStep('expand season', tester.tap(seasonHeader));
-            // ExpansionTile mounts its lazy child only on the next frame.
-            // Pump before awaiting the repository call that child starts.
+            // Tapping the current season collapses it. Remote OK enters its rail.
+            await episodeStep(
+              'enter season',
+              tester.sendKeyEvent(
+                LogicalKeyboardKey.enter,
+                physicalKey: PhysicalKeyboardKey.enter,
+                platform: 'android',
+              ),
+            );
             await episodeStep('mount episode loader', tester.pump());
             await episodeStep(
               'load episodes',
@@ -372,6 +378,23 @@ void main() {
             }
           }),
         );
+        if (_episodeCount > _keyEvents) {
+          await measure('episode_navigation', () async {
+            for (var i = 0; i < _keyEvents; i++) {
+              await tester.sendKeyEvent(
+                LogicalKeyboardKey.arrowRight,
+                physicalKey: PhysicalKeyboardKey.arrowRight,
+                platform: 'android',
+              );
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(
+              find.text('${_keyEvents + 1}. Episode $_keyEvents').hitTestable(),
+              findsOneWidget,
+            );
+          });
+        }
       }
       final exception = tester.takeException();
       expect(exception, isNull);

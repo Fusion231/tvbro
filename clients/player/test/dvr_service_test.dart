@@ -86,6 +86,33 @@ void main() {
     expect(provider.mediaRequests, 0);
   });
 
+  test('stopping timeshift does not wake completed segment reads', () async {
+    var stopping = false;
+    var callbacks = 0;
+    await runZoned(
+      () async {
+        final session = await service.startTimeshift(
+          provider.stream,
+          channelName: 'Long session',
+        );
+        provider.visible = 62;
+        await _until(service, () => session.snapshot.bytes == 6300);
+        stopping = true;
+        final stop = service.stopTimeshift();
+        await session.done;
+        stopping = false;
+        await stop;
+      },
+      zoneSpecification: ZoneSpecification(
+        runUnary: <R, T>(self, parent, zone, callback, argument) {
+          if (stopping && argument == null) callbacks++;
+          return parent.runUnary(zone, callback, argument);
+        },
+      ),
+    );
+    expect(callbacks, lessThan(provider.mediaRequests));
+  });
+
   test('timeshift can use a shorter window than the configured maximum', () async {
     provider.master = true;
     final guarded = DvrService(

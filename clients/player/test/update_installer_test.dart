@@ -224,7 +224,7 @@ void main() {
           r'[System.IO.Compression.ZipFileExtensions]::ExtractToDirectory($archive, $stageDir)',
         ),
       );
-      expect(script, isNot(contains(r'-DestinationPath $installDir -Force')));
+      expect(script, isNot(contains(r'ExtractToDirectory($archive, $installDir)')));
       expect(
         script,
         contains(r'Move-Item -LiteralPath $installDir -Destination $backupDir'),

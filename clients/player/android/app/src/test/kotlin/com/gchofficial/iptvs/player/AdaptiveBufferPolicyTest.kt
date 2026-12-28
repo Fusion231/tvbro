@@ -6,6 +6,31 @@ import org.junit.Test
 
 class AdaptiveBufferPolicyTest {
     @Test
+    fun sustainedDrainPromotesBeforeStallAndPreservesManualLargeFloor() {
+        val policy = AdaptiveBufferPolicy()
+        policy.reset(protectLarge = true)
+        for (t in 0L..2_500L step 500) {
+            assertNull(policy.observe(t, true, false, false, 12_000 - t))
+        }
+        assertEquals(BufferPreset.MAX, policy.observe(3_000, true, false, false, 9_000))
+        policy.observe(5_000, true, false, false, 20_000)
+        assertEquals(BufferPreset.HIGH, policy.observe(95_000, true, false, false, 20_000))
+        assertNull(policy.observe(185_000, true, false, false, 20_000))
+        policy.reset()
+        assertEquals(BufferPreset.NORMAL, policy.effectivePreset)
+    }
+
+    @Test
+    fun pauseRefillAndLongSampleGapsBreakTheDrainWindow() {
+        val policy = AdaptiveBufferPolicy()
+        for (t in 0L..9_000L step 1_000) {
+            if (t in 4_000L..5_000L) continue
+            assertNull(policy.observe(t, t != 2_000L, false, false, 9_000 - t % 8_000))
+        }
+        assertEquals(BufferPreset.HIGH, policy.observe(11_000, true, false, false, 6_000))
+    }
+
+    @Test
     fun startupBufferingIsIgnoredAndAConfirmedStallPromotesOnce() {
         val policy = AdaptiveBufferPolicy()
 

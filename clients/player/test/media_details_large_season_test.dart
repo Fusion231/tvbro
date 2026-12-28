@@ -366,11 +366,11 @@ void main() {
 
     expect(episodeText('Watched').hitTestable(), findsOneWidget);
     expect(
-      episodeText('Resume from 12:34').hitTestable(),
+      episodeText('Resume from 12:34 · Supporter').hitTestable(),
       findsOneWidget,
     );
     expect(episodeStatus(0, 'Watched'), findsOneWidget);
-    expect(episodeStatus(1, 'Resume from 12:34'), findsOneWidget);
+    expect(episodeStatus(1, 'Resume from 12:34 · Supporter'), findsOneWidget);
     final progress = find.descendant(
       of: _episodeList(1),
       matching: find.byType(LinearProgressIndicator),
@@ -396,7 +396,7 @@ void main() {
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
     expect(episodeText('Watched').hitTestable(), findsNWidgets(2));
-    expect(episodeText('Resume from 12:34'), findsNothing);
+    expect(episodeText('Resume from 12:34 · Supporter'), findsNothing);
     expect(episodeStatus(1, 'Watched'), findsOneWidget);
     expect(
       tester
@@ -427,7 +427,7 @@ void main() {
     await tester.runAsync(() => db.readPlaybackPositionsForSync());
     await _finishMotion(tester);
     expect(find.text('Watched'), findsNothing);
-    expect(find.text('Resume from 15:00'), findsOneWidget);
+    expect(find.text('Resume from 15:00 · Supporter'), findsOneWidget);
     expect(_outerScroll(tester).offset, closeTo(offset, 0.1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -525,9 +525,15 @@ void main() {
   ) async {
     debugIsTelevision = true;
     addTearDown(() => debugIsTelevision = false);
+    final repo = _SeasonRepository(db, const [5000, 7]);
+    final episodes = repo.episodeItems['season-1']!;
+    const longTitle =
+        'The last train to a distant city on the other side of the border '
+        'where the road ends and the sea begins';
+    episodes[1] = episodes[1].copyWith(title: longTitle);
     await _pumpDetails(
       tester,
-      repo: _SeasonRepository(db, const [3, 7]),
+      repo: repo,
       onPlay: (_) => fail('Selecting a season must not start playback'),
     );
 
@@ -539,7 +545,15 @@ void main() {
     );
     final rail = tester.getSize(_episodeList(1));
     expect(rail.height, lessThan(130));
+    expect(find.text('Episodes · Season 1').hitTestable(), findsOneWidget);
+    expect(find.text('S1E1 · Episode 0').hitTestable(), findsOneWidget);
     expect(_episode(0).hitTestable(), findsOneWidget);
+    expect(_episode(4999), findsNothing);
+    await _moveRight(tester, 1);
+    final caption = find.text('S1E2 · $longTitle');
+    expect(caption.hitTestable(), findsOneWidget);
+    expect(tester.getBottomLeft(caption).dy, lessThanOrEqualTo(540));
+    expect(find.text('S1E1 · Episode 0'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -847,9 +861,50 @@ void main() {
     variant: _episodeCardLayouts,
   );
 
+  testWidgets('movie header and information use the saved playback length', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: MediaDetailsSheet(
+        repo: _SeasonRepository(db, const [1]),
+        item: const MediaItem(id: 'm', title: 'Film', kind: ContentKind.movie, durationSeconds: 165),
+        resume: PlaybackPosition(
+          kind: ContentKind.movie, itemId: 'm', position: const Duration(minutes: 15),
+          duration: const Duration(seconds: 8496), updatedAt: DateTime(2026),
+        ),
+        favorite: false,
+        onToggleFavorite: () async => false,
+        onPlay: () {},
+      ),
+    ));
+    expect(find.text('2 hr 22 min'), findsNWidgets(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _finishMotion(tester);
+  });
+
+  testWidgets('movie details upgrade the backdrop and retain the original fallback', (tester) async {
+    const url = 'https://image.tmdb.org/t/p/w185/example.jpg';
+    await tester.pumpWidget(MaterialApp(
+      home: MediaDetailsSheet(
+        repo: _SeasonRepository(db, const [1]),
+        item: const MediaItem(id: 'movie', title: 'Film', kind: ContentKind.movie, backdrop: url),
+        favorite: false,
+        onToggleFavorite: () async => false,
+        onPlay: () {},
+      ),
+    ));
+    final art = find.byType(CachedNetworkImage);
+    final image = tester.widget<CachedNetworkImage>(art);
+    expect(image.imageUrl, contains('/w1280/'));
+    final fallback = image.errorWidget!(tester.element(art), image.imageUrl, StateError('offline'));
+    expect((fallback as CachedNetworkImage).imageUrl, url);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _finishMotion(tester);
+  });
+
   testWidgets('series details request larger artwork with a small-image fallback', (
     tester,
   ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
     const poster = 'https://static.tvmaze.com/uploads/images/medium_portrait/1/5.jpg';
     const original = 'https://static.tvmaze.com/uploads/images/original_untouched/1/5.jpg';
     const episode = 'https://image.tmdb.org/t/p/w185/example.jpg';
@@ -881,6 +936,10 @@ void main() {
     );
     expect(preview, findsOneWidget);
     final image = tester.widget<CachedNetworkImage>(preview);
+    for (final art in [image, tester.widget<CachedNetworkImage>(hero)]) {
+      expect(art.fadeInDuration, Duration.zero);
+      expect(art.fadeOutDuration, Duration.zero);
+    }
     final fallback = image.errorWidget!(
       tester.element(preview),
       largerEpisode,

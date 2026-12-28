@@ -4,12 +4,17 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
+import 'package:iptvs/data/mdblist_client.dart';
 import 'package:iptvs/data/media_info.dart';
 import 'package:iptvs/data/metadata_provider.dart';
 import 'package:iptvs/data/source_identity_migration.dart';
+import 'package:iptvs/data/tvmaze_client.dart';
+import 'package:iptvs/data/wikimedia_client.dart';
 import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/xtream_source.dart';
+
+import 'support/metadata_http.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,6 +64,219 @@ void main() {
           refreshedAt: DateTime(2026),
         ),
       );
+
+  test('series prefetch shares work, caches misses and never searches single titles', () async {
+    final http = MetadataHttp((uri) => const MetadataReply({'entities': {
+      'Q1': {
+        'labels': {'pl': {'value': 'Plotkara'}},
+        'claims': {
+          'P31': [{'mainsnak': {'datavalue': {'value': {'id': 'Q5398426'}}}}],
+          'P8600': [{'mainsnak': {'datavalue': {'value': '42'}}}],
+        },
+      },
+    }}));
+    final tv = TvmazeClient(http: http, requestInterval: Duration.zero);
+    final wiki = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(tv.close);
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProviders: [tv, wiki]);
+    const items = [
+      MediaItem(id: '1', title: 'PL - Plotkara', kind: ContentKind.series),
+      MediaItem(id: '2', title: 'Other', kind: ContentKind.series),
+      MediaItem(id: '3', title: 'url?token=secret', kind: ContentKind.series),
+    ];
+    await library.cacheExternalMetadata(items.first, ExternalMetadata(
+      provider: 'wikimedia', providerKey: 'Q9', refreshedAt: DateTime.now(),
+      payload: const {'match_identity': 'old title'},
+    ));
+    await library.previewMediaBatch([items.first]);
+    expect(http.urls, isEmpty);
+    await Future.wait([library.previewMediaBatch(items), library.previewMediaBatch(items)]);
+    final rows = await library.previewMediaBatch(items);
+    expect(rows.first.extra['metadata']['wikimedia']['tvmaze_id'], '42');
+    expect(rows.last.extra, isEmpty);
+    expect(http.urls, hasLength(1));
+    expect(http.urls.single.queryParameters['sites'], 'plwiki');
+    expect(http.urls.single.queryParameters['titles'], contains('Plotkara|'));
+    expect(http.urls.single.toString(), isNot(contains('secret')));
+  });
+
+  test('MDBList sends one JSON batch and applies ratings by validated ID', () async {
+    final http = MetadataHttp((uri) => const MetadataReply([
+      {'ids': {'tmdb': 34}, 'score': 73},
+      {'ids': {'tmdb': 12}, 'score': 82},
+    ]));
+    final mdb = MdblistClient(apiKey: 'fixture', http: http);
+    addTearDown(mdb.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProvider: mdb);
+    final items = [
+      for (final id in ['12', '34'])
+        MediaItem(id: id, title: 'Movie', kind: ContentKind.movie, extra: {'tmdb_id': id}),
+    ];
+    final rows = await library.previewMediaBatch(items);
+    expect(rows.map((item) => item.rating), [8.2, 7.3]);
+    await library.previewMediaBatch(items);
+    expect(http.loginBodies, ['{"ids":[12,34]}']);
+    final changed = items.first.copyWith(extra: {'tmdb_id': '56'});
+    expect((await library.mergeCachedMediaMetadata([changed])).single.rating, isNull);
+  });
+
+  test('untyped numeric provider IDs are not necessarily TMDB IDs', () async {
+    final http = MetadataHttp((uri) => const MetadataReply([]));
+    final mdb = MdblistClient(apiKey: 'fixture', http: http);
+    addTearDown(mdb.close);
+    await mdb.previewBatch([
+      for (final id in ['12', '34'])
+        MediaItem(id: id, title: 'Film', kind: ContentKind.movie,
+            providerId: id, extra: {'kinopoisk_id': id}),
+    ]);
+    expect(http.loginBodies, isEmpty);
+  });
+
+  test('a cached year added by a preview does not trigger a repeat lookup', () async {
+    final http = MetadataHttp((uri) => const MetadataReply({'entities': {}}));
+    final wiki = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProvider: wiki);
+    final rows = [
+      for (final id in ['12', '34'])
+        MediaItem(id: id, title: 'Show $id', kind: ContentKind.series),
+    ];
+    for (final item in rows) {
+      await library.cacheExternalMetadata(item, ExternalMetadata(
+        provider: 'wikimedia', providerKey: 'Q${item.id}', year: '2024',
+        payload: {'match_identity': wiki.matchIdentity(item)}, refreshedAt: DateTime.now(),
+      ));
+    }
+    final tiles = await library.previewMediaBatch(rows);
+    await library.previewMediaBatch(tiles);
+    expect(tiles.first.year, '2024');
+    expect(http.urls, isEmpty);
+  });
+
+  test('a batch waiting behind Home checks current access before sending', () async {
+    final http = MetadataHttp((uri) => const MetadataReply({'entities': {}}));
+    final wiki = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProvider: wiki);
+    final rows = [
+      for (final id in ['12', '34', '56', '78'])
+        MediaItem(id: id, title: 'Series $id', kind: ContentKind.series),
+    ];
+    var allowed = true;
+    final home = library.previewMediaBatch(rows.sublist(0, 2));
+    final grid = library.previewMediaBatch(rows.sublist(2), allowed: (_) => allowed);
+    allowed = false;
+    await Future.wait([home, grid]);
+    expect(http.urls, hasLength(1));
+    expect(http.urls.single.queryParameters['titles'], isNot(contains('Series 56')));
+  });
+
+  test('one result from an ID batch does not trigger a retry or a single lookup', () async {
+    final http = MetadataHttp((uri) => const MetadataReply({
+      'query': {'search': [{'title': 'Q1'}]},
+    }));
+    final wiki = WikimediaClient(http: http, requestInterval: Duration.zero);
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProvider: wiki);
+    final rows = [
+      for (final id in ['12', '34'])
+        MediaItem(id: id, title: 'Film', kind: ContentKind.movie, extra: {'tmdb_id': id}),
+    ];
+    await library.previewMediaBatch(rows);
+    await library.previewMediaBatch(rows);
+    expect(http.urls, hasLength(1));
+  });
+
+  test('a late batch never replaces focused credits with a different identity', () async {
+    const row = MediaItem(id: '1', title: 'First', kind: ContentKind.series);
+    final http = MetadataHttp((uri) => const MetadataReply({}));
+    final wiki = _LateWiki(http, () => db.cacheExternalMetadata('demo', row, ExternalMetadata(
+      provider: 'wikimedia', providerKey: 'Q9', refreshedAt: DateTime.now(),
+      payload: const {'match_identity': 'details', 'film_credits_checked': true},
+    )));
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProvider: wiki);
+    await library.previewMediaBatch([row, row.copyWith(id: '2', title: 'Second')]);
+    final saved = await library.cachedExternalMetadata(row, 'wikimedia');
+    expect(saved?.providerKey, 'Q9');
+  });
+
+  test('list merges Wikimedia gaps and keeps IPTV fields', () async {
+    const item = MediaItem(id: 'wm', title: 'Movie', kind: ContentKind.movie);
+    final library = LibraryRepository(
+      source: repo.source, db: db, metadataProvider: _TmdbProvider(name: 'wikimedia'),
+    );
+    await library.cacheExternalMetadata(item, ExternalMetadata(
+      provider: 'wikimedia', providerKey: 'Q42', refreshedAt: DateTime.now(),
+      overview: 'PL', rating: 8.2, poster: 'https://upload.wikimedia.org/poster',
+      payload: const {'rating_source': 'IMDb', 'wikipedia_url': 'https://pl.wikipedia.org/wiki/Test'},
+    ));
+    final row = (await library.mergeCachedMediaMetadata([item])).single;
+    expect(row.description, 'PL');
+    expect(row.rating, 8.2);
+    expect(row.extra['metadata']['wikimedia']['rating_source'], 'IMDb');
+    expect(row.poster, endsWith('/poster'));
+    final again = (await library.mergeCachedMediaMetadata([row])).single;
+    expect(again.extra['metadata']['wikimedia'], row.extra['metadata']['wikimedia']);
+    final provider = item.copyWith(rating: 6.7, description: 'IPTV');
+    final preferred = (await library.mergeCachedMediaMetadata([provider])).single;
+    expect(preferred.description, 'IPTV');
+    expect(preferred.rating, 6.7);
+    expect(preferred.extra['metadata']['wikimedia']['rating_source'], isNull);
+  });
+
+  test('Polish title links to TVmaze, upgrades once and restores offline', () async {
+    const item = MediaItem(id: 'pl', title: 'Plotkara', kind: ContentKind.series);
+    final http = MetadataHttp((uri) {
+      if (uri.host == 'api.tvmaze.com') {
+        if (uri.path == '/search/shows') return const MetadataReply([]);
+        return const MetadataReply({
+          'id': 42, 'name': 'Gossip Girl', 'summary': 'English summary',
+          'rating': {'average': 7.6}, 'premiered': '2007-09-19',
+          '_embedded': {'cast': [], 'images': []},
+        });
+      }
+      if (uri.host == 'pl.wikipedia.org') {
+        return const MetadataReply({
+          'query': {'pages': [{'title': 'Plotkara', 'extract': 'Polski opis.'}]},
+        });
+      }
+      if (uri.queryParameters['action'] == 'wbsearchentities') {
+        return const MetadataReply({'search': [{'id': 'Q1'}]});
+      }
+      return const MetadataReply({'entities': {'Q1': {
+        'labels': {'pl': {'value': 'Plotkara'}},
+        'claims': {
+          'P31': [{'mainsnak': {'datavalue': {'value': {'id': 'Q5398426'}}}}],
+          'P8600': [{'mainsnak': {'datavalue': {'value': '42'}}}],
+        },
+        'sitelinks': {'plwiki': {'title': 'Plotkara'}},
+      }}});
+    });
+    final tv = TvmazeClient(http: http, requestInterval: Duration.zero);
+    final wiki = WikimediaClient(language: 'pl', http: http, requestInterval: Duration.zero);
+    addTearDown(tv.close);
+    addTearDown(wiki.close);
+    final library = LibraryRepository(source: repo.source, db: db, metadataProviders: [tv, wiki]);
+    final tile = await library.browseMediaItem(item);
+    expect(tile.rating, 7.6);
+    final localized = await library.browseMediaItem(tile, supplement: true);
+    expect(localized.description, 'Polski opis.');
+    final previews = <MediaItem>[];
+    final subscription = library.detailsProgress.listen(previews.add);
+    addTearDown(subscription.cancel);
+    final details = await library.mediaDetails(item);
+    expect(previews.first.description, 'English summary');
+    expect(previews.first.id, item.id);
+    expect(details.description, 'Polski opis.');
+    expect(details.extra['metadata']['tvmaze']['images_checked'], isTrue);
+    final restored = (await library.mergeCachedMediaMetadata([item])).single;
+    expect(restored.description, 'Polski opis.');
+    expect(restored.rating, 7.6);
+    expect(http.urls.where((u) => u.path == '/search/shows'), hasLength(1));
+    expect(http.urls.where((u) => u.host == 'pl.wikipedia.org'), hasLength(1));
+  });
 
   test('TVmaze retains a series synopsis already supplied by IPTV', () async {
     const item = MediaItem(
@@ -702,4 +920,20 @@ class _EnglishTvmaze extends MetadataProvider {
 
   @override
   void close() {}
+}
+
+class _LateWiki extends WikimediaClient {
+  _LateWiki(HttpClient http, this.onLookup) : super(http: http);
+  final Future<void> Function() onLookup;
+
+  @override
+  Future<Map<String, ExternalMetadata?>> previewBatch(List<MediaItem> items) async {
+    await onLookup();
+    return {
+      items.first.id: ExternalMetadata(
+        provider: 'wikimedia', providerKey: 'Q1', refreshedAt: DateTime.now(),
+        payload: {'match_identity': matchIdentity(items.first)},
+      ),
+    };
+  }
 }

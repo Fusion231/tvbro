@@ -731,6 +731,58 @@ void main() {
     requiresMediaKit: false,
   );
 
+  navigationTest(
+    'Movies favorites follow a replacement and return to All on last removal',
+    (tester) async {
+      await tester.runAsync(
+        () => db.replaceMediaLibrary(
+          _active.id,
+          ContentKind.movie,
+          const [],
+          const [_localMovie, _unsavedMovie],
+          completeCatalog: true,
+        ),
+      );
+      await pumpScreen(tester, openLive: false);
+      await openSection(tester, 'Movies');
+      await until(tester, find.text('Favorites'));
+      await tester.tap(find.text('Favorites'));
+      Finder ready(int count, {required bool filtered}) =>
+          find.byWidgetPredicate(
+            (view) =>
+                view is MediaTabView &&
+                !view.loading &&
+                view.categoryFilterActive == filtered &&
+                view.visible.length == count,
+          );
+      await until(tester, ready(1, filtered: true));
+      await tester.runAsync(() async {
+        await db.clearFavorites(_active.id, ContentKind.movie);
+        await db.setFavorite(
+          _active.id,
+          ContentKind.movie,
+          _unsavedMovie.id,
+          true,
+        );
+        db.notifyFavoritesReplaced();
+      });
+      await until(tester, find.text(_unsavedMovie.title));
+      await tester.tap(find.text(_unsavedMovie.title));
+      final star = find.byWidgetPredicate(
+        (widget) =>
+            widget is OutlinedButton &&
+            widget.key == const ValueKey('media.details.favorite') &&
+            widget.enabled,
+      );
+      await until(tester, star);
+      expect(find.text('In favorites'), findsOneWidget);
+      await tester.tap(star);
+      await until(tester, ready(2, filtered: false));
+      expect(tester.takeException(), isNull);
+    },
+    requiresMediaKit: false,
+  );
+
   for (final kind in [ContentKind.movie, ContentKind.series]) {
     navigationTest('cloud replacement refreshes ${kind.name} favorite state', (
       tester,

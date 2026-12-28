@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/load_token.dart';
 import 'package:iptvs/data/secret_locator_vault.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -167,7 +168,44 @@ void main() {
     },
   );
 
-  test('many search matches retain catalog order', () async {
+  test('paging resumes after equal Unicode titles in one source', () async {
+    const movie = ContentKind.movie;
+    await seed('source', movie, [
+      for (final id in ['before', 'last', 'next', 'end'])
+        MediaItem(id: id, title: 'Żółć', kind: movie),
+    ]);
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    await raw.update('media_items', {'display_order': 1});
+    await raw.delete('media_items', where: "id = 'before'");
+    final page = await db.searchMediaItems(
+      'source',
+      movie,
+      'ŻÓŁĆ',
+      limit: 2,
+      offset: 2,
+      afterId: 'last',
+    );
+    expect(page.map((item) => item.id), ['next', 'end']);
+
+    await seed('other', movie, const [
+      MediaItem(id: 'last', title: 'Żółć', kind: movie),
+    ]);
+    await raw.delete(
+      'media_items',
+      where: "source_id = 'source' AND id = 'last'",
+    );
+    final fallback = await db.searchMediaItems(
+      'source',
+      movie,
+      'ŻÓŁĆ',
+      limit: 2,
+      offset: 1,
+      afterId: 'last',
+    );
+    expect(fallback.single.id, 'end');
+  });
+
+  test('a cancelled scan leaves the next search in catalog order', () async {
     final ids = [for (var i = 1100; i >= 0; i--) '$i'];
     await seed('source', ContentKind.movie, [
       for (final id in ids)
@@ -179,6 +217,16 @@ void main() {
           kind: ContentKind.movie,
         ),
     ]);
+    var checks = 0;
+    await expectLater(
+      db.searchMediaItems(
+        'source',
+        ContentKind.movie,
+        'missing',
+        isCancelled: () => ++checks > 1,
+      ),
+      throwsA(isA<LoadCancelledException>()),
+    );
     expect(
       (await db.searchMediaItems(
         'source',

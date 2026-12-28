@@ -62,6 +62,11 @@
             android:name=".DvrCaptureService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaPlayback" />
+        <service
+            android:name=".VodDownloadService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="dataSync" />
         <receiver
             android:name=".BootReceiver"
             android:exported="false">

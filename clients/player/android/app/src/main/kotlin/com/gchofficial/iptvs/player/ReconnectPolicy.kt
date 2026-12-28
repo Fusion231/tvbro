@@ -135,6 +135,31 @@ object ReconnectPolicy {
     }
 }
 
+/** A broken live timeline can deliver payload without adding playable media. */
+class LiveRebuffer(
+    val startedAtMs: Long,
+    private var aheadMs: Long,
+    private val bytes: Long,
+    lastResumeMs: Long? = null,
+) {
+    private val failedResume = lastResumeMs != null && startedAtMs - lastResumeMs in 0..5_000L
+    private var progressAtMs = startedAtMs
+    private var receivedFrames = false
+
+    fun shouldReconnect(nowMs: Long, bufferedAheadMs: Long, totalBytes: Long): Boolean {
+        if (bufferedAheadMs > aheadMs) receivedFrames = true
+        // A trickle of frames must not renew the entire stall window on every poll.
+        if (bufferedAheadMs - aheadMs >= 1_000L) {
+            aheadMs = bufferedAheadMs
+            progressAtMs = nowMs
+        }
+        val idleMs = nowMs - progressAtMs
+        return idleMs >= ReconnectPolicy.STALL_RECONNECT_MS ||
+            (failedResume && progressAtMs == startedAtMs && idleMs >= 2_000L) ||
+            (!receivedFrames && idleMs >= 1_000L && totalBytes - bytes >= 64 * 1024)
+    }
+}
+
 fun isProviderRejectionStatus(status: Int): Boolean = status == 401 || status == 403 || status == 429
 
 /** Waiting never restores automatic retries; only sustained observed playback does. */
@@ -211,20 +236,14 @@ class LiveReconnectBudget {
  * already publishes one. Deliberately kept free of Android imports (and of the
  * counter's source) so it is covered by the plain-JUnit harness.
  *
- * Fails **inert**, never false-positive, in three ways:
+ * The watch needs evidence that video should be rendering:
  *
  * 1. An engine that cannot report a frame count (`renderedFrames < 0` — an
  *    audio-only channel has no video renderer at all) is never judged.
  * 2. Any state that isn't "playing normally" resets the clock instead of
  *    accumulating toward a stall.
- * 3. **It only fires on a counter it has seen move** — or one [armHandoff] has
- *    been given proof about. A counter that has never advanced is
- *    indistinguishable from a renderer this class doesn't understand — some
- *    decode paths may simply not report — and reconnecting a perfectly healthy
- *    stream every few seconds would be a far worse bug than the one this fixes.
- *    What this catches is the other shape — a stream that *was* rendering (the
- *    preview) and stopped (the fullscreen handoff) while still claiming to
- *    play.
+ * 3. Previous video progress, [armHandoff], or advancing audio with a
+ *    selected video track can establish a stall even before the first frame.
  * 4. **Inside the handoff window, a decoder that is dropping frames is
  *    decoding.** `droppedBufferCount` moving is proof of life that
  *    `renderedOutputBufferCount` alone doesn't carry — the pipeline is alive
@@ -240,9 +259,8 @@ class LiveReconnectBudget {
  * proof it was waiting for already existed: the preview had been rendering that
  * same counter seconds earlier. [armHandoff] hands it that proof at the moment
  * of the claim, which is also the moment a shorter window becomes justified
- * ([ReconnectPolicy.HANDOFF_NO_FRAME_STALL_MS]). Inert rule 3 is unchanged
- * everywhere else: a cold open, an mpv engine and an audio-only channel never
- * arm.
+ * ([ReconnectPolicy.HANDOFF_NO_FRAME_STALL_MS]). A cold open relies on
+ * audio progress and the ordinary stall threshold instead.
  *
  * Inside that window the handoff then fails in **two** shapes, and they want
  * different patience. Until the claimed surface has drawn a frame of its own,
@@ -259,6 +277,8 @@ class FrameLivenessWatch(
 ) {
     private var lastFrames = NO_SAMPLE
     private var lastDropped = NO_SAMPLE
+    private var lastAudioBuffers = NO_SAMPLE
+    private var rebuildAttempted = false
     private var lastProgressAtMs = 0L
     private var sawProgress = false
     private var handoffUntilMs = NO_HANDOFF
@@ -358,8 +378,8 @@ class FrameLivenessWatch(
     fun drewSinceArm(): Boolean = drewSinceHandoff
 
     /**
-     * Feeds one poll sample and reports whether the renderer has now been
-     * frozen for [stallMs] — or, while [inHandoffWindow], for one of the two
+     * Reports a stall to the caller if local recovery cannot handle it.
+     * Waits for [stallMs] — or, while [inHandoffWindow], for one of the two
      * shorter handoff clocks: [handoffStallMs] until the claimed surface has
      * drawn a frame of its own, [handoffPostFrameStallMs] after it has.
      *
@@ -400,6 +420,8 @@ class FrameLivenessWatch(
         playingNormally: Boolean,
         renderedFrames: Int,
         droppedFrames: Int = NO_SAMPLE,
+        audioBuffers: Int = NO_SAMPLE,
+        rebuildDecoder: () -> Boolean = { false },
     ): Boolean {
         // An engine that can't count at all is not one this watch can be armed
         // against either (it is also how an mpv fallback arrives here).
@@ -416,6 +438,8 @@ class FrameLivenessWatch(
             clearFrameWindow(keepHandoff = inHandoffWindow(nowMs))
             return false
         }
+        val audioAdvanced = lastAudioBuffers >= 0 && audioBuffers > lastAudioBuffers
+        lastAudioBuffers = audioBuffers
         if (lastFrames == NO_SAMPLE) {
             lastFrames = renderedFrames
             lastDropped = droppedFrames
@@ -432,6 +456,7 @@ class FrameLivenessWatch(
                     droppedFrames >= 0 &&
                     droppedFrames != lastDropped)
         if (decoderMoved) {
+            if (renderedFrames > lastFrames) rebuildAttempted = false
             sawProgress = true
             lastFrames = renderedFrames
             lastDropped = droppedFrames
@@ -445,7 +470,17 @@ class FrameLivenessWatch(
             drewSinceHandoff -> handoffPostFrameStallMs
             else -> handoffStallMs
         }
-        return sawProgress && nowMs - lastProgressAtMs >= threshold
+        if (nowMs - lastProgressAtMs < threshold) return false
+        // The handoff has its own faster rebuild. Elsewhere allow one local
+        // repair per freeze, then give the new codec a full window to render.
+        if (!inHandoffWindow(nowMs) && audioAdvanced && !rebuildAttempted) {
+            rebuildAttempted = true
+            if (rebuildDecoder()) {
+                lastProgressAtMs = nowMs
+                return false
+            }
+        }
+        return sawProgress || rebuildAttempted
     }
 
     /**
@@ -454,11 +489,15 @@ class FrameLivenessWatch(
      * surface it will keep, so whatever the claim was owed, this is no longer
      * it.
      */
-    fun reset() = clearFrameWindow(keepHandoff = false)
+    fun reset() {
+        rebuildAttempted = false
+        clearFrameWindow(keepHandoff = false)
+    }
 
     private fun clearFrameWindow(keepHandoff: Boolean) {
         lastFrames = NO_SAMPLE
         lastDropped = NO_SAMPLE
+        lastAudioBuffers = NO_SAMPLE
         lastProgressAtMs = 0L
         sawProgress = keepHandoff
         // A buffering tick doesn't un-draw the frame the new surface already

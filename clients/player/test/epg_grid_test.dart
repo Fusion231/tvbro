@@ -251,19 +251,23 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('ArrowDown leaves programme labels in unaffected rows mounted', (
+  testWidgets('ArrowDown leaves unaffected programme labels mounted', (
     tester,
   ) async {
     var clock = now;
     await pumpGrid(tester, clock: () => clock);
     final title = cellTitle('C-2');
     final label = tester.widget<Text>(title);
+    final oldRow = tester.widget<Text>(cellTitle('A-next'));
+    final newRow = tester.widget<Text>(cellTitle('B2'));
 
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
 
     expect(detailTitle('B1'), findsOneWidget);
     expect(tester.widget<Text>(title), same(label));
+    expect(tester.widget<Text>(cellTitle('A-next')), same(oldRow));
+    expect(tester.widget<Text>(cellTitle('B2')), same(newRow));
 
     clock = at(35);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);

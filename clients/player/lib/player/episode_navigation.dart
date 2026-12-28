@@ -92,10 +92,12 @@ Future<List<MediaItem>> loadPlaybackEpisodes(
   LibraryRepository repo,
   MediaItem current, {
   LoadToken? token,
+  void Function(String)? onSeriesTitle,
 }) async => (await _loadPlaybackEpisodes(
   repo,
   current,
   lookAhead: false,
+  onSeriesTitle: onSeriesTitle,
   token: token,
 )).episodes;
 
@@ -112,6 +114,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
   LibraryRepository repo,
   MediaItem current, {
   required bool lookAhead,
+  void Function(String)? onSeriesTitle,
   LoadToken? token,
 }) async {
   _checkPlaybackCancellation(token);
@@ -158,6 +161,7 @@ Future<PlaybackEpisodeWindow> _loadPlaybackEpisodes(
     _checkPlaybackCancellation(token);
     if (series.isNotEmpty) {
       seriesCategory = series.first.categoryId;
+      onSeriesTitle?.call(series.first.title);
       seriesArtwork = [
         series.first.backdrop,
         series.first.poster,

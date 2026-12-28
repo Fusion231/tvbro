@@ -1,4 +1,51 @@
 const Map<String, String> polishBrowsingMessages = {
+  'Downloads': 'Pobrane',
+  'Download': 'Pobierz',
+  'Download with Premium': 'Pobieraj z Premium',
+  'Download movies and series': 'Pobieranie filmów i seriali',
+  'Download {episode}': 'Pobierz {episode}',
+  'Download season': 'Pobierz cały sezon',
+  'Download episode': 'Pobierz odcinek',
+  'Show downloads': 'Pokaż pobrane',
+  'Download complete': 'Pobieranie zakończone',
+  '{time} left': 'Zostało {time}',
+  'Select a movie or episode and choose “Download”.':
+      'Wybierz film lub odcinek i naciśnij „Pobierz”.',
+  'Preparing download…': 'Przygotowywanie pobierania…',
+  'Added to downloads: {count}': 'Dodano do pobrania: {count}',
+  'Already in downloads': 'Ten materiał jest już w Pobranych',
+  'Could not add to downloads.': 'Nie udało się dodać do pobrania.',
+  'Could not open downloads.': 'Nie udało się otworzyć pobranych materiałów.',
+  'Wi-Fi only': 'Tylko przez Wi-Fi',
+  'Free space: {size}': 'Wolne miejsce: {size}',
+  'Download quality': 'Jakość pobierania',
+  'Version {number}': 'Wersja {number}',
+  'Size unknown': 'Nieznany rozmiar',
+  'At least {size} ({known}/{total})': 'Co najmniej {size} ({known}/{total})',
+  'Not enough space. Keep {size} free.':
+      'Za mało miejsca. Pozostaw {size} wolnego miejsca.',
+  'No downloads yet': 'Brak pobranych materiałów',
+  'Queued': 'W kolejce',
+  'Downloading': 'Pobieranie',
+  'Waiting for Wi-Fi': 'Oczekiwanie na Wi-Fi',
+  'Paused': 'Wstrzymano',
+  'Ready to play': 'Gotowe do odtworzenia',
+  'Download failed': 'Pobieranie nie powiodło się',
+  'Resume': 'Wznów',
+  'Delete download': 'Usuń pobrany materiał',
+  'Delete download?': 'Usunąć pobrany materiał?',
+  'Delete “{name}” and its downloads on this device? This cannot be undone.':
+      'Usunąć profil „{name}” i pobrane na nim materiały z tego urządzenia? Tej operacji nie można cofnąć.',
+  'Could not play this download.': 'Nie udało się odtworzyć pobranego materiału.',
+  'Could not update downloads.': 'Nie udało się zaktualizować pobrań.',
+  'The downloaded file is missing or incomplete.':
+      'Brakuje pobranego pliku lub jest on niekompletny.',
+  'This source does not support offline playback.':
+      'Tego materiału nie można pobrać do oglądania offline.',
+  'Could not save this download. Check free space.':
+      'Nie udało się zapisać materiału. Sprawdź wolne miejsce.',
+  'Stop another stream and retry the download.':
+      'Zatrzymaj inny strumień i ponów pobieranie.',
   'The recording schedule could not be opened.':
       'Nie udało się otworzyć harmonogramu nagrywania.',
   'Close': 'Zamknij',
@@ -7,6 +54,10 @@ const Map<String, String> polishBrowsingMessages = {
   'Watch catch-up': 'Oglądaj z archiwum',
   'Favorites': 'Ulubione',
   'Recently watched': 'Ostatnio oglądane',
+  'Ends at {time}': 'Koniec o {time}',
+  'Recently added movies': 'Ostatnio dodane filmy',
+  'Recently added series': 'Ostatnio dodane seriale',
+  'New': 'Nowość',
   'Could not load recently watched.': 'Nie udało się wczytać historii oglądania.',
   'Your recently watched TV, movies and series will appear here.':
       'Tutaj pojawią się ostatnio oglądane kanały TV, filmy i seriale.',

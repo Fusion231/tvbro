@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math' show max;
+import 'dart:typed_data';
 
 import 'load_token.dart';
 
@@ -176,6 +179,36 @@ class ProgrammeSearchIndex {
       );
     }
     return 'p.rowid IN (${clauses.join(' INTERSECT ')})';
+  }
+
+  /// Older Android SQLite lacks json_each. Split bounded blobs using a byte
+  /// that cannot occur in UTF-8, keeping even unusual IDs out of SQL text.
+  static String packedChannelFilter(List<String> ids, List<Object?> args) {
+    final size = max(128, (ids.length / 900).ceil());
+    final bytes = BytesBuilder();
+    var chunks = 0;
+    for (var i = 0; i < ids.length; i++) {
+      bytes
+        ..add(utf8.encode(ids[i]))
+        ..addByte(255);
+      if ((i + 1) % size == 0 || i + 1 == ids.length) {
+        args.add(bytes.takeBytes());
+        chunks++;
+      }
+    }
+    return '''
+      p.channel_id IN (
+        WITH RECURSIVE chunks(data) AS (VALUES ${List.filled(chunks, '(?)').join(',')}),
+        ids(id, rest) AS (
+          SELECT NULL, data FROM chunks
+          UNION ALL
+          SELECT CAST(substr(rest, 1, instr(rest, x'ff') - 1) AS TEXT),
+                 substr(rest, instr(rest, x'ff') + 1)
+          FROM ids WHERE length(rest) > 0
+        )
+        SELECT id FROM ids WHERE id IS NOT NULL
+      )
+    ''';
   }
 
   Future<void> rebuildTokens(

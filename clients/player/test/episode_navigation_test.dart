@@ -55,8 +55,14 @@ void main() {
       ContentKind.episode,
       parent: secondSeason,
     );
-    final playlist = await loadPlaybackEpisodes(repo, episodes.items.first);
+    String? seriesTitle;
+    final playlist = await loadPlaybackEpisodes(
+      repo,
+      episodes.items.first,
+      onSeriesTitle: (value) => seriesTitle = value,
+    );
 
+    expect(seriesTitle, selectedSeries.title);
     expect(playlist, hasLength(6));
     expect(playlist.map((episode) => episode.seasonNumber), [1, 1, 1, 2, 2, 2]);
     expect(playlist.map((episode) => episode.episodeNumber), [

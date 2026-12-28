@@ -24,10 +24,10 @@ object PlayerColors {
     val Live = Color(0xFFFF4D6D) // "on air" signal
 
     // Overlay-only tints derived from the tokens above.
-    val ButtonBg = Color(0xDA151E2E) // translucent chip behind controls
+    val ButtonBg = Color(0xA6151823)
     val ButtonBgFocused = Color(0xFFB91C35)
-    val ScrimTop = Color(0xCC000000)
-    val ScrimBottom = Color(0xE6000000)
+    val ScrimTop = Color(0xE8050812)
+    val ScrimBottom = Color(0xF704060B)
     val TrackInactive = Color(0x4DFFFFFF)
 }
 
@@ -40,7 +40,7 @@ val InterFontFamily = FontFamily(
 
 /** Shared geometry so the overlay reads consistently across phone and TV. */
 object PlayerDimens {
-    val ButtonSize = 44.dp
+    val ButtonSize = 48.dp
     val ButtonCorner = 10.dp
     val BarCorner = 14.dp
     val MenuCorner = 14.dp

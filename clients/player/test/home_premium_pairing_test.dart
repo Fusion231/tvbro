@@ -196,6 +196,9 @@ void main() {
       expect(tester.widget<ChannelListScreen>(library).repo, same(repo));
       expect(await store.activeId(), 'demo');
       expect(sync.lookupsAfterPairing, 2);
+      // Let the home history query finish before disposing the library.
+      await tester.runAsync(() => db.readRecentPositions('demo'));
+      await tester.pump();
       await tester.pumpWidget(const SizedBox.shrink());
     },
     skip:

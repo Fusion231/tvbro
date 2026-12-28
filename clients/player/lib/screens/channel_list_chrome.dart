@@ -452,6 +452,8 @@ class ChannelCategoryDropdown extends StatelessWidget {
 
 /// Movie/series categories scroll independently beside the catalogue.
 class MediaCategoryBar extends StatelessWidget {
+  final VoidCallback? onRefreshMetadata;
+  final bool refreshing;
   final List<MediaCategory> categories;
   final String? value;
   final ValueChanged<String?> onChanged;
@@ -460,6 +462,8 @@ class MediaCategoryBar extends StatelessWidget {
 
   const MediaCategoryBar({
     super.key,
+    this.onRefreshMetadata,
+    this.refreshing = false,
     required this.categories,
     required this.value,
     required this.onChanged,
@@ -471,7 +475,7 @@ class MediaCategoryBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final width = isTelevision
-        ? (size.width * 0.20).clamp(184.0, 220.0)
+        ? mediaSidebarWidth(size.width)
         : (196.0 + (size.width - 960).clamp(0.0, 400.0) * 0.10)
               .clamp(196.0, 236.0);
     return SizedBox(
@@ -487,11 +491,36 @@ class MediaCategoryBar extends StatelessWidget {
         padding: const EdgeInsets.all(6),
         child: FocusScope(
           skipTraversal: true,
-          onKeyEvent: (_, event) {
+          onKeyEvent: (scope, event) {
             final key = event.logicalKey;
             if (key == LogicalKeyboardKey.arrowUp ||
                 key == LogicalKeyboardKey.arrowDown) {
               if (event is KeyUpEvent) return KeyEventResult.handled;
+              if (isTelevision) {
+                final current = focusRouteKey(FocusManager.instance.primaryFocus);
+                final index = current == 'media.category.__refresh__'
+                    ? categories.length
+                    : current == 'media.category.all'
+                    ? -1
+                    : categories.indexWhere((c) => 'media.category.${c.id}' == current);
+                final next = index + (key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+                if (next < -1) {
+                  if (event is! KeyRepeatEvent) onFocusTabs?.call();
+                } else if (next == categories.length &&
+                    onRefreshMetadata != null) {
+                  scope.descendants
+                      .where(
+                        (n) => focusRouteKey(n) == 'media.category.__refresh__',
+                      )
+                      .firstOrNull
+                      ?.requestFocus();
+                } else if (next < categories.length) {
+                  final route = 'media.category.${next < 0 ? 'all' : categories[next].id}';
+                  scope.descendants.where((n) => focusRouteKey(n) == route)
+                      .firstOrNull?.requestFocus();
+                }
+                return KeyEventResult.handled;
+              }
               final moved =
                   FocusManager.instance.primaryFocus?.focusInDirection(
                     key == LogicalKeyboardKey.arrowUp
@@ -550,6 +579,15 @@ class MediaCategoryBar extends StatelessWidget {
                           label: category.title,
                           selected: value == category.id,
                           onTap: () => onChanged(category.id),
+                        ),
+                      if (onRefreshMetadata != null)
+                        _MediaCategoryChip(
+                          id: '__refresh__',
+                          label: refreshing
+                              ? tr('Cancel metadata refresh')
+                              : tr('Refresh displayed metadata'),
+                          selected: refreshing,
+                          onTap: onRefreshMetadata!,
                         ),
                     ],
                   ),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
+import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/screens/media_tab_view.dart';
 import 'package:iptvs/sources/demo_source.dart';
@@ -41,8 +42,12 @@ void main() {
     expect(finder, findsWidgets);
   }
 
-  Future<void> showSeries(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1000, 1600);
+  Future<void> showSeries(WidgetTester tester, {bool tv = false}) async {
+    debugIsTelevision = tv;
+    addTearDown(() => debugIsTelevision = false);
+    tester.view.physicalSize = tv
+        ? const Size(1280, 720)
+        : const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -67,7 +72,9 @@ void main() {
     );
     await pumpUntil(
       tester,
-      find.byKey(const ValueKey('media.series:series.loadMore')),
+      tv && !source.emptyFirstSeasonPage
+          ? find.text('1 / 1')
+          : find.byKey(const ValueKey('media.series:series.loadMore')),
     );
   }
 
@@ -82,6 +89,126 @@ void main() {
 
   const seasonsMore = ValueKey('media.series:series.loadMore');
   const episodesMore = ValueKey('media.season:s1.loadMore');
+
+  Future<FocusNode> focusSeason(WidgetTester tester) async {
+    final first = tester
+        .widget<OutlinedButton>(find.byKey(const ValueKey('media.season.s1')))
+        .focusNode!;
+    first.requestFocus();
+    await tester.pump();
+    return first;
+  }
+
+  testWidgets('TV pages on right without moving focus or loading twice', (
+    tester,
+  ) async {
+    await showSeries(tester, tv: true);
+    final first = await focusSeason(tester);
+    expect(source.seasonPages, [1]);
+    expect(find.text('Seasons: 1+'), findsOneWidget);
+    expect(source.episodePages, ['s1:1']);
+    expect(find.byKey(seasonsMore), findsNothing);
+    expect(find.byKey(episodesMore), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await pumpUntil(tester, find.text('Season 2'));
+    expect(source.seasonPages, [1, 2]);
+    expect(find.text('Seasons: 2'), findsOneWidget);
+    expect(first.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final rail = FocusManager.instance.primaryFocus;
+    expect(rail?.debugLabel, 'media.episode.list.s1');
+    expect(source.episodePages, ['s1:1']);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+    await pumpUntil(tester, find.text('1 / 2'));
+    expect(source.episodePages, ['s1:1', 's1:2']);
+    expect(FocusManager.instance.primaryFocus, same(rail));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await pumpUntil(tester, find.text('2 / 3'));
+    expect(source.episodePages, ['s1:1', 's1:2', 's1:3']);
+    expect(FocusManager.instance.primaryFocus, same(rail));
+    expect(find.byKey(episodesMore), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV allows a manual retry after automatic paging fails', (
+    tester,
+  ) async {
+    source.failNextPage = true;
+    await showSeries(tester, tv: true);
+    await focusSeason(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final rail = FocusManager.instance.primaryFocus;
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await pumpUntil(tester, find.textContaining('Could not load episodes'));
+    expect(FocusManager.instance.primaryFocus, same(rail));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final retry = tester.widget<FilledButton>(find.byKey(episodesMore));
+    expect(retry.focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await pumpUntil(tester, find.text('1 / 2'));
+    await tester.pump();
+    expect(find.byKey(episodesMore), findsNothing);
+    expect(FocusManager.instance.primaryFocus, same(rail));
+    expect(source.episodePages, ['s1:1', 's1:2', 's1:2']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV keeps the cursor when a new page reveals newer history', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      for (final page in [1, 2]) {
+        await db.savePlaybackPosition(
+          'demo',
+          ContentKind.episode,
+          's1-episode-$page',
+          position: Duration(minutes: page),
+          duration: const Duration(minutes: 10),
+        );
+      }
+    });
+    await showSeries(tester, tv: true);
+    await pumpUntil(tester, find.text('S1E1 · Episode 1 · 9 min left'));
+    await pumpUntil(tester, find.text('Resume S1E1 · Supporter'));
+    await focusSeason(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await pumpUntil(tester, find.text('Resume from 2:00 · Supporter'));
+    await pumpUntil(tester, find.text('Resume S1E2 · Supporter'));
+    expect(find.text('S1E1 · Episode 1 · 9 min left'), findsOneWidget);
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV can reach later pages by remote after empty pages', (
+    tester,
+  ) async {
+    source.emptyFirstSeasonPage = true;
+    source.emptyFirstEpisodePage = true;
+    await showSeries(tester, tv: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    final seasons = tester.widget<FilledButton>(find.byKey(seasonsMore));
+    expect(seasons.focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    final more = find.byKey(const ValueKey('media.season:s2.loadMore'));
+    await pumpUntil(tester, more);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(more).focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await pumpUntil(tester, find.text('1 / 1'));
+    expect(more, findsNothing);
+    expect(source.episodePages, ['s2:1', 's2:2']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('series pages load only when requested and keep D-pad access', (
     tester,
@@ -229,6 +356,7 @@ class _PagedSource extends DemoSource {
   final episodePages = <String>[];
   bool emptyFirstSeasonPage = false;
   bool emptyFirstEpisodePage = false;
+  bool failNextPage = false;
   Completer<void>? gate;
   Completer<void>? started;
 
@@ -270,6 +398,10 @@ class _PagedSource extends DemoSource {
       );
     }
     episodePages.add('${parent!.id}:$page');
+    if (page == 2 && failNextPage) {
+      failNextPage = false;
+      throw StateError('Offline');
+    }
     if (parent.id == 's1' && page == 2 && gate != null) {
       started!.complete();
       await gate!.future;

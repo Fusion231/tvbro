@@ -96,7 +96,7 @@ class PlayerUiState(
     var title by mutableStateOf(title)
     var isLive by mutableStateOf(isLive)
 
-    /** Active source's display name, shown as a top-bar badge. */
+    /** Active source's display name, shown in stream info. */
     var sourceName by mutableStateOf(sourceName)
 
     /** True on Android TV (drives the clock badge, hidden on phones). */
@@ -264,18 +264,10 @@ class PlayerUiState(
             !quickList.open &&
             (zapBannerVisible || digitBuffer.isNotEmpty() || zapMessage != null)
 
-    /**
-     * Whether the bottom bar should draw the identity run.
-     *
-     * Only when it says something the top bar's title does not: a channel
-     * number, a half-typed number, or a transient note. A session that never
-     * zaps therefore renders byte-identically to before — nothing sets
-     * [channelNumber] until Dart pushes a banner, which it does only on a
-     * cursor move.
-     */
+    /** The header already carries the channel number and name. */
     val showsChannelIdentity: Boolean
         get() = isLive &&
-            (channelNumber != null || digitBuffer.isNotEmpty() || zapMessage != null)
+            (digitBuffer.isNotEmpty() || zapMessage != null || (zapPosition > 0 && zapTotal > 0))
 
     /** `12 · BBC One`, or just the name when the provider gave no number. */
     fun channelIdentityLabel(): String? {
@@ -293,6 +285,13 @@ class PlayerUiState(
     /** Series-only episode order supplied by Dart; ids are provider identities. */
     var episodes by mutableStateOf<List<EpisodeOption>>(emptyList())
     var currentEpisodeId by mutableStateOf<String?>(null)
+    var seriesTitle by mutableStateOf<String?>(null)
+    private val episodeLabel: String?
+        get() = if (isLive) null else episodes.getOrNull(currentEpisodeIndex)?.label
+    val headerTitle: String
+        get() = if (isLive) channelIdentityLabel() ?: title else episodeLabel?.let { seriesTitle ?: it } ?: title
+    val episodeSubtitle: String?
+        get() = if (seriesTitle == null) null else episodeLabel
     var episodesOpen by mutableStateOf(false)
     val currentEpisodeIndex: Int get() = episodes.indexOfFirst { it.id == currentEpisodeId }
     val hasEpisodes: Boolean get() = !isLive && currentEpisodeIndex >= 0

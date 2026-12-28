@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,7 @@ import '../sources/m3u_catalog.dart';
 import '../sources/m3u_source.dart';
 import 'epg_ingest.dart';
 import 'channel_library_spool.dart';
+import 'device_class.dart';
 import 'epg_models.dart';
 import 'import_progress.dart';
 import 'load_token.dart';
@@ -77,13 +79,15 @@ class EpgStreamWriteMetrics {
 /// Local SQLite cache of a source's categories, channels, and EPG, keyed by
 /// [Source.id], so launches are instant and search/guide work offline.
 class AppDatabase {
-  static int _searchRequestSequence = 0;
+  bool _jsonEachAvailable = true;
   // sqflite queues every operation on a handle behind its active transaction.
   // A separate WAL reader sees the last complete library throughout an import.
   final Database _reader;
   final Database _writer;
   final SecretLocatorVault _vault;
   final ProgrammeSearchIndex _programmeSearch;
+  final bool _pagedChannels;
+  final bool _channelExtraAsBytes;
 
   /// Installation-level access to local Favorites after an upgrade.
   final bool hasLegacyFavoritesAccess;
@@ -94,11 +98,14 @@ class AppDatabase {
     this._vault,
     this._programmeSearch,
     this.hasLegacyFavoritesAccess,
+    this._pagedChannels,
+    this._channelExtraAsBytes,
   );
 
   // Outside imports keep reads ordered behind short user writes (e.g. favorites).
   int _imports = 0;
   Database get _db => _imports == 0 ? _writer : _reader;
+  Directory get storageDirectory => File(_writer.path).parent;
 
   Future<void> _import(Future<void> Function(Transaction) write) async {
     _imports++;
@@ -136,7 +143,11 @@ class AppDatabase {
   /// branch in between over a schema that may already have the change, so each
   /// branch must be idempotent (`CREATE TABLE/INDEX IF NOT EXISTS`, the
   /// `_isDuplicateColumn` guard).
-  static const schemaVersion = 22;
+  static const schemaVersion = 23;
+
+  static const _channelOrderIndex =
+      'CREATE INDEX IF NOT EXISTS idx_channels_order '
+      'ON channels(source_id, number, name)';
 
   static Future<AppDatabase> open() async {
     // Desktop platforms use the FFI implementation; mobile uses the plugin.
@@ -163,6 +174,8 @@ class AppDatabase {
   @visibleForTesting
   static Future<AppDatabase> openAt(
     String path, {
+    DatabaseFactory? factory,
+    bool? androidChannelReads,
     ProgrammeSearchEngine? searchEngine,
   }) async {
     sqfliteFfiInit();
@@ -170,8 +183,9 @@ class AppDatabase {
     await vault.ensureKey();
     final app = await _openWithFactory(
       path,
-      databaseFactoryFfi,
+      factory ?? databaseFactoryFfi,
       vault,
+      androidChannelReads: androidChannelReads,
       searchEngine: searchEngine,
     );
     if (vault.generatedNewKey) await app._migrateLegacyCacheSecrets();
@@ -182,6 +196,7 @@ class AppDatabase {
     String path,
     DatabaseFactory factory,
     SecretLocatorVault vault, {
+    bool? androidChannelReads,
     ProgrammeSearchEngine? searchEngine,
   }) async {
     var rebuildSearch = false;
@@ -223,7 +238,7 @@ class AppDatabase {
         ''');
           await _createProgrammes(db);
           await _createMediaTables(db);
-          await _createCatalogOrderIndex(db);
+          await _createMediaIndexes(db);
           await _createCatalogSync(db);
           await _createFavorites(db);
           await _createLegacyFavoritesAccess(db);
@@ -232,9 +247,7 @@ class AppDatabase {
           await _createPlaybackCursors(db);
           await _createFavoritesOutbox(db);
           await _createEpgMappings(db);
-          await db.execute(
-            'CREATE INDEX idx_channels_source ON channels(source_id)',
-          );
+          await db.execute(_channelOrderIndex);
           await db.execute(
             'CREATE INDEX idx_channels_source_cat ON channels(source_id, category_id)',
           );
@@ -393,12 +406,15 @@ class AppDatabase {
           if (oldV < 20) {
             await _removeTmdbMetadata(db);
           }
-          if (oldV < 21) {
-            await _createCatalogOrderIndex(db);
+          if (oldV < 22) {
+            await db.execute('DROP INDEX IF EXISTS idx_channels_source');
+            await db.execute(_channelOrderIndex);
           }
           if (oldV < 22) {
             await _createLegacyFavoritesAccess(db, previousVersion: oldV);
           }
+          // Previously only databases upgraded from v3–6 had this index.
+          if (oldV < 23) await _createMediaIndexes(db);
         },
       ),
     );
@@ -414,6 +430,12 @@ class AppDatabase {
       columns: ['allowed'],
     );
     try {
+      final pagedChannels = androidChannelReads ?? Platform.isAndroid;
+      // SQLite casts text to bytes in the file's encoding.
+      final channelExtraAsBytes =
+          pagedChannels &&
+          (await db.rawQuery('PRAGMA encoding')).firstOrNull?['encoding'] ==
+              'UTF-8';
       final reader = path == inMemoryDatabasePath
           ? db
           : await factory.openDatabase(
@@ -426,6 +448,8 @@ class AppDatabase {
         vault,
         search,
         legacyFavoritesAccess.firstOrNull?['allowed'] == 1,
+        pagedChannels,
+        channelExtraAsBytes,
       );
     } catch (_) {
       await db.close();
@@ -541,12 +565,6 @@ class AppDatabase {
     await db.execute('PRAGMA synchronous = NORMAL');
     // 8 MB of page cache (negative = KiB) instead of sqlite's 2 MB default.
     await db.execute('PRAGMA cache_size = -8000');
-    // Deliberately NOT setting `temp_store = MEMORY`: `readChannels` sorts by
-    // `number, name` with no index to serve it, so a 250k-channel source would
-    // move an unbounded sorter into RAM on exactly the low-memory TV boxes
-    // that can least afford it. Pinning the `nowNext` "next" query on
-    // `idx_prog_lookup` already removed the one hot temp B-tree this would
-    // have helped.
   }
 
   Future<void> _migrateLegacyCacheSecrets() async {
@@ -773,8 +791,13 @@ class AppDatabase {
   // Keep the much larger episode tree out of the root browsing index.
   static const _catalogKinds = "kind IN ('movie', 'series')";
 
-  static Future<void> _createCatalogOrderIndex(Database db) async {
+  static Future<void> _createMediaIndexes(Database db) async {
     final columns = await db.rawQuery('PRAGMA table_info(media_items)');
+    if (columns.any((row) => row['name'] == 'parent_id')) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_media_items_parent ON media_items(source_id, kind, parent_id)',
+      );
+    }
     if (!columns.any((row) => row['name'] == 'display_order')) return;
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_media_catalog_order '
@@ -902,9 +925,6 @@ class AppDatabase {
     await add('ALTER TABLE media_items ADD COLUMN season_number INTEGER');
     await add('ALTER TABLE media_items ADD COLUMN episode_number INTEGER');
     await add('ALTER TABLE media_items ADD COLUMN provider_id TEXT');
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_media_items_parent ON media_items(source_id, kind, parent_id)',
-    );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_media_items_provider ON media_items(source_id, kind, provider_id)',
     );
@@ -1349,6 +1369,8 @@ class AppDatabase {
         columns: ['id', 'extra'],
         where: 'source_id = ?',
         whereArgs: [sourceId],
+        // INSERT OR IGNORE must keep the first imported alias on ID collisions.
+        orderBy: 'rowid',
       );
       for (final row in channelRows) {
         final oldId = row['id'] as String;
@@ -2136,33 +2158,129 @@ class AppDatabase {
         .toList();
   }
 
-  Future<List<Channel>> readChannels(String sourceId) async {
-    final rows = await _db.query(
-      'channels',
-      where: 'source_id = ?',
+  final _channelReads =
+      <(String, int?, {String? identity}), Future<List<Channel>>>{};
+
+  Future<(String, int?, {String? identity})> _channelVersion(
+    String sourceId,
+  ) async {
+    final row = (await _db.query(
+      'sources',
+      columns: ['synced_at', 'cache_identity'],
+      where: 'id = ?',
       whereArgs: [sourceId],
-      orderBy: 'number, name',
+    )).firstOrNull;
+    return (
+      sourceId,
+      row?['synced_at'] as int?,
+      identity: row?['cache_identity'] as String?,
     );
-    // Synchronous mapping, no crypto: the returned channels keep their locator
-    // SEALED in `extra['secretLocator']`. Decrypting 250k rows to play one of
-    // them was the dominant cost of a cached start; `revealChannel` opens the
-    // one model that is about to be played instead; see docs/development.md.
-    return [
-      for (final row in rows) _channelFromRow(row, _decodeExtra(row['extra'])),
-    ];
+  }
+
+  Future<List<Channel>> readChannels(String sourceId) async {
+    // An import can commit between two pages. Discard a
+    // superseded scan without locking the writer or waiting behind EPG imports.
+    var version = await _channelVersion(sourceId);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final key = version;
+      final channels = await _channelReads.putIfAbsent(
+        key,
+        () => _scanChannels(sourceId).whenComplete(() {
+          _channelReads.remove(key);
+        }),
+      );
+      version = await _channelVersion(sourceId);
+      if (key == version) return channels;
+      if (key.identity != version.identity) break;
+    }
+    throw const LoadCancelledException();
+  }
+
+  Future<List<Channel>> _scanChannels(String sourceId) async {
+    // Avoid round-tripping the largest field through a Java String.
+    final extra = _channelExtraAsBytes
+        ? 'CAST(extra AS BLOB) AS extra'
+        : 'extra';
+    final columns = 'id, name, number, logo, category_id, $extra, archive_days';
+    if (!_pagedChannels) {
+      final rows = await _db.rawQuery(
+        'SELECT $columns FROM channels WHERE source_id = ? ORDER BY number, name',
+        [sourceId],
+      );
+      return UnmodifiableListView([
+        for (final row in rows) _cachedChannel(row),
+      ]);
+    }
+
+    // NULL numbers sort first but cannot be used in a row-value comparison.
+    // The order index ends in rowid, breaking ties for identical numbers/names.
+    const pageSize = 1024;
+    final channels = <Channel>[];
+    for (final numbered in [false, true]) {
+      final filter = numbered ? 'number IS NOT NULL' : 'number IS NULL';
+      final order = numbered ? 'number, name, rowid' : 'name, rowid';
+      final parameters = numbered ? '?, ?, ?' : '?, ?';
+      Future<List<Map<String, Object?>>> page([Map<String, Object?>? last]) =>
+          _reader.rawQuery(
+            'SELECT rowid, $columns FROM channels WHERE source_id = ? '
+            'AND $filter '
+            '${last == null ? '' : 'AND ($order) > ($parameters) '}'
+            'ORDER BY $order LIMIT $pageSize',
+            [
+              sourceId,
+              if (last != null) ...[
+                if (numbered) last['number'],
+                last['name'],
+                last['rowid'],
+              ],
+            ],
+          );
+
+      var rows = await page();
+      while (rows.isNotEmpty) {
+        // Overlap one native read with decoding and drain it even on bad JSON.
+        final next = rows.length == pageSize ? page(rows.last) : null;
+        try {
+          for (final row in rows) {
+            channels.add(_cachedChannel(row));
+          }
+        } finally {
+          rows = next == null ? const [] : await next;
+        }
+      }
+    }
+    return UnmodifiableListView(channels);
+  }
+
+  static Channel _cachedChannel(Map<String, Object?> row) {
+    // Only revealChannel decrypts the locator of the selected channel.
+    final extra = _decodeExtra(row['extra']);
+    return _channelFromRow(
+      row,
+      extra.isEmpty ? const {} : UnmodifiableMapView(extra),
+    );
   }
 
   /// Indexed lookup for an inactive source, retaining the sealed locator just
   /// like a bulk channel read. Scheduled recording resolves only this row.
   Future<Channel?> readChannel(String sourceId, String channelId) async {
+    return (await readChannelsByIds(sourceId, [channelId])).firstOrNull;
+  }
+
+  Future<List<Channel>> readChannelsByIds(
+    String sourceId,
+    List<String> ids,
+  ) async {
+    if (ids.isEmpty) return const [];
+    final placeholders = List.filled(ids.length, '?').join(', ');
     final rows = await _db.query(
       'channels',
-      where: 'source_id = ? AND id = ?',
-      whereArgs: [sourceId, channelId],
-      limit: 1,
+      where: 'source_id = ? AND id IN ($placeholders)',
+      whereArgs: [sourceId, ...ids],
     );
-    if (rows.isEmpty) return null;
-    return _channelFromRow(rows.single, _decodeExtra(rows.single['extra']));
+    return [
+      for (final row in rows) _channelFromRow(row, _decodeExtra(row['extra'])),
+    ];
   }
 
   /// Every favorited live channel across *all* sources, each paired with the
@@ -2378,6 +2496,20 @@ class AppDatabase {
         .toList();
   }
 
+  // A single bounded read avoids holding a transaction while Home opens the library.
+  Future<List<MediaItem>> readMediaPreview(String sourceId, ContentKind kind) async {
+    final rows = await _db.query(
+      'media_items',
+      where: 'source_id = ? AND kind = ? AND $_catalogKinds',
+      whereArgs: [sourceId, kind.name],
+      orderBy: 'display_order, title',
+      limit: 64,
+    );
+    return [
+      for (final row in rows) _mediaItemFromRow(row, kind, _decodeExtra(row['extra'])),
+    ];
+  }
+
   Future<List<MediaItem>> readMediaItems(
     String sourceId,
     ContentKind kind, {
@@ -2419,6 +2551,41 @@ class AppDatabase {
     });
   }
 
+  Future<List<MediaItem>> readFavoriteMediaItems(
+    String sourceId,
+    ContentKind kind,
+  ) => _db.transaction((txn) async {
+    // Start with the small favorites set, then fetch full rows in bounded batches.
+    final rows = await txn.rawQuery(
+      'SELECT m.id FROM favorites f CROSS JOIN media_items m '
+      'ON m.source_id = f.source_id AND m.kind = f.kind AND m.id = f.item_id '
+      'WHERE f.source_id = ? AND f.kind = ? '
+      'ORDER BY m.display_order, m.title, m.rowid',
+      [sourceId, kind.name],
+    );
+    return _readOrderedMediaItems(
+      txn,
+      kind,
+      [for (final row in rows) row['id'] as String],
+      where: 'source_id = ? AND kind = ?',
+      whereArgs: [sourceId, kind.name],
+    );
+  });
+
+  Future<Map<String?, int>> mediaCategoryCounts(
+    String sourceId,
+    ContentKind kind,
+  ) async {
+    final rows = await _db.rawQuery(
+      'SELECT category_id, COUNT(*) AS n FROM media_items '
+      'WHERE source_id = ? AND kind = ? GROUP BY category_id',
+      [sourceId, kind.name],
+    );
+    return {
+      for (final row in rows) (row['category_id'] as String?): row['n'] as int,
+    };
+  }
+
   Future<int> countMediaItems(String sourceId, ContentKind kind) async {
     final rows = await _db.rawQuery(
       'SELECT COUNT(*) AS item_count FROM media_items '
@@ -2437,6 +2604,8 @@ class AppDatabase {
     String? categoryId,
     int? limit,
     int offset = 0,
+    String? afterId,
+    bool Function()? isCancelled,
   }) async {
     final normalized = query.trim().toLowerCase();
     if (normalized.isEmpty || limit == 0) return const [];
@@ -2451,10 +2620,27 @@ class AppDatabase {
     }
     return _db.transaction<List<MediaItem>>((txn) async {
       // Page through titles only, applying the offset to Unicode matches.
-      const chunk = 1024;
       final ids = <String>[];
       Map<String, Object?>? last;
+      // Resolve the anchor in this transaction. If a refresh removed it,
+      // resume by match count as before.
+      if (afterId != null) {
+        final anchor = await txn.query(
+          'media_items',
+          columns: ['display_order', 'title', 'rowid'],
+          where: '$where AND id = ?',
+          whereArgs: [...args, afterId],
+        );
+        last = anchor.firstOrNull;
+        if (last != null) offset = 0;
+      }
+      // Common terms can fill a page immediately. Widen only for sparse hits.
+      const batchSize = 1024;
+      var chunk = offset == 0 && limit != null
+          ? limit.clamp(1, batchSize)
+          : batchSize;
       while (limit == null || ids.length < limit) {
+        if (isCancelled?.call() == true) throw const LoadCancelledException();
         final titles = await txn.query(
           'media_items',
           columns: ['id', 'title', 'display_order', 'rowid'],
@@ -2472,6 +2658,7 @@ class AppDatabase {
           orderBy: 'display_order, title, rowid',
           limit: chunk,
         );
+        if (isCancelled?.call() == true) throw const LoadCancelledException();
         for (final row in titles) {
           if (!(row['title'] as String).toLowerCase().contains(normalized)) {
             continue;
@@ -2485,6 +2672,7 @@ class AppDatabase {
         }
         if (titles.length < chunk) break;
         last = titles.last;
+        chunk = batchSize;
       }
       return _readOrderedMediaItems(
         txn,
@@ -2523,24 +2711,67 @@ class AppDatabase {
     return items;
   }
 
+  /// Narrow to plausible versions before fetching full rows or decoding JSON.
+  Future<List<MediaItem>> readMovieCandidates(
+    String sourceId,
+    String title,
+  ) async {
+    // Use one bounded word so spacing changes and long provider titles
+    // cannot break the prefilter. SQLite LIKE only folds ASCII.
+    final word = title
+        .split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))
+        .reduce((a, b) => a.length >= b.length ? a : b);
+    if (word.isEmpty) return const [];
+    final pattern = StringBuffer('*');
+    for (final rune in word.runes.take(64)) {
+      final char = String.fromCharCode(rune);
+      final upper = char.toUpperCase();
+      pattern.write(char == upper ? char : '[$char$upper]');
+    }
+    pattern.write('*');
+    // Enrichment can replace both the display title and provider ID.
+    final rows = await _db.query(
+      'media_items',
+      columns: ['id'],
+      where: "source_id = ? AND kind = 'movie' AND $_catalogKinds "
+          "AND (title GLOB ? OR extra GLOB ?)",
+      whereArgs: [sourceId, pattern.toString(), '*"providerTitle":$pattern'],
+      orderBy: 'display_order, title, rowid',
+    );
+    return _readOrderedMediaItems(
+      _db,
+      ContentKind.movie,
+      [for (final row in rows) row['id'] as String],
+      where: "source_id = ? AND kind = 'movie'",
+      whereArgs: [sourceId],
+    );
+  }
+
   /// Episodes whose cached season belongs to this series, in provider order.
   /// Reads only local catalog rows and keeps playback locators sealed.
   Future<List<MediaItem>> readCachedSeriesEpisodes(
     String sourceId,
-    String seriesId,
-  ) async {
+    String seriesId, {
+    bool onlyIfStarted = false,
+  }) async {
+    // CROSS JOIN keeps SQLite on the selected seasons before looking up episodes.
     // Do not hold a catalog transaction across chunk reads: this optional
     // summary must leave playback checkpoints free to write between chunks.
     final rows = await _db.rawQuery(
-      'SELECT episode.id FROM media_items episode '
-      'JOIN media_items season ON season.source_id = episode.source_id '
+      'SELECT episode.id, p.item_id FROM media_items season '
+      'CROSS JOIN media_items episode ON season.source_id = episode.source_id '
       'AND season.kind = ? AND season.id = episode.parent_id '
+      'LEFT JOIN playback_positions p ON p.source_id = episode.source_id '
+      'AND p.kind = episode.kind AND p.item_id = episode.id '
       'WHERE episode.source_id = ? AND episode.kind = ? '
       'AND season.parent_id = ? '
       'ORDER BY season.display_order, season.title, '
       'episode.display_order, episode.title',
       [ContentKind.season.name, sourceId, ContentKind.episode.name, seriesId],
     );
+    if (onlyIfStarted && !rows.any((row) => row['item_id'] != null)) {
+      return const [];
+    }
     return _readOrderedMediaItems(
       _db,
       ContentKind.episode,
@@ -2798,7 +3029,7 @@ class AppDatabase {
         loadedPages = 1;
         totalPages = 1;
       }
-      final batchSize = Platform.isAndroid ? 100 : 500;
+      final batchSize = _mediaBatchSize;
       var batch = txn.batch();
       Future<void> flushBatch() async {
         await batch.commit(noResult: true);
@@ -2816,15 +3047,21 @@ class AppDatabase {
           if (batch.length == batchSize) await flushBatch();
         }
       }
+      // Reuse the catalog index. Ties and undated titles retain provider order.
+      final newestFirst =
+          completeCatalog &&
+          isTelevision &&
+          (kind == ContentKind.movie || kind == ContentKind.series);
       for (var i = 0; i < items.length; i++) {
         final item = items[i];
+        final added = newestFirst ? item.addedSeconds : null;
         final row = _retainMediaDetails(
           _mediaItemRow(
             sourceId,
             kind,
             item,
             parentId: parentId,
-            displayOrder: i,
+            displayOrder: added == null ? i : i - added * items.length,
             protectedExtra: protectedExtras[i],
           ),
           previousDetails[item.id],
@@ -2894,7 +3131,6 @@ class AppDatabase {
         );
       }
       if (seriesChildren != null) {
-        var childBatch = txn.batch();
         final episodeIds = <String>{};
         final parentIds = seriesChildren.keys.toList()..sort();
         for (final childParentId in parentIds) {
@@ -2916,13 +3152,10 @@ class AppDatabase {
             if (childKind == ContentKind.episode && !episodeIds.add(item.id)) {
               row['id'] = '${item.id}:$childParentId';
             }
-            childBatch.insert('media_items', row);
-            if (childBatch.length >= 500) {
-              await childBatch.commit(noResult: true);
-              childBatch = txn.batch();
-            }
+            batch.insert('media_items', row);
+            if (batch.length == batchSize) await flushBatch();
           }
-          childBatch.insert('media_page_state', {
+          batch.insert('media_page_state', {
             'source_id': sourceId,
             'kind': childKind.name,
             'parent_id': childParentId,
@@ -2931,8 +3164,9 @@ class AppDatabase {
             'loaded_pages': 1,
             'total_pages': 1,
           });
+          if (batch.length == batchSize) await flushBatch();
         }
-        if (childBatch.length > 0) await childBatch.commit(noResult: true);
+        if (batch.length > 0) await batch.commit(noResult: true);
       }
       if (hadCache && token?.isCancelled == true) {
         throw const LoadCancelledException();
@@ -2999,6 +3233,8 @@ class AppDatabase {
     return itemRows.isNotEmpty;
   }
 
+  static final _mediaBatchSize = Platform.isAndroid ? 100 : 500;
+
   Future<void> appendMediaItems(
     String sourceId,
     ContentKind kind,
@@ -3042,7 +3278,7 @@ class AppDatabase {
         parentId,
       );
 
-      final batch = txn.batch();
+      var batch = txn.batch();
       for (var i = 0; i < items.length; i++) {
         final item = items[i];
         batch.insert(
@@ -3057,6 +3293,11 @@ class AppDatabase {
           ),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        // Reserve room for the two sync markers in the final batch.
+        if (batch.length == _mediaBatchSize - 2) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+        }
       }
       batch.insert('media_sync', {
         'source_id': sourceId,
@@ -3486,9 +3727,13 @@ class AppDatabase {
         ),
       );
 
-  static Map<String, dynamic> _decodeExtra(Object? raw) => raw == null
-      ? const {}
-      : (jsonDecode(raw as String) as Map).cast<String, dynamic>();
+  static final _utf8Json = utf8.decoder.fuse(json.decoder);
+
+  static Map<String, dynamic> _decodeExtra(Object? raw) {
+    if (raw == null) return const {};
+    if (raw is List<int>) return _utf8Json.convert(raw) as Map<String, dynamic>;
+    return (jsonDecode(raw as String) as Map).cast<String, dynamic>();
+  }
 
   /// Builds the model from [r] with an already-decoded [extra], so callers
   /// that need to transform `extra` (decrypt/reveal) do it before construction
@@ -4179,99 +4424,76 @@ class AppDatabase {
     if (words.isEmpty || limit <= 0 || allowedChannelIds?.isEmpty == true) {
       return const [];
     }
-    final maximum = limit.clamp(1, 500);
     final allowed = allowedChannelIds?.toList(growable: false);
-    Future<List<ProgrammeSearchResult>> execute(
-      DatabaseExecutor connection,
-    ) async {
-      int? request;
-      var filterReady = false;
-      try {
-        if (allowed != null && allowed.length > 400) {
-          request = _searchRequestSequence++;
-          await connection.execute(
-            'CREATE TEMP TABLE IF NOT EXISTS programme_search_allowed ('
-            'request_id INTEGER NOT NULL, channel_id TEXT NOT NULL, '
-            'PRIMARY KEY (request_id, channel_id)) WITHOUT ROWID',
-          );
-          filterReady = true;
-          for (var start = 0; start < allowed.length; start += 500) {
-            final batch = connection.batch();
-            final end = (start + 500).clamp(0, allowed.length);
-            // Retain the native batch bound while reducing SQL statements.
-            // Two parameters per row stay below SQLite's 999-variable floor.
-            for (var offset = start; offset < end; offset += 400) {
-              final chunk = allowed.sublist(offset, (offset + 400).clamp(0, end));
-              batch.rawInsert(
-                'INSERT INTO programme_search_allowed (request_id, channel_id) '
-                'VALUES ${List.filled(chunk.length, '(?,?)').join(',')}',
-                [for (final id in chunk) ...[request, id]],
-              );
-            }
-            await batch.commit(noResult: true);
-          }
-        }
-        final args = <Object?>[];
-        final predicates = <String>[_programmeSearch.predicate(words, args)];
-        if (request != null) {
-          predicates.add(
-            'p.channel_id IN (SELECT channel_id FROM programme_search_allowed '
-            'WHERE request_id = ?)',
-          );
-          args.add(request);
-        } else if (allowed != null) {
+    // Older JSON1 builds truncate values at NUL. Never widen channel access.
+    final useJson =
+        allowed != null &&
+        allowed.length > 900 &&
+        _jsonEachAvailable &&
+        !allowed.any((id) => id.contains('\u0000'));
+    Future<List<Map<String, Object?>>> search(bool json) {
+      final args = <Object?>[];
+      final predicates = <String>[_programmeSearch.predicate(words, args)];
+      if (allowed != null) {
+        if (allowed.length <= 900) {
           predicates.add(
             'p.channel_id IN (${List.filled(allowed.length, '?').join(',')})',
           );
           args.addAll(allowed);
-        }
-        if (sourceId != null) {
-          predicates.add('p.source_id = ?');
-          args.add(sourceId);
-        }
-        if (from != null) {
-          predicates.add('p.stop > ?');
-          args.add(from.millisecondsSinceEpoch);
-        }
-        if (to != null) {
-          predicates.add('p.start < ?');
-          args.add(to.millisecondsSinceEpoch);
-        }
-        args.add(maximum);
-        final rows = await connection.rawQuery(
-          'SELECT p.rowid AS programme_rowid, p.source_id, p.channel_id, '
-          'p.start, p.stop, p.title, p.description, s.name AS source_name, '
-          'c.id, c.name, c.number, c.logo, c.category_id, c.archive_days, c.extra '
-          'FROM programmes p JOIN channels c '
-          'ON c.source_id = p.source_id AND c.id = p.channel_id '
-          'JOIN sources s ON s.id = p.source_id '
-          'WHERE ${predicates.join(' AND ')} '
-          'ORDER BY p.start, p.rowid LIMIT ?',
-          args,
-        );
-        return [
-          for (final row in rows)
-            ProgrammeSearchResult(
-              sourceId: row['source_id'] as String,
-              sourceName: row['source_name'] as String,
-              channel: _channelFromRow(row, _decodeExtra(row['extra'])),
-              programme: _rowToProgramme(row),
-            ),
-        ];
-      } finally {
-        if (filterReady) {
-          await connection.delete(
-            'programme_search_allowed',
-            where: 'request_id = ?',
-            whereArgs: [request],
+        } else if (json) {
+          predicates.add('p.channel_id IN (SELECT value FROM json_each(?))');
+          args.add(jsonEncode(allowed));
+        } else {
+          predicates.add(
+            ProgrammeSearchIndex.packedChannelFilter(allowed, args),
           );
         }
       }
+      if (sourceId != null) {
+        predicates.add('p.source_id = ?');
+        args.add(sourceId);
+      }
+      if (from != null) {
+        predicates.add('p.stop > ?');
+        args.add(from.millisecondsSinceEpoch);
+      }
+      if (to != null) {
+        predicates.add('p.start < ?');
+        args.add(to.millisecondsSinceEpoch);
+      }
+      args.add(limit.clamp(1, 500));
+      return _reader.rawQuery(
+        'SELECT p.rowid AS programme_rowid, p.source_id, p.channel_id, '
+        'p.start, p.stop, p.title, p.description, s.name AS source_name, '
+        'c.id, c.name, c.number, c.logo, c.category_id, c.archive_days, c.extra '
+        'FROM programmes p JOIN channels c '
+        'ON c.source_id = p.source_id AND c.id = p.channel_id '
+        'JOIN sources s ON s.id = p.source_id '
+        'WHERE ${predicates.join(' AND ')} '
+        'ORDER BY p.start, p.rowid LIMIT ?',
+        args,
+      );
     }
 
-    return allowed != null && allowed.length > 400
-        ? _writer.transaction(execute)
-        : execute(_db);
+    // Some Android SQLite builds lack JSON1. Keep the entire query on the
+    // WAL reader, including its allowlist, even on those devices.
+    late final List<Map<String, Object?>> rows;
+    try {
+      rows = await search(useJson);
+    } on DatabaseException catch (error) {
+      if (!useJson || !error.isNoSuchTableError('json_each')) rethrow;
+      _jsonEachAvailable = false;
+      rows = await search(false);
+    }
+    return [
+      for (final row in rows)
+        ProgrammeSearchResult(
+          sourceId: row['source_id'] as String,
+          sourceName: row['source_name'] as String,
+          channel: _channelFromRow(row, _decodeExtra(row['extra'])),
+          programme: _rowToProgramme(row),
+        ),
+    ];
   }
 
   /// Replaces every cached programme for [sourceId] with [programmes] and

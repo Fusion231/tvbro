@@ -2,7 +2,26 @@ import 'dart:io';
 
 import '../sources/source.dart';
 import 'net.dart';
-import 'provider_request_gate.dart';
+
+final _privateTitle = RegExp(
+  r'://|//|[\r\n]|\b(?:user(?:name)?|pass(?:word)?|token|access_token|auth|api_key|mac)\s*[:=]|/(?:live|series|movie|timeshift)/\S+/',
+  caseSensitive: false,
+);
+
+final _polishReleaseSuffix = RegExp(
+  r'(?:\s+(?:lektor|dubbing|napisy)\s+(?:pl|kino)|'
+  r'\s*[\[(](?:lektor|dubbing|napisy)(?:\s+pl)?[\])]|'
+  r'(?<=[)\]])\s+(?:polski(?:\s+kino)?|lektor|dubbing|napisy))+$',
+  caseSensitive: false,
+);
+
+String stripPolishReleaseTag(String title) =>
+    title.trim().replaceFirst(_polishReleaseSuffix, '');
+
+bool safeMetadataTitle(String title) =>
+    title.trim().isNotEmpty &&
+    title.length <= 180 &&
+    !_privateTitle.hasMatch(title);
 
 Future<({int status, List<int> bytes})> readMetadataResponse(
   Uri uri,

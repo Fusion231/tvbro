@@ -154,11 +154,18 @@ void main() {
       ),
     );
     await tester.tap(find.byKey(const ValueKey('home-movie')));
-    await pumpUntil(tester, find.text('More info'));
-    final opener = tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, 'More info'),
-    );
-    final previousFocus = opener.focusNode!;
+    final opener = isTelevision
+        ? find.descendant(
+            of: find.byWidgetPredicate(
+              (widget) => widget is MediaGridTile && widget.resumeEntry == null,
+            ),
+            matching: find.byType(FocusableActionDetector),
+          )
+        : find.widgetWithText(OutlinedButton, 'More info');
+    await pumpUntil(tester, opener);
+    final previousFocus = isTelevision
+        ? tester.widget<FocusableActionDetector>(opener.first).focusNode!
+        : tester.widget<OutlinedButton>(opener).focusNode!;
     previousFocus.requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -202,7 +209,7 @@ void main() {
         ModalRoute.of(tester.element(find.byType(MediaDetailsSheet))),
         isA<DialogRoute<void>>(),
       );
-      expect(find.text('Resume from 12:34'), findsOneWidget);
+      expect(find.text('Resume from 12:34 · Supporter'), findsOneWidget);
       expect(
         focusRouteKey(FocusManager.instance.primaryFocus),
         'media.details.play',
@@ -254,7 +261,9 @@ void main() {
     }
   });
 
-  testWidgets('TV shows the centered information panel from the mockup', (tester) async {
+  testWidgets('TV fills the screen and shows the remaining movie time', (
+    tester,
+  ) async {
     if (!mediaKitAvailable) {
       markTestSkipped('libmpv not available');
       return;
@@ -263,17 +272,49 @@ void main() {
     addTearDown(() => debugIsTelevision = false);
     try {
       await openFromBrowser(tester, const Size(1280, 720));
-      final route = ModalRoute.of(tester.element(find.byType(MediaDetailsSheet)))!;
+      final route = ModalRoute.of(
+        tester.element(find.byType(MediaDetailsSheet)),
+      )!;
       expect(route.transitionDuration, Duration.zero);
       expect(route.reverseTransitionDuration, Duration.zero);
-      final panel = tester.getRect(find.byKey(const ValueKey('media.details.panel')));
+      final sheet = find.byType(MediaDetailsSheet);
+      final panel = tester.getRect(
+        find.byKey(const ValueKey('media.details.fullscreen')),
+      );
       final blur = find.byKey(const ValueKey('media.details.backdropBlur'));
-      expect(tester.widget<ImageFiltered>(blur).enabled, isTrue);
+      expect(tester.widget<ImageFiltered>(blur).enabled, isFalse);
       expect(find.byType(BackdropFilter), findsNothing);
-      expect(panel.center, const Offset(640, 360));
-      expect(panel.width, inInclusiveRange(1190, 1235));
-      expect(panel.height, inInclusiveRange(690, 705));
-      expect(find.byKey(const ValueKey('media.details.fullscreen')), findsNothing);
+      expect(panel, const Rect.fromLTWH(0, 0, 1280, 720));
+      expect(
+        find.descendant(of: sheet, matching: find.text('MOVIE')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('8.2')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.textContaining('Ends at ')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('1 hr 29 min left')),
+        findsOneWidget,
+      );
+      final bar = find.descendant(
+        of: sheet,
+        matching: find.byType(LinearProgressIndicator),
+      );
+      expect(
+        tester.widget<LinearProgressIndicator>(bar).value,
+        closeTo(754 / 6120, 0.001),
+      );
+      expect(
+        tester.getRect(bar).bottom,
+        lessThan(
+          tester.getRect(find.byKey(const ValueKey('media.details.play'))).top,
+        ),
+      );
       await tester.tap(find.byTooltip('Close details'));
       await finishMotion(tester);
       expect(find.byType(MediaDetailsSheet), findsNothing);
@@ -338,7 +379,7 @@ void main() {
       expect(find.text('In favorites'), findsOneWidget);
       expect(actions, ['favorite']);
 
-      await tester.tap(find.text('Resume from 12:34'));
+      await tester.tap(find.text('Resume from 12:34 · Supporter'));
       await finishMotion(tester);
       expect(actions, ['favorite', 'resume']);
       expect(find.byType(MediaDetailsSheet), findsNothing);

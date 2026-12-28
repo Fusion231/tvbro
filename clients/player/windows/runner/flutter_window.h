@@ -70,6 +70,7 @@ private:
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       native_hdr_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> device_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> vod_channel_;
 
   // Native child HWND used by mpv for Windows HDR playback.
   HWND native_video_surface_ = nullptr;

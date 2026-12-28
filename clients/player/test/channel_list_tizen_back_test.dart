@@ -16,6 +16,8 @@ import 'package:iptvs/sources/source_config.dart';
 import 'package:iptvs/widgets/routed_focus_node.dart';
 import 'package:iptvs/widgets/tv_text_field.dart';
 
+import 'support/favorites_access.dart';
+
 void main() {
   late Directory tempDir;
   late AppDatabase db;
@@ -70,6 +72,7 @@ void main() {
             repo: repo,
             config: config,
             store: SourceStore(),
+            supporterAccess: FavoritesAccess(),
           ),
         ),
       );

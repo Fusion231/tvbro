@@ -33,7 +33,8 @@ import 'zap_quick_list.dart';
 /// difference between zapping and a token storm. The banner updates
 /// immediately on every press regardless; only playback waits.
 const Duration kZapSettleDelay = Duration(milliseconds: 600);
-const Duration _directZapSettleDelay = Duration(milliseconds: 350);
+const Duration _directZapSettleDelay = Duration(milliseconds: 200);
+const Duration _directScanSettleDelay = Duration(milliseconds: 350);
 
 /// How long a transient banner note ("No channel 123", a failed zap) stays up.
 const Duration kZapMessageDuration = Duration(milliseconds: 1500);
@@ -303,6 +304,9 @@ class LiveZapController extends ChangeNotifier {
   bool _settling = false;
   bool _settleRunning = false;
   bool _resettleWanted = false;
+  // A newer selection can still be debouncing after its predecessor stopped A.
+  bool _stoppedForZap = false;
+  bool get _newerMove => _settleTimer.pending || _resettleWanted;
 
   /// Single-flight across the zap settle, the reconnect watchdog's re-resolve
   /// and "Go to live" — the Dart mirror of Kotlin's `ResolveGate`, for the
@@ -354,6 +358,9 @@ class LiveZapController extends ChangeNotifier {
   /// the caller must not resume a preview onto the launch channel on return.
   int get zapCount => _zapCount;
   bool get zapped => _zapCount > 0;
+
+  // Only the closing native player can confirm that the adopted engine survived.
+  ({StreamInfo stream, Object owner})? returnedNativePreview;
 
   String get digitBuffer => _digitBuffer;
   String? get message => _message;
@@ -1122,7 +1129,7 @@ class LiveZapController extends ChangeNotifier {
   /// Returns null when a zap owns the round trip, which the caller already
   /// treats as "keep the locator we have" (`_freshLiveStream`).
   Future<StreamInfo?> resolveCurrent() async {
-    if (_settleRunning) return null;
+    if (_settling) return null;
     final token = _gate.begin();
     if (token == null) return null;
     try {
@@ -1150,7 +1157,10 @@ class LiveZapController extends ChangeNotifier {
       final delay =
           _settleDelay ??
           switch (_entries[target].config.kind) {
-            SourceKind.m3u || SourceKind.xtream => _directZapSettleDelay,
+            SourceKind.m3u || SourceKind.xtream =>
+              _settleTimer.pending || _settleRunning
+                  ? _directScanSettleDelay
+                  : _directZapSettleDelay,
             _ => kZapSettleDelay,
           };
       _settleTimer.schedule(delay, () => unawaited(_settle()));
@@ -1172,7 +1182,7 @@ class LiveZapController extends ChangeNotifier {
       do {
         _resettleWanted = false;
         final target = _index;
-        if (target == _playingIndex) break;
+        if (target == _playingIndex && !_stoppedForZap) break;
         // The list this index belongs to, captured with it: the quick list
         // can re-range the session while a settle is in flight, and `target`
         // then means a different row (or none) in the new range.
@@ -1200,12 +1210,15 @@ class LiveZapController extends ChangeNotifier {
           // Stop first: the old stream holds the account's one connection, and
           // a single-connection portal refuses the new create_link while it
           // does.
-          await onStopCurrent?.call();
+          if (!_stoppedForZap) {
+            await onStopCurrent?.call();
+            _stoppedForZap = true;
+          }
         } catch (error) {
           failure = error;
           stopFailed = true;
         }
-        if (!stopFailed) {
+        if (!stopFailed && !_disposed && !_newerMove) {
           try {
             stream = await catalog.resolve(entry);
           } catch (error) {
@@ -1217,6 +1230,7 @@ class LiveZapController extends ChangeNotifier {
           continue;
         }
         if (_disposed) return;
+        if (_newerMove) continue;
         if (stopFailed) {
           // A native surface can refuse a stop while PiP owns its item. The
           // existing stream is still active in that case, so do not resolve
@@ -1228,6 +1242,20 @@ class LiveZapController extends ChangeNotifier {
         if (stream == null) {
           catalog.log('zap failed channel=${entry.name} id=${entry.channelId}');
           await _revertFailedZap(entry, failure);
+          continue;
+        }
+        _stoppedForZap = false;
+        if (entry == _playingEntry) {
+          // The cursor came back to the stopped channel, not a new history row.
+          try {
+            await onPlay?.call(stream, entry);
+          } catch (_) {
+            if (!_disposed && !_newerMove) {
+              _showMessage(
+                tr("Couldn't play {channel}", {'channel': entry.name}),
+              );
+            }
+          }
           continue;
         }
         final previousEntry = _playingEntry;
@@ -1247,7 +1275,6 @@ class LiveZapController extends ChangeNotifier {
             : _indexOfEntry(entry);
         _playingEntry = entry;
         _zapCount++;
-        onChannelChanged?.call(entry);
         try {
           await onPlay?.call(stream, entry);
         } catch (error) {
@@ -1261,11 +1288,16 @@ class LiveZapController extends ChangeNotifier {
             attemptedIndex: target,
             error: error,
           );
+          continue;
         }
-      } while (_resettleWanted && !_disposed);
+        if (!_disposed && !_newerMove) onChannelChanged?.call(entry);
+      } while (_resettleWanted && !_settleTimer.pending && !_disposed);
     } finally {
       _settleRunning = false;
-      _setSettling(false);
+      // Only a pending successor inherits the stopped transport. Once the
+      // watchdog is free to reconnect, the next zap must stop it again.
+      if (!_settleTimer.pending) _stoppedForZap = false;
+      _setSettling(_stoppedForZap);
     }
   }
 
@@ -1276,7 +1308,8 @@ class LiveZapController extends ChangeNotifier {
     _showMessage(tr("Couldn't play {channel}", {'channel': attempted.name}));
     try {
       final restored = await catalog.resolve(playing);
-      if (_disposed) return;
+      if (_disposed || _newerMove) return;
+      _stoppedForZap = false;
       await onPlay?.call(restored, playing);
     } catch (_) {
       // Nothing left to try: the surface keeps its own error/reconnect
@@ -1299,8 +1332,7 @@ class LiveZapController extends ChangeNotifier {
         !identical(_entries, attemptedRange.entries) ||
         _rangeCatId != attemptedRange.categoryId ||
         _rangeCatLabel != attemptedRange.label ||
-        _settleTimer.pending ||
-        _resettleWanted;
+        _newerMove;
     catalog.log(
       'zap apply failed channel=${attempted.name} '
       'type=${error.runtimeType} error=${redactText('$error')}',
@@ -1322,13 +1354,17 @@ class LiveZapController extends ChangeNotifier {
     _zapCount = _zapCount > 0 ? _zapCount - 1 : 0;
     _previousEntry = previousPreviousEntry;
     _previousRange = previousPreviousRange;
-    onChannelChanged?.call(previous);
-    _showMessage(tr("Couldn't play {channel}", {'channel': attempted.name}));
+    if (_disposed) return;
+    if (!_newerMove) {
+      _showMessage(tr("Couldn't play {channel}", {'channel': attempted.name}));
+    }
     try {
       // An apply callback may fail after it has already opened the destination
       // stream. Stop it before resolving the restored channel so single-
       // connection providers never see both locators active at once.
       await onStopCurrent?.call();
+      _stoppedForZap = true;
+      if (_disposed || _newerMove) return;
     } catch (stopError) {
       catalog.log(
         'zap restore stop failed channel=${previous.name} '
@@ -1338,7 +1374,8 @@ class LiveZapController extends ChangeNotifier {
     }
     try {
       final restored = await catalog.resolve(previous);
-      if (_disposed) return;
+      if (_disposed || _newerMove) return;
+      _stoppedForZap = false;
       await onPlay?.call(restored, previous);
     } catch (restoreError) {
       catalog.log(

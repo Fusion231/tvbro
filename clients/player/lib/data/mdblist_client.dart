@@ -38,12 +38,63 @@ class MdblistClient implements MetadataProvider {
     final uri = Uri.parse(
       '$_base/${id.provider}/$mediaType/${Uri.encodeComponent(id.value)}/',
     ).replace(queryParameters: {'apikey': apiKey});
-    final data = await _get(uri);
+    final data = await _request(uri);
     if (data is! Map) return null;
+    return _metadata(data, id.value);
+  }
+
+  bool matchesCache(MediaItem item, ExternalMetadata cached) {
+    final id = _providerId(item, batch: true);
+    final lookup = cached.payload['batch_lookup'];
+    return lookup == null || (id != null && lookup == '${id.provider}:${id.value}');
+  }
+
+  Future<Map<String, ExternalMetadata?>> previewBatch(List<MediaItem> items) async {
+    final groups = <String, Map<String, String>>{};
+    for (final item in items) {
+      if ((item.rating ?? 0) > 0) continue;
+      final id = _providerId(item, batch: true);
+      if (id == null) continue;
+      final valid = id.provider == 'imdb'
+          ? RegExp(r'^tt[0-9]{7,12}$')
+          : RegExp(r'^[1-9][0-9]{0,9}$');
+      if (valid.hasMatch(id.value)) {
+        groups.putIfAbsent(id.provider, () => {})[item.id] = id.value;
+      }
+    }
+    final results = <String, ExternalMetadata?>{};
+    final type = items.first.kind == ContentKind.series ? 'show' : 'movie';
+    for (final group in groups.entries) {
+      final ids = group.value.values.toSet();
+      if (ids.length < 2) continue;
+      final provider = group.key;
+      final uri = Uri.parse('$_base/$provider/$type/').replace(queryParameters: {'apikey': apiKey});
+      final data = await _request(uri, ids: [
+        for (final id in ids) provider == 'imdb' ? id : int.parse(id),
+      ]);
+      if (data is! List) continue;
+      final rows = <String, Map>{};
+      for (final row in data.whereType<Map>()) {
+        final keys = row['ids'];
+        final id = (keys is Map ? keys[provider] : null) ?? row['${provider}_id'] ?? row[provider];
+        if (ids.contains('$id')) rows['$id'] = row;
+      }
+      for (final entry in group.value.entries) {
+        final row = rows[entry.value];
+        final result = row == null ? null : _metadata({
+          ...row, 'batch_lookup': '$provider:${entry.value}',
+        }, entry.value);
+        results[entry.key] = result?.rating == null ? null : result;
+      }
+    }
+    return results;
+  }
+
+  ExternalMetadata _metadata(Map data, String fallbackId) {
     final map = Map<String, dynamic>.from(data);
     return ExternalMetadata(
       provider: providerKey,
-      providerKey: _firstString(map, ['id', 'imdb_id', 'title']) ?? id.value,
+      providerKey: _firstString(map, ['id', 'imdb_id', 'title']) ?? fallbackId,
       rating: _rating(map),
       payload: map,
       refreshedAt: DateTime.now(),
@@ -62,10 +113,14 @@ class MdblistClient implements MetadataProvider {
     MediaItem episode,
   ) async => null;
 
-  Future<dynamic> _get(Uri uri) async {
+  Future<dynamic> _request(Uri uri, {List<Object>? ids}) async {
     final operation = HttpOperation(kMetadataJsonWorkload);
     final result = await readMetadataResponse(uri, operation, () async {
-      final request = await operation.wait(_http.getUrl(uri));
+      final request = await operation.wait(ids == null ? _http.getUrl(uri) : _http.postUrl(uri));
+      if (ids != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode({'ids': ids}));
+      }
       return operation.wait(request.close());
     });
     if (result.status != 200) {
@@ -74,7 +129,7 @@ class MdblistClient implements MetadataProvider {
     return jsonDecode(utf8.decode(result.bytes, allowMalformed: true));
   }
 
-  ({String provider, String value})? _providerId(MediaItem item) {
+  ({String provider, String value})? _providerId(MediaItem item, {bool batch = false}) {
     final imdb = _firstString(item.extra, ['imdb_id', 'imdbId']);
     if (imdb != null) return (provider: 'imdb', value: imdb);
     final metadata = item.extra['metadata'];
@@ -93,6 +148,11 @@ class MdblistClient implements MetadataProvider {
         }
       }
     }
+    final tmdb = _firstString(item.extra, ['tmdb_id', 'tmdbId']);
+    if (tmdb != null && RegExp(r'^[1-9][0-9]{0,9}$').hasMatch(tmdb)) {
+      return (provider: 'tmdb', value: tmdb);
+    }
+    if (batch) return null;
     final direct = item.providerId;
     if (direct != null && RegExp(r'^\d+$').hasMatch(direct)) {
       return (provider: 'tmdb', value: direct);

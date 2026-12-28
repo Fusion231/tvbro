@@ -33,6 +33,7 @@ import 'package:flutter/foundation.dart'
         defaultTargetPlatform,
         TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -209,6 +210,48 @@ void main() {
   // "Channel groups" is the category sidebar's header — it exists only in the wide
   // two-pane layout, alongside the preview panel.
   final sidebar = find.text('Channel groups');
+
+  testWidgets('a TV cursor step paints both channel rows immediately', (
+    tester,
+  ) async {
+    final previous = isTelevision;
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = previous);
+    await asAndroid(() async {
+      await pumpLiveTab(tester, size: const Size(1280, 720));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final rows = [
+        for (final index in [1, 2])
+          tester
+              .element(find.text('Channel $index'))
+              .findAncestorRenderObjectOfType<RenderRepaintBoundary>()!,
+      ];
+      List<int> paints() => [
+        for (final row in rows)
+          row.debugAsymmetricPaintCount + row.debugSymmetricPaintCount,
+      ];
+      for (final row in rows) {
+        row.debugResetMetrics();
+      }
+      final titles = [
+        for (final index in [1, 2]) tester.element(find.text('Channel $index')),
+      ];
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      final first = paints();
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      expect(first, [1, 1]);
+      expect(paints(), first);
+      for (final title in titles) {
+        expect(
+          title.mounted,
+          isTrue,
+          reason: 'Moving the ring must not remount the row',
+        );
+      }
+    });
+  });
 
   testWidgets('an empty TV preview shows guide import progress', (tester) async {
     await pumpLiveTab(
@@ -476,6 +519,13 @@ void main() {
           ),
         ),
       );
+      if (television) {
+        expect(sidebar, findsOneWidget);
+        expect(tester.getRect(find.byKey(headerKey)).right, lessThanOrEqualTo(size.width));
+        final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+        tab.focus.focusCategories();
+        await tester.pumpAndSettle();
+      }
       final rail = tester.getRect(
         find.byKey(const ValueKey('live.categoryPane')),
       );
@@ -512,6 +562,9 @@ void main() {
             guideBuilder: () =>
                 const SizedBox.expand(key: ValueKey('test.guide')),
           );
+          final tab = tester.widget<LiveTabView>(find.byType(LiveTabView));
+          tab.focus.focusCategories();
+          await tester.pumpAndSettle();
           final rail = tester.getRect(
             find.byKey(const ValueKey('live.categoryPane')),
           );

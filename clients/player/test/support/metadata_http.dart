@@ -30,9 +30,9 @@ class MetadataHttp extends Fake implements HttpClient {
 
   @override
   Future<HttpClientRequest> postUrl(Uri url) async => _Request(
-    const MetadataReply({
-      'data': {'token': 'fixture-token'},
-    }),
+    url.host == 'api.mdblist.com'
+        ? respond(url)
+        : const MetadataReply({'data': {'token': 'fixture-token'}}),
     MetadataHeaders(),
     onWrite: (body) => loginBodies.add('$body'),
   );

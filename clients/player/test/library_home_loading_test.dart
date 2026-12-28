@@ -12,6 +12,7 @@ import 'package:iptvs/data/device_class.dart';
 import 'package:iptvs/data/epg_ingest.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/source_store.dart';
+import 'package:iptvs/data/supporter_status.dart';
 import 'package:iptvs/player/player_screen.dart';
 import 'package:iptvs/screens/channel_list_screen.dart';
 import 'package:iptvs/screens/epg_mapping_screen.dart';
@@ -22,7 +23,21 @@ import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/epg_mapping.dart';
 import 'package:iptvs/sources/source.dart';
 import 'package:iptvs/sources/source_config.dart';
+import 'package:iptvs/widgets/app_logo.dart';
+import 'package:iptvs/widgets/profile_avatar.dart';
 import 'package:iptvs/widgets/routed_focus_node.dart';
+
+import 'support/favorites_access.dart';
+
+class _HomeSupporter extends FavoritesAccess {
+  _HomeSupporter(this.active);
+
+  final bool active;
+
+  @override
+  Future<SupporterStatus> status({bool reportErrors = false}) async =>
+      SupporterStatus(supported: active, validUntil: DateTime.utc(2100));
+}
 
 /// Exercises the real cached LibraryRepository.load path. Count channel models
 /// materialized by its database boundary instead of timing an in-memory fixture.
@@ -304,6 +319,7 @@ void main() {
             fields: const {},
           ),
           store: store,
+          supporterAccess: FavoritesAccess(),
           onRefreshSource: refresh,
           onBeforeSourcePreferences: onBeforeSourcePreferences,
           onSourcePreferencesChanged: onSourcePreferencesChanged,
@@ -323,6 +339,78 @@ void main() {
     await tester.tap(find.byKey(ValueKey('home-${kind.name}')));
     await tester.pump();
     await tester.pump();
+  }
+
+  testWidgets('Downloads opens from Home without loading the live catalog', (
+    tester,
+  ) async {
+    var opened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChannelListScreen(
+          repo: repo,
+          config: store.sources.single,
+          store: store,
+          onOpenDownloads: () async => opened = true,
+        ),
+      ),
+    );
+    final tile = find.byKey(const ValueKey('home-downloads'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pump();
+    expect(opened, isTrue);
+    expect(db.channelModels, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final active in [true, false]) {
+    testWidgets('TV header keeps account and tools with Supporter=$active', (
+      tester,
+    ) async {
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var account = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChannelListScreen(
+            repo: repo,
+            config: store.sources.single,
+            store: store,
+            supporterAccess: _HomeSupporter(active),
+            profileName: 'Living room',
+            onProfileSettings: () => account = true,
+            onChangeProfile: () {},
+            onManageSources: () {},
+            onOpenRecordings: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Premium'), active ? findsOneWidget : findsNothing);
+      final settings = tester.getCenter(find.byTooltip('Settings'));
+      expect(tester.getCenter(find.byType(AppLogo)).dx, lessThan(settings.dx));
+      expect(
+        tester.getCenter(find.byType(ProfileAvatarButton)).dx,
+        greaterThan(settings.dx),
+      );
+      for (final tool in [
+        'Recordings',
+        'Sources',
+        'Help & about',
+        'Refresh from source',
+      ]) {
+        expect(find.byTooltip(tool), findsOneWidget);
+      }
+      await tester.tap(find.text('TVBro account'));
+      expect(account, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('Home to Movies skips the 50k live cache until TV is selected', (

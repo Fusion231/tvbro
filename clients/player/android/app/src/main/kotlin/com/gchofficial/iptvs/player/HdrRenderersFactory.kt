@@ -7,6 +7,7 @@ import android.os.Handler
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
@@ -120,6 +121,18 @@ class HdrMediaCodecVideoRenderer(
 
     private var lastReported: String? = null
     private val initialVideoSurface = InitialVideoSurfaceGate(waitForInitialVideoSurface)
+
+    override fun canReuseCodec(
+        codecInfo: MediaCodecInfo,
+        oldFormat: Format,
+        newFormat: Format,
+        isNewStream: Boolean,
+    ): DecoderReuseEvaluation {
+        val reuse = super.canReuseCodec(codecInfo, oldFormat, newFormat, isNewStream)
+        if (!newFormat.needsLiveTsFlush(oldFormat, reuse.result)) return reuse
+        android.util.Log.i("TVBro.LiveTS", "draining video decoder at clock boundary")
+        return DecoderReuseEvaluation(codecInfo.name, oldFormat, newFormat, DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_FLUSH, 0)
+    }
 
     // Let Media3 wait for a valid display surface while the stream prepares normally.
     override fun shouldUseDetachedSurface(codecInfo: MediaCodecInfo): Boolean =

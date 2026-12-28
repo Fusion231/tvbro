@@ -15,8 +15,11 @@ import 'package:iptvs/sources/demo_source.dart';
 import 'package:iptvs/sources/source.dart';
 
 class _PendingPreviewRepository implements LibraryRepository {
+  _PendingPreviewRepository([String sourceId = 'demo'])
+      : source = DemoSource(sourceId: sourceId);
+
   @override
-  final Source source = DemoSource();
+  final Source source;
 
   final resolution = Completer<StreamInfo>();
   var resolveCalls = 0;
@@ -108,6 +111,52 @@ void main() {
       expect(reads, [key, key]);
     },
   );
+
+  test('native A → B → A keeps one owner and the latest stream', () async {
+    final repo = _PendingPreviewRepository();
+    const account = ProviderStreamAccount(id: 'handoff');
+    final preview = LivePreviewController(repo: repo)
+      ..nativeActive = true
+      ..adoptedByFullscreen = true
+      ..stream = const StreamInfo(url: 'https://provider.test/old-a');
+    addTearDown(preview.dispose);
+    final owner = preview.providerStreamOwner;
+    for (final id in ['b', 'a']) {
+      final stream = StreamInfo(
+        url: 'https://provider.test/fresh-$id',
+        providerAccount: account,
+      );
+      ProviderStreamGate.instance.reserve(stream, owner: owner);
+      bool handBack(Object returnedOwner) => preview.adoptFullscreenChannel(
+        Channel(id: id, name: id),
+        from: repo,
+        bufferPreset: BufferPreset.normal,
+        returned: (stream: stream, owner: returnedOwner),
+      );
+      expect(handBack(Object()), isFalse);
+      expect(
+        preview.adoptFullscreenChannel(
+          Channel(id: id, name: id),
+          from: _PendingPreviewRepository('other'),
+          bufferPreset: BufferPreset.normal,
+          returned: (stream: stream, owner: owner),
+        ),
+        isFalse,
+      );
+      preview.nativeActive = false;
+      expect(handBack(owner), isFalse);
+      preview.nativeActive = true;
+      expect(preview.stream, isNot(same(stream)));
+      expect(handBack(owner), isTrue);
+      expect(preview.isPreviewing(repo.source.id, id), isTrue);
+      expect(preview.stream, same(stream));
+      expect(preview.providerStreamOwner, same(owner));
+      expect(ProviderStreamGate.instance.activeStreams(account.id), 1);
+      expect(repo.resolveCalls, 0);
+    }
+    await preview.stop();
+    expect(ProviderStreamGate.instance.activeStreams(account.id), 0);
+  });
 
   test('failed provider resolution clears loading and explains the connection failure', () async {
     final repo = _PendingPreviewRepository();

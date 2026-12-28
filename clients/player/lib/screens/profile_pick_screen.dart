@@ -11,6 +11,7 @@ import '../data/metadata_config.dart';
 import '../data/parental_controls.dart';
 import '../data/profile_pin.dart';
 import '../data/source_store.dart';
+import '../downloads/vod_downloads.dart';
 import '../l10n/app_localizations.dart';
 import '../sources/source_config.dart';
 import '../theme.dart';
@@ -994,7 +995,12 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
         backgroundColor: AppAppearance.surface,
         title: Text(tr('Delete profile?')),
         content: Text(
-          tr('Delete “{name}”? This cannot be undone.', {'name': entry.name}),
+          tr(
+            VodDownloads.supported
+                ? 'Delete “{name}” and its downloads on this device? This cannot be undone.'
+                : 'Delete “{name}”? This cannot be undone.',
+            {'name': entry.name},
+          ),
           style: const TextStyle(fontSize: 14),
         ),
         actions: [
@@ -1012,6 +1018,14 @@ class _ProfilePickScreenState extends State<ProfilePickScreen>
       ),
     );
     if (confirmed != true || !mounted) return;
+    if (VodDownloads.supported) {
+      try {
+        await VodDownloads.instance.removeProfile(widget.db, entry.id);
+      } catch (_) {
+        if (mounted) setState(() => _error = tr('Could not update downloads.'));
+        return;
+      }
+    }
     await _localStore.delete(entry.id);
     if (_activeProfileId == entry.id && _activeSource == entry.source) {
       // Deleting the profile we're currently "in". Its device state is still

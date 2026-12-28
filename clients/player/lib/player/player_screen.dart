@@ -697,6 +697,7 @@ class PlayerScreen extends StatefulWidget {
   final List<MediaItem> episodes;
   final Future<PlaybackEpisodeWindow> Function(MediaItem episode)?
   loadEpisodeWindow;
+  final String? seriesTitle;
   final Future<PlayerEpisode?> Function(
     BuildContext context,
     MediaItem episode,
@@ -795,6 +796,7 @@ class PlayerScreen extends StatefulWidget {
     this.showMultiView = false,
     this.episodes = const [],
     this.loadEpisodeWindow,
+    this.seriesTitle,
     this.resolveEpisode,
     this.favoriteInitial = false,
     this.onSetFavorite,
@@ -3143,6 +3145,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Map<String, Object?> _nativeEpisodePayload() => {
     if (_episodes.isNotEmpty) ...{
+      if (Platform.isAndroid) 'seriesTitle': widget.seriesTitle,
       'currentEpisodeId': _playback?.itemId,
       'episodes': [
         for (final episode in _episodes)
@@ -3814,6 +3817,19 @@ class _PlayerScreenState extends State<PlayerScreen>
         return null;
       }
       _nativeCloseReceived = true;
+      final zap = _zap;
+      if (Platform.isAndroid &&
+          widget.adoptNativePreview &&
+          zap != null &&
+          !zap.settling &&
+          _dvrSession == null &&
+          !_dvrBusy &&
+          _dvrPlaybackId > 0 &&
+          closed is Map &&
+          closed['nativeOpenId'] == _nativeOpenId &&
+          closed['sharedPlaybackId'] == _dvrPlaybackId) {
+        zap.returnedNativePreview = (stream: _stream, owner: _providerStreamOwner);
+      }
       final inactivityReset = closed is Map && closed['inactivityReset'] == true;
       if (inactivityReset) _exitStarted = true;
       _episodeGeneration++;
@@ -5206,7 +5222,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         break;
       }
     }
-    if (selected == null) return;
+    if (selected == null || _player.state.track.audio.id == id) return;
     _logPlayback(
       'native audio select id=${selected.id} '
       'label=${_audioTrackLabel(selected)}',

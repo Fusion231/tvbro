@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/device_class.dart';
 import '../l10n/app_localizations.dart';
 import '../player/channel_owner.dart';
 import '../theme.dart';
@@ -338,13 +339,17 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
   /// The "OK to edit" prefix-icon + text field portion — a single focusable
   /// stop until [_enterEdit] hands focus to the inner [TextField].
   Widget _buildEntryCell() {
+    // Some remotes also emit touch events, which suppress Flutter's highlight.
+    void showFocus(bool focused) {
+      if (mounted) setState(() => _cellFocused = focused);
+    }
+
     return FocusableActionDetector(
       focusNode: _effectiveCellFocus,
       autofocus: widget.autofocus,
       mouseCursor: SystemMouseCursors.text,
-      onShowFocusHighlight: (v) {
-        if (mounted) setState(() => _cellFocused = v);
-      },
+      onFocusChange: isTelevision ? showFocus : null,
+      onShowFocusHighlight: isTelevision ? null : showFocus,
       actions: {
         // A traversed/autofocused cell has no active editor to handle Ctrl+V.
         // Remove this bridge while editing: EditableText's overridable paste
@@ -498,14 +503,17 @@ class _TvTextFieldState extends State<TvTextField> with WidgetsBindingObserver {
   /// sibling stop *outside* the entry cell's edit barrier, always focusable
   /// (not gated on edit mode), with the app's standard accent focus ring.
   Widget _buildClearButton() {
+    void showFocus(bool focused) {
+      if (mounted) setState(() => _clearFocused = focused);
+    }
+
     return Padding(
       padding: const EdgeInsets.only(right: 4),
       child: FocusableActionDetector(
         focusNode: _clearFocus,
         mouseCursor: SystemMouseCursors.click,
-        onShowFocusHighlight: (v) {
-          if (mounted) setState(() => _clearFocused = v);
-        },
+        onFocusChange: isTelevision ? showFocus : null,
+        onShowFocusHighlight: isTelevision ? null : showFocus,
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {

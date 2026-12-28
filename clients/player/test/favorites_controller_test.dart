@@ -71,6 +71,28 @@ void main() {
     expect(favorites.ids(ContentKind.live), {'bbb'});
   });
 
+  test(
+    'unchanged favorites keep cached filters until a remote change',
+    () async {
+      await favorites.toggle(ContentKind.movie, 'one');
+      final ids = favorites.ids(ContentKind.movie);
+      var updates = 0;
+      favorites.addListener(() => updates++);
+      await favorites.load(ContentKind.movie);
+      expect(updates, 0);
+      expect(favorites.ids(ContentKind.movie), same(ids));
+      await db.setFavorite(
+        favorites.repo.source.id,
+        ContentKind.movie,
+        'two',
+        true,
+      );
+      await favorites.load(ContentKind.movie);
+      expect(updates, 1);
+      expect(favorites.ids(ContentKind.movie), {'one', 'two'});
+    },
+  );
+
   test('adding and removing a favorite both require approval', () async {
     var allowed = false;
     var checks = 0;

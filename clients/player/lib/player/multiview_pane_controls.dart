@@ -215,6 +215,7 @@ class _MultiViewPaneControlsState extends State<MultiViewPaneControls> {
     required IconData icon,
     required List<(String, T)> items,
     required ValueChanged<T> onSelected,
+    int selectedIndex = 0,
   }) {
     final focusNode = _focusNode(id);
     return MenuAnchor(
@@ -231,7 +232,7 @@ class _MultiViewPaneControlsState extends State<MultiViewPaneControls> {
       menuChildren: [
         for (final (index, item) in items.indexed)
           MenuItemButton(
-            autofocus: index == 0,
+            autofocus: index == (selectedIndex < 0 ? 0 : selectedIndex),
             onPressed: () => onSelected(item.$2),
             child: Text(item.$1),
           ),
@@ -325,7 +326,10 @@ class _MultiViewPaneControlsState extends State<MultiViewPaneControls> {
                     overlayRadius: 12,
                   ),
                 ),
-                child: ExcludeFocus(
+                child: playerTimeline(
+                  focusNode: _focusNode('timeline'),
+                  skipTraversal: true,
+                  onSeekBy: _seekBy,
                   child: Slider(
                     value: value,
                     max: maximum,
@@ -448,6 +452,9 @@ class _MultiViewPaneControlsState extends State<MultiViewPaneControls> {
           _menu<AudioTrack>(
             context: context,
             id: 'audio-tracks',
+            selectedIndex: audio.indexWhere(
+              (track) => track.id == _controls.state.track.audio.id,
+            ),
             label: tr('Audio track'),
             icon: Icons.audiotrack_rounded,
             items: [for (final track in audio) (_audioLabel(track), track)],
@@ -508,6 +515,24 @@ class _MultiViewPaneControlsState extends State<MultiViewPaneControls> {
       return Focus(
         focusNode: widget.scopeFocus,
         canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          if (widget.isLive || event is! KeyDownEvent) {
+            return KeyEventResult.ignored;
+          }
+          final timeline = _focusNode('timeline');
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+              widget.entryFocus.hasPrimaryFocus &&
+              timeline.canRequestFocus) {
+            timeline.requestFocus();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+              timeline.hasPrimaryFocus) {
+            widget.entryFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: FocusTraversalGroup(
           policy: ReadingOrderTraversalPolicy(),
           child: Material(

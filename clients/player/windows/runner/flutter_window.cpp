@@ -19,6 +19,8 @@
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <roapi.h>
+#include <winrt/Windows.Networking.Connectivity.h>
 #include <windowsx.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -77,6 +79,7 @@ constexpr const char kNativeHdrPlayerChannel[] = "iptvs/native_hdr_player";
 constexpr UINT kNativeVideoSurfaceInputMessage = WM_APP + 0x4D;
 constexpr UINT kNativeControlCommandMessage = WM_APP + 0x4E;
 constexpr UINT kNativeControlsLayoutMessage = WM_APP + 0x4F;
+constexpr UINT kVodNetworkChangedMessage = WM_APP + 0x50;
 constexpr UINT_PTR kNativeControlsHideTimer = 0x5031;
 constexpr UINT_PTR kNativeVideoResyncTimer = 0x5032;
 constexpr UINT_PTR kNativeZapBannerTimer = 0x5033;
@@ -166,7 +169,6 @@ POINT g_last_video_mouse{-1, -1};
 POINT g_last_controls_mouse{-1, -1};
 int g_native_menu_scroll_offset = 0;
 int g_native_settings_cursor = 0;
-int g_native_focus_index = 0;
 bool g_native_keyboard_focus_visible = false;
 
 // Which slider the pointer is currently dragging, if any.
@@ -193,6 +195,7 @@ double g_native_slider_last_sent = -1.0;
 
 enum class NativeFocusItem {
   kBack,
+  kTimeline,
   kFavorite,
   kPlay,
   kSeekBack,
@@ -213,6 +216,18 @@ enum class NativeFocusItem {
   kTimeshift,
   kRecord,
 };
+
+// Keep focus on the opener even when a track update changes the button order.
+NativeFocusItem g_native_focus = NativeFocusItem::kPlay;
+
+constexpr bool ArrowsSeek(bool has_scrubber, bool keyboard_focus,
+                          NativeFocusItem focus) {
+  return has_scrubber && (!keyboard_focus || focus == NativeFocusItem::kTimeline);
+}
+static_assert(ArrowsSeek(true, true, NativeFocusItem::kTimeline));
+static_assert(ArrowsSeek(true, false, NativeFocusItem::kPlay));
+static_assert(!ArrowsSeek(true, true, NativeFocusItem::kPlay));
+static_assert(!ArrowsSeek(false, false, NativeFocusItem::kPlay));
 
 HWND NativeControlsOwner(HWND hwnd) {
   if (HWND owner = GetWindow(hwnd, GW_OWNER)) {
@@ -1515,6 +1530,11 @@ BottomLayout ComputeBottomLayout(const RECT &rect) {
   };
   place(l.fullscreen, kBtn);
   place(l.settings, kBtn);
+  l.has_multi_view =
+      MultiViewButtonVisible(live, g_native_control_state.show_multi_view);
+  if (l.has_multi_view) {
+    place(l.multi_view, MeasureTextChipWidth(NativeText(L"MultiView")));
+  }
   // Sized to the label it is about to draw. `DrawTextButton` renders with
   // `DT_SINGLELINE` and no `DT_NOCLIP`, so a chip narrower than its text clips
   // rather than overflowing visibly — and a chip sized for the cycle's longest
@@ -1559,11 +1579,6 @@ BottomLayout ComputeBottomLayout(const RECT &rect) {
   l.has_quick_list = ZapActive();
   if (l.has_quick_list) {
     place(l.quick_list, kBtn);
-  }
-  l.has_multi_view =
-      MultiViewButtonVisible(live, g_native_control_state.show_multi_view);
-  if (l.has_multi_view) {
-    place(l.multi_view, MeasureTextChipWidth(NativeText(L"MultiView")));
   }
 
   l.has_dvr = live && g_native_control_state.dvr_available;
@@ -1636,17 +1651,9 @@ std::string QuickListToggleCommand() {
   return QuickListShown() ? "zap:close" : "zap:list";
 }
 
-// The overlay is two rows, and arrow-key navigation treats them differently:
-// Left/Right cycles within a row, Up returns to Back, Down drops into the
-// transport. Back is the only control in the top row — the favorite star used
-// to sit beside it and now lives in the control row with everything else.
-bool IsTopBarFocusItem(NativeFocusItem item) {
-  return item == NativeFocusItem::kBack;
-}
-
+// Left/Right cycles through the buttons. Up reaches the timeline and Back.
 std::vector<NativeFocusItem> FocusableItems(const BottomLayout &l) {
   std::vector<NativeFocusItem> out;
-  out.push_back(NativeFocusItem::kBack);
   if (l.has_dvr) {
     if (!g_native_control_state.dvr_active) out.push_back(NativeFocusItem::kTimeshift);
     out.push_back(NativeFocusItem::kRecord);
@@ -1661,16 +1668,13 @@ std::vector<NativeFocusItem> FocusableItems(const BottomLayout &l) {
   if (l.has_episodes && g_native_control_state.can_next_episode) {
     out.push_back(NativeFocusItem::kNextEpisode);
   }
-  // Match visual order: MultiView or the quick-list opener is leftmost in the
-  // right cluster, then "Go to live" and the favourite star, then audio/CC,
-  // aspect, settings, and fullscreen.
-  if (l.has_multi_view) out.push_back(NativeFocusItem::kMultiView);
   if (l.has_quick_list) out.push_back(NativeFocusItem::kQuickList);
   if (l.has_go_live) out.push_back(NativeFocusItem::kGoLive);
   if (l.has_favorite) out.push_back(NativeFocusItem::kFavorite);
   if (l.has_audio) out.push_back(NativeFocusItem::kAudio);
   if (l.has_subtitles) out.push_back(NativeFocusItem::kSubtitles);
   out.push_back(NativeFocusItem::kAspect);
+  if (l.has_multi_view) out.push_back(NativeFocusItem::kMultiView);
   out.push_back(NativeFocusItem::kSettings);
   out.push_back(NativeFocusItem::kFullscreen);
   return out;
@@ -1682,6 +1686,7 @@ std::string CommandForFocusedItem(NativeFocusItem item) {
     return "back";
   case NativeFocusItem::kFavorite:
     return "favorite";
+  case NativeFocusItem::kTimeline:
   case NativeFocusItem::kPlay:
     return "playPause";
   case NativeFocusItem::kSeekBack:
@@ -1737,6 +1742,8 @@ void ApplyOverlayOwnedCommand(HWND controls_hwnd,
       g_native_control_state.open_menu = NativeMenuKind::kNone;
     } else {
       g_native_control_state.open_menu = kind;
+      // The remote can finish a selection started with the mouse.
+      if (kind == NativeMenuKind::kAudio) g_native_focus = NativeFocusItem::kAudio;
       g_native_control_state.info_open = false;
       g_native_menu_scroll_offset = 0;
       g_native_settings_cursor = 0;
@@ -2463,9 +2470,9 @@ void PaintListMenu(HDC hdc, const RECT &rect) {
         break;
       }
       const auto &option = options[option_index];
-      const bool active = option.id == selected_id ||
-          (g_native_keyboard_focus_visible &&
-           option_index == g_native_settings_cursor);
+      const bool active = g_native_keyboard_focus_visible
+                              ? option_index == g_native_settings_cursor
+                              : option.id == selected_id;
       const RECT option_rect = RectFrom(menu.left + option_rects[i].left,
                                         menu.top + option_rects[i].top,
                                         menu.left + option_rects[i].right,
@@ -3074,17 +3081,8 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
   SetBkMode(paint_hdc, TRANSPARENT);
 
   const BottomLayout l = ComputeBottomLayout(rect);
-  const auto focusables = FocusableItems(l);
-  if (!focusables.empty()) {
-    g_native_focus_index =
-        std::clamp(g_native_focus_index, 0,
-                   static_cast<int>(focusables.size()) - 1);
-  } else {
-    g_native_focus_index = 0;
-  }
   const auto is_focused = [&](NativeFocusItem item) {
-    return g_native_keyboard_focus_visible && !focusables.empty() &&
-           focusables[g_native_focus_index] == item;
+    return g_native_keyboard_focus_visible && g_native_focus == item;
   };
 
   const int top_cy = (top.top + top.bottom) / 2;
@@ -3186,7 +3184,7 @@ void PaintNativeControlBar(HWND hwnd, int control_kind) {
                g_native_seek_preview >= 0.0
                    ? g_native_seek_preview
                    : std::clamp((position - start) / duration, 0.0, 1.0),
-               6);
+               is_focused(NativeFocusItem::kTimeline) ? 10 : 6);
     DrawTextWithFont(paint_hdc, FormatTime(end),
                      l.duration_text,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE, time_font,
@@ -3571,7 +3569,8 @@ bool IsZapKeyPress(UINT message, WPARAM wparam, LPARAM lparam) {
 // and never exits. It was safe while Escape sent "back" unconditionally,
 // which is exactly why the ladder had to bring this with it.
 bool SuppressesControlsReveal(UINT message, WPARAM wparam, LPARAM lparam) {
-  if ((message == WM_KEYDOWN || message == WM_KEYUP) && wparam == VK_ESCAPE) {
+  if ((message == WM_KEYDOWN || message == WM_KEYUP) &&
+      (wparam == VK_ESCAPE || wparam == VK_RETURN || wparam == VK_SELECT)) {
     return true;
   }
   return IsZapKeyPress(message, wparam, lparam);
@@ -3631,9 +3630,6 @@ LRESULT CALLBACK NativeControlsWndProc(HWND hwnd, UINT message, WPARAM wparam,
     }
     break;
   case WM_MOUSEMOVE: {
-    // Mouse interaction takes over from keyboard navigation, so hide the
-    // keyboard focus ring until arrows/OK are used again.
-    g_native_keyboard_focus_visible = false;
     if (g_native_slider_drag != NativeSliderDrag::kNone) {
       // A capture can outlive the button (an Alt-Tab away and back, a system
       // dialog stealing input); the button state in `wparam` is the reliable
@@ -3669,6 +3665,7 @@ LRESULT CALLBACK NativeControlsWndProc(HWND hwnd, UINT message, WPARAM wparam,
     if (!HasPointerMoved(lparam, &g_last_controls_mouse)) {
       return 0;
     }
+    g_native_keyboard_focus_visible = false;
     if (g_native_control_state.playing) {
       if (HWND parent = NativeControlsOwner(hwnd)) {
         KillTimer(parent, kNativeControlsHideTimer);
@@ -3875,6 +3872,42 @@ void EnsureNativeControlsClass() {
   registered = true;
 }
 
+using winrt::Windows::Networking::Connectivity::NetworkInformation;
+NetworkInformation::NetworkStatusChanged_revoker g_vod_network_changed;
+
+bool ActiveWifi() {
+  try {
+    const auto profile = NetworkInformation::GetInternetConnectionProfile();
+    return profile && profile.IsWlanConnectionProfile();
+  } catch (...) {
+    return false;
+  }
+}
+
+bool WatchVodWifi(HWND window, bool enabled) {
+  if (!enabled) {
+    if (g_vod_network_changed) {
+      g_vod_network_changed.revoke();
+      RoUninitialize();
+    }
+    return false;
+  }
+  if (!g_vod_network_changed) {
+    if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return false;
+    try {
+      // WinRT delivers changes off-thread. Only the window thread calls Flutter.
+      g_vod_network_changed = NetworkInformation::NetworkStatusChanged(
+          winrt::auto_revoke, [window](const auto &) {
+            PostMessage(window, kVodNetworkChangedMessage, 0, 0);
+          });
+    } catch (...) {
+      RoUninitialize();
+      return false;
+    }
+  }
+  return ActiveWifi();
+}
+
 } // namespace
 
 bool FlutterWindow::OnCreate() {
@@ -3896,6 +3929,20 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   device_channel_ = CreateDeviceIdentityChannel(flutter_controller_->engine()->messenger());
+  vod_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "iptvs/vod_downloads",
+      &flutter::StandardMethodCodec::GetInstance());
+  vod_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue> &call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() != "watchWifi") {
+          result->NotImplemented();
+          return;
+        }
+        const auto *enabled = std::get_if<bool>(call.arguments());
+        result->Success(flutter::EncodableValue(
+            WatchVodWifi(GetHandle(), enabled && *enabled)));
+      });
   RegisterNativeHdrPlayerChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -3915,6 +3962,9 @@ void FlutterWindow::OnDestroy() {
   SetNativeWindowFullscreen(false);
   DestroyNativeControls();
   DestroyNativeVideoSurface();
+  WatchVodWifi(nullptr, false);
+  if (vod_channel_) vod_channel_->SetMethodCallHandler(nullptr);
+  vod_channel_.reset();
   device_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -3927,6 +3977,13 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kVodNetworkChangedMessage) {
+    if (vod_channel_ && g_vod_network_changed) {
+      vod_channel_->InvokeMethod(
+          "wifiChanged", std::make_unique<flutter::EncodableValue>(ActiveWifi()));
+    }
+    return 0;
+  }
   if (message == WM_KEYDOWN && native_video_surface_ != nullptr &&
       IsWindowVisible(native_video_surface_)) {
     // In-player live zapping claims its keys before every other branch on
@@ -4047,147 +4104,81 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       return 0;
     }
-    // VOD and an active timeshift buffer support direct ten-second seeks.
-    // Live zapping and open menus have already claimed their navigation.
-    if ((wparam == VK_LEFT || wparam == VK_RIGHT) &&
-        (!g_native_control_state.is_live || g_native_control_state.dvr_active)) {
-      PostMessage(hwnd, kNativeControlCommandMessage,
-                  reinterpret_cast<WPARAM>(new std::string(
-                      wparam == VK_LEFT ? "seekBack" : "seekForward")),
-                  0);
-      return 0;
-    }
     if (is_activate || is_nav) {
-      g_native_keyboard_focus_visible = true;
+      if (is_activate && IsKeyRepeat(lparam)) return 0;
       const bool was_controls_visible = native_controls_visible_;
+      const bool had_focus =
+          was_controls_visible && g_native_keyboard_focus_visible;
       ShowNativeControls(true);
       ScheduleNativeControlsHide();
-
-      // First OK/Enter press only reveals HUD; activation happens on the next
-      // press after the user has moved focus.
-      if (is_activate && !was_controls_visible) {
-        InvalidateNativeControls();
-        return 0;
-      }
 
       RECT rect;
       GetClientRect(hwnd, &rect);
       const BottomLayout l = ComputeBottomLayout(rect);
-      const auto focusables = FocusableItems(l);
-      if (!focusables.empty()) {
-        g_native_focus_index = std::clamp(g_native_focus_index, 0,
-                                          static_cast<int>(focusables.size()) -
-                                              1);
-        const auto focus_index_of = [&](NativeFocusItem item) {
-          auto it = std::find(focusables.begin(), focusables.end(), item);
-          if (it == focusables.end()) return -1;
-          return static_cast<int>(it - focusables.begin());
-        };
+      g_native_keyboard_focus_visible = true;
+      if (!had_focus) g_native_focus = NativeFocusItem::kPlay;
 
-        if (is_nav) {
-          if (wparam == VK_UP) {
-            const int back_index = focus_index_of(NativeFocusItem::kBack);
-            if (back_index >= 0) g_native_focus_index = back_index;
-          } else if (wparam == VK_DOWN) {
-            if (IsTopBarFocusItem(focusables[g_native_focus_index])) {
-              const int play_index = focus_index_of(NativeFocusItem::kPlay);
-              if (play_index >= 0) g_native_focus_index = play_index;
-            }
-          } else {
-            // The top bar is Back; everything else is the bottom bar.
-            // Left/Right walks the row you are on and steps off its end into
-            // the other row — so from Back, Right lands on the first bottom
-            // item and Left on the last. The general two-row form is kept
-            // rather than special-cased back to a single control, since the
-            // top row has held more than one before and may again.
-            std::vector<int> top_indices;
-            std::vector<int> bottom_indices;
-            for (int i = 0; i < static_cast<int>(focusables.size()); ++i) {
-              if (IsTopBarFocusItem(focusables[i])) {
-                top_indices.push_back(i);
-              } else {
-                bottom_indices.push_back(i);
-              }
-            }
-            const bool go_left = (wparam == VK_LEFT);
-            if (IsTopBarFocusItem(focusables[g_native_focus_index])) {
-              int pos = 0;
-              for (int i = 0; i < static_cast<int>(top_indices.size()); ++i) {
-                if (top_indices[i] == g_native_focus_index) {
-                  pos = i;
-                  break;
-                }
-              }
-              const int next = pos + (go_left ? -1 : 1);
-              if (next < 0) {
-                if (!bottom_indices.empty()) {
-                  g_native_focus_index = bottom_indices.back();
-                }
-              } else if (next >= static_cast<int>(top_indices.size())) {
-                if (!bottom_indices.empty()) {
-                  g_native_focus_index = bottom_indices.front();
-                }
-              } else {
-                g_native_focus_index = top_indices[next];
-              }
-            } else if (!bottom_indices.empty()) {
-              int current_bottom_pos = 0;
-              for (int i = 0; i < static_cast<int>(bottom_indices.size()); ++i) {
-                if (bottom_indices[i] == g_native_focus_index) {
-                  current_bottom_pos = i;
-                  break;
-                }
-              }
-              const int dir = go_left ? -1 : 1;
-              const int count = static_cast<int>(bottom_indices.size());
-              current_bottom_pos = (current_bottom_pos + dir + count) % count;
-              g_native_focus_index = bottom_indices[current_bottom_pos];
-            }
-          }
-          InvalidateNativeControls();
-          return 0;
-        }
+      if ((wparam == VK_LEFT || wparam == VK_RIGHT) &&
+          ArrowsSeek(l.has_scrubber, had_focus, g_native_focus)) {
+        g_native_focus = NativeFocusItem::kTimeline;
+        NotifyNativeControlCommand(wparam == VK_LEFT ? "seekBack"
+                                                     : "seekForward");
+        InvalidateNativeControls();
+        return 0;
+      }
 
-        if (!native_controls_visible_) {
-          InvalidateNativeControls();
-          return 0;
-        }
+      const auto buttons = FocusableItems(l);
+      auto current = std::find(buttons.begin(), buttons.end(), g_native_focus);
+      if (current == buttons.end() && g_native_focus != NativeFocusItem::kBack &&
+          !(l.has_scrubber && g_native_focus == NativeFocusItem::kTimeline)) {
+        g_native_focus = NativeFocusItem::kPlay;
+        current = std::find(buttons.begin(), buttons.end(), g_native_focus);
+      }
 
-        const std::string command =
-            CommandForFocusedItem(focusables[g_native_focus_index]);
-        // "Go to live" removes itself once the reload reaches the live edge, and
-        // the ring is rebuilt from scratch on the next paint — so the index left
-        // behind silently points at whatever control slid into that slot (or is
-        // clamped to the end). Park focus on play/pause instead, the same
-        // landing spot Compose uses for the same disappearing control. Done
-        // before the command is sent, so the rebuild can only find it here.
-        if (command == "goLive") {
-          const auto play = std::find(focusables.begin(), focusables.end(),
-                                      NativeFocusItem::kPlay);
-          if (play != focusables.end()) {
-            g_native_focus_index =
-                static_cast<int>(std::distance(focusables.begin(), play));
-          }
-        }
-        ApplyOverlayOwnedCommand(native_controls_overlay_, hwnd, command);
-        if ((command.rfind("menu:", 0) == 0 && command != "menu:settings") ||
-            command == "info") {
-          InvalidateNativeControls();
-          return 0;
-        }
-        const bool pauses_playback =
-            command == "playPause" && g_native_control_state.playing;
-        const bool fullscreen_toggle = command == "fullscreen";
-        if (fullscreen_toggle) {
-          native_controls_pinned_ = true;
-        }
-        NotifyNativeControlCommand(command);
-        if (pauses_playback || fullscreen_toggle) {
-          KillTimer(hwnd, kNativeControlsHideTimer);
+      if (is_nav) {
+        if (wparam == VK_UP) {
+          g_native_focus = l.has_scrubber && current != buttons.end()
+                               ? NativeFocusItem::kTimeline
+                               : NativeFocusItem::kBack;
+        } else if (wparam == VK_DOWN) {
+          if (current == buttons.end()) g_native_focus = NativeFocusItem::kPlay;
+        } else if (wparam == VK_LEFT) {
+          g_native_focus = current == buttons.begin() ? buttons.back()
+                                                      : *std::prev(current);
+        } else {
+          if (current != buttons.end()) ++current;
+          g_native_focus = current == buttons.end() ? buttons.front() : *current;
         }
         InvalidateNativeControls();
         return 0;
       }
+
+      // The first OK on hidden controls reveals Play without activating it.
+      if (!was_controls_visible) {
+        InvalidateNativeControls();
+        return 0;
+      }
+
+      const std::string command = CommandForFocusedItem(g_native_focus);
+      if (command == "goLive") g_native_focus = NativeFocusItem::kPlay;
+      ApplyOverlayOwnedCommand(native_controls_overlay_, hwnd, command);
+      if ((command.rfind("menu:", 0) == 0 && command != "menu:settings") ||
+          command == "info") {
+        InvalidateNativeControls();
+        return 0;
+      }
+      const bool pauses_playback =
+          command == "playPause" && g_native_control_state.playing;
+      const bool fullscreen_toggle = command == "fullscreen";
+      if (fullscreen_toggle) {
+        native_controls_pinned_ = true;
+      }
+      NotifyNativeControlCommand(command);
+      if (pauses_playback || fullscreen_toggle) {
+        KillTimer(hwnd, kNativeControlsHideTimer);
+      }
+      InvalidateNativeControls();
+      return 0;
     }
   }
 
@@ -4672,6 +4663,7 @@ void FlutterWindow::ShowNativeControls(bool visible) {
     native_controls_region_dirty_ = true;
   }
   if (!visible) {
+    g_native_keyboard_focus_visible = false;
     native_ignore_input_until_ = GetTickCount64() + 650;
     if (g_native_control_state.open_menu != NativeMenuKind::kNone ||
         g_native_control_state.info_open) {

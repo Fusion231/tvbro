@@ -26,6 +26,21 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  test('fresh and upgraded v22 libraries index the parent of each episode', () async {
+    for (final upgrade in [false, true]) {
+      if (upgrade) {
+        final old = await databaseFactoryFfi.openDatabase(path);
+        await old.execute('DROP INDEX IF EXISTS idx_media_items_parent');
+        await old.setVersion(22);
+        await db.close();
+        db = await AppDatabase.openAt(path);
+      }
+      final raw = await databaseFactoryFfi.openDatabase(path);
+      final index = await raw.rawQuery('PRAGMA index_info(idx_media_items_parent)');
+      expect(index.map((row) => row['name']), ['source_id', 'kind', 'parent_id']);
+    }
+  });
+
   test('a read follows an already queued favorite change', () async {
     final save = db.setFavorite('s', ContentKind.live, '1', true);
     final saved = db.isFavorite('s', ContentKind.live, '1');

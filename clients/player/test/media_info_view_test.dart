@@ -298,7 +298,7 @@ void main() {
         isFalse,
       );
       final panel = tester.getRect(
-        find.byKey(const ValueKey('media.details.panel')),
+        find.byKey(const ValueKey('media.details.fullscreen')),
       );
       expect(tester.getRect(text).top, greaterThanOrEqualTo(panel.top));
       expect(tester.getRect(text).bottom, greaterThan(panel.bottom));
@@ -315,6 +315,129 @@ void main() {
       expect(tester.getSize(text).height, previewHeight);
     });
   }
+
+  for (final kind in [ContentKind.movie, ContentKind.series]) {
+    testWidgets('TV ${kind.name} reveals cast lazily before the facts', (
+      tester,
+    ) async {
+      debugIsTelevision = true;
+      addTearDown(() => debugIsTelevision = false);
+      await openDetails(
+        tester,
+        MediaItem(
+          id: 'large-cast',
+          title: 'Large cast',
+          kind: kind,
+          extra: {
+            'genres': ['Drama', 'Adventure'],
+            'providerTitle': 'PL - Large cast [4K]',
+            'cast': [
+              for (var i = 0; i < 35; i++)
+                {'name': 'Actor $i', 'character': 'Role $i'},
+            ],
+          },
+        ),
+        textScale: kind == ContentKind.series ? 2 : 1,
+      );
+      final play = find.byKey(const ValueKey('media.details.play'));
+      expect(find.text('Actor 34'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('4K')).dy,
+        lessThan(tester.getTopLeft(play).dy),
+      );
+      expect(
+        tester.getTopLeft(find.textContaining('Drama').first).dy,
+        lessThan(tester.getTopLeft(play).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('Cast')).dy,
+        lessThan(tester.getTopLeft(find.text('More info')).dy),
+      );
+      if (kind == ContentKind.movie) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      } else {
+        informationFocus(tester, 'media.details.cast.0').requestFocus();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Role 0').hitTestable(), findsOneWidget);
+      for (var i = 0; i < 34; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(
+        focusRouteKey(FocusManager.instance.primaryFocus),
+        'media.details.cast.34',
+      );
+      expect(find.text('Actor 0'), findsNothing);
+      expect(find.text('Role 34').hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(
+        focusRouteKey(FocusManager.instance.primaryFocus),
+        'media.details.info.genres',
+      );
+      expect(find.text('Genres').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('TV remote reaches wrapped series actions before seasons', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await openDetails(
+      tester,
+      const MediaItem(
+        id: 'wrapped',
+        title: 'Wrapped',
+        kind: ContentKind.series,
+      ),
+      size: const Size(720, 430),
+      textScale: 2,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(
+      focusRouteKey(FocusManager.instance.primaryFocus),
+      'media.details.trailer',
+    );
+    expect(find.text('Trailer').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(
+      focusRouteKey(FocusManager.instance.primaryFocus),
+      'media.season.season-1',
+    );
+    expect(find.text('Season 1').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV shows the manual refresh action below available credits', (
+    tester,
+  ) async {
+    debugIsTelevision = true;
+    addTearDown(() => debugIsTelevision = false);
+    await openDetails(
+      tester,
+      _providerMovie,
+      repo: _InfoRepository(
+        metadataProviders: const [_InfoMetadataProvider('tmdb')],
+      ),
+    );
+    final refresh = find.text('Refresh metadata');
+    expect(refresh, findsOneWidget);
+    expect(
+      tester.getRect(refresh).top,
+      greaterThan(tester.getRect(find.text('Jan Nowak')).bottom),
+    );
+    await tester.ensureVisible(refresh);
+    await tester.pumpAndSettle();
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(find.text('No matching metadata found.'), findsOneWidget);
+  });
 
   testWidgets('remote can reach a synopsis without any other metadata', (
     tester,
@@ -531,6 +654,8 @@ void main() {
           'metadata': {
             'wikimedia': {
               'id': 'Q42',
+              'rating_source': 'IMDb',
+              'rating_date': '2026-03-01',
               'cast': ['Anna Kowalska'],
               'cast_photos': {
                 'anna kowalska': {
@@ -564,6 +689,7 @@ void main() {
     );
     expect(find.widgetWithText(TextButton, 'CC BY-SA 4.0'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Wikidata'), findsOneWidget);
+    expect(find.text('IMDb · 2026-03-01'), findsOneWidget);
     expect(
       find.widgetWithText(TextButton, 'Wikimedia Commons · Poster Artist'),
       findsOneWidget,

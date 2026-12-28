@@ -18,6 +18,7 @@ void main() {
     bool television = false,
     PreferredSizeWidget? appBar,
     HomeNetworkStatus? networkStatus,
+    VoidCallback? onMultiViewSelected,
     Widget? status,
     ValueChanged<ContentKind>? onSelected,
     VoidCallback? onFavoritesSelected,
@@ -30,12 +31,14 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final focusNodes = {for (final kind in kinds) kind: FocusNode()};
     final favoritesFocusNode = FocusNode();
+    final multiView = FocusNode();
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
       for (final node in focusNodes.values) {
         node.dispose();
       }
       favoritesFocusNode.dispose();
+      multiView.dispose();
     });
     await tester.pumpWidget(
       MaterialApp(
@@ -47,6 +50,8 @@ void main() {
             onSelected: onSelected ?? (_) {},
             favoritesFocusNode: favoritesFocusNode,
             onFavoritesSelected: onFavoritesSelected ?? () {},
+            multiViewFocusNode: multiView,
+            onMultiViewSelected: onMultiViewSelected,
             networkStatus: networkStatus,
             status: status,
           ),
@@ -171,13 +176,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('TV Home moves the arrow and accent with the remote', (
+    tester,
+  ) async {
+    var opened = false;
+    await pumpHome(
+      tester,
+      size: const Size(640, 360),
+      television: true,
+      onMultiViewSelected: () => opened = true,
+    );
+    final arrow = find.byIcon(Icons.arrow_forward_rounded);
+    final gradients = find.descendant(
+      of: find.byType(LibraryHomeView),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is DecoratedBox &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).gradient is RadialGradient,
+      ),
+    );
+    RadialGradient accent() =>
+        (tester.widget<DecoratedBox>(gradients).decoration as BoxDecoration)
+                .gradient
+            as RadialGradient;
+    final first = tester.getRect(find.byKey(const ValueKey('home-live')));
+    expect(arrow, findsOneWidget);
+    expect(first.contains(tester.getCenter(arrow)), isTrue);
+    final initial = accent();
+    for (final section in ['movie', 'series', 'favorites', 'multiview']) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final tile = tester.getRect(find.byKey(ValueKey('home-$section')));
+      expect(tile.top, first.top);
+      expect(tile.contains(tester.getCenter(arrow)), isTrue);
+      expect(accent().colors, isNot(initial.colors));
+      expect(accent().center, isNot(initial.center));
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(opened, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('TV Home uses the width of a 1920dp window', (tester) async {
     await pumpHome(tester, size: const Size(1920, 1080), television: true);
 
     final first = tester.getRect(find.byKey(const ValueKey('home-live')));
     final last = tester.getRect(find.byKey(const ValueKey('home-favorites')));
-    expect(first.left, lessThanOrEqualTo(16));
-    expect(last.right, greaterThanOrEqualTo(1904));
+    expect(first.left, inInclusiveRange(60, 80));
+    expect(1920 - last.right, closeTo(first.left, 1));
   });
 
   testWidgets('TV Home moves up to the profile or through Wi-Fi in one press', (
@@ -249,6 +296,40 @@ void main() {
     expect(movies.left, greaterThan(tv.right));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Up from TV reaches the nearest app bar action, including Wi-Fi',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('iptvs/network_status');
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      await pumpHome(
+        tester,
+        size: const Size(960, 540),
+        television: true,
+        appBar: AppBar(
+          actions: [
+            const HomeNetworkStatus(),
+            IconButton(onPressed: () {}, icon: const Icon(Icons.settings)),
+          ],
+        ),
+      );
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeSuccessEnvelope('wifi'),
+        null,
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<HomeNetworkStatus>(),
+        isNotNull,
+      );
+    },
+  );
 
   testWidgets('Home updates its network badge and opens Android settings', (
     tester,
