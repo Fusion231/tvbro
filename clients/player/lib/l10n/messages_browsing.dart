@@ -44,8 +44,6 @@ const Map<String, String> polishBrowsingMessages = {
       'Tego materiału nie można pobrać do oglądania offline.',
   'Could not save this download. Check free space.':
       'Nie udało się zapisać materiału. Sprawdź wolne miejsce.',
-  'Stop another stream and retry the download.':
-      'Zatrzymaj inny strumień i ponów pobieranie.',
   'The recording schedule could not be opened.':
       'Nie udało się otworzyć harmonogramu nagrywania.',
   'Close': 'Zamknij',

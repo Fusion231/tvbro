@@ -774,6 +774,7 @@ class _ChannelListScreenState extends State<ChannelListScreen>
   late GlobalFavoritesController _globalFavorites;
   StreamSubscription<void>? _favoritesReplacedSub;
   StreamSubscription<void>? _playbackPositionsReplacedSub;
+  StreamSubscription<VodDownload>? _downloadPlaybackSub;
   StreamSubscription<ContentKind>? _catalogChangedSub;
   final _pendingCatalogChanges = <ContentKind>{};
   bool _catalogReloadQueued = false;
@@ -1073,6 +1074,14 @@ class _ChannelListScreenState extends State<ChannelListScreen>
             unawaited(controller.loadContinueWatching());
           }
         });
+    _downloadPlaybackSub = VodDownloads.instance.playbackEnded.listen((job) {
+      if (!mounted || job.sourceId != widget.repo.source.id) return;
+      _recentlyWatched.refresh();
+      final kind = job.item.kind == ContentKind.episode
+          ? ContentKind.series
+          : ContentKind.movie;
+      unawaited(_media(kind).loadContinueWatching());
+    });
     _dataListenable = Listenable.merge([
       _live,
       widget.repo.epgInProgress,
@@ -1194,6 +1203,8 @@ class _ChannelListScreenState extends State<ChannelListScreen>
     _favoritesReplacedSub = null;
     unawaited(_playbackPositionsReplacedSub?.cancel() ?? Future<void>.value());
     _playbackPositionsReplacedSub = null;
+    unawaited(_downloadPlaybackSub?.cancel());
+    _downloadPlaybackSub = null;
     _live.dispose();
     _preview.removeListener(_syncTvIdleTimer);
     _preview.dispose();

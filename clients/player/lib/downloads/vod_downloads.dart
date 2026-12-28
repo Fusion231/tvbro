@@ -126,7 +126,9 @@ class VodDownload {
       bytes: data['bytes'] as int,
       total: data['total'] as int?,
       status: VodStatus.values.byName(data['status'] as String),
-      error: data['error'] as String?,
+      error: data['error'] == 'Stop another stream and retry the download.'
+          ? null
+          : data['error'] as String?,
     ).._file = data['file'] as String?;
   }
 }
@@ -151,6 +153,7 @@ class VodDownloads extends ChangeNotifier {
   int? _availableBytes;
   final _items = <String, VodDownload>{};
   final _completed = StreamController<VodDownload>.broadcast();
+  final _playbackEnded = StreamController<VodDownload>.broadcast();
   VodDownload? _active;
   HttpClient? _client;
   Source? _resolving;
@@ -160,6 +163,7 @@ class VodDownloads extends ChangeNotifier {
 
   List<VodDownload> get items => _items.values.toList(growable: false);
   Stream<VodDownload> get completed => _completed.stream;
+  Stream<VodDownload> get playbackEnded => _playbackEnded.stream;
   bool get wifiOnly => _wifiOnly;
   int? get availableBytes => _availableBytes;
   VodStatus get _pending =>
@@ -547,6 +551,10 @@ class VodDownloads extends ChangeNotifier {
     }
   });
 
+  void notifyPlaybackEnded(VodDownload job) {
+    if (identical(_items[job.id], job)) _playbackEnded.add(job);
+  }
+
   Future<VodPlayback> playback(VodDownload job) => _serial(() async {
     if (!identical(_items[job.id], job) ||
         job.status != VodStatus.ready ||
@@ -694,7 +702,7 @@ class VodDownloads extends ChangeNotifier {
       await directory.create(recursive: true);
       final stream = await _resolve(job, cancelled);
       if (cancelled()) return;
-      gate.reserve(stream, owner: job);
+      gate.reserve(stream, owner: job, allowLimitExceeded: true);
       final transfer = Stopwatch()..start();
       int? firstBytes;
       var lastReport = -1000;
@@ -738,8 +746,6 @@ class VodDownloads extends ChangeNotifier {
         UnsupportedError() => 'This source does not support offline playback.',
         FileSystemException() =>
           'Could not save this download. Check free space.',
-        ProviderStreamLimitReached() =>
-          'Stop another stream and retry the download.',
         _ => 'Download failed',
       };
     } finally {

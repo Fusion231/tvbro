@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptvs/data/app_database.dart';
 import 'package:iptvs/data/library_repository.dart';
 import 'package:iptvs/data/local_profile_store.dart';
+import 'package:iptvs/data/provider_stream_gate.dart';
 import 'package:iptvs/data/source_store.dart';
 import 'package:iptvs/downloads/vod_downloads.dart';
 import 'package:iptvs/player/player_screen.dart';
@@ -204,6 +205,48 @@ void main() {
     expect((await queue.options(repo, [[last]]).first).single.bytes, isNull);
   });
 
+  test('a download can start and resume while the only stream is in use', () async {
+    final gate = ProviderStreamGate.instance;
+    final viewer = Object();
+    final stream = await repo.resolveMedia(media('playing'));
+    gate.reserve(stream, owner: viewer);
+    addTearDown(() => gate.release(viewer));
+
+    await queue.enqueue(repo, [media('movie')]);
+    await untilStatus(VodStatus.ready);
+    await queue.setWifiOnly(true);
+    final episode = media('episode', season: 's1');
+    await queue.enqueue(repo, [episode]);
+    final job = queue.forItem(repo, episode)!;
+    await queue.pause(job);
+    await queue.setWifiOnly(false);
+    await queue.resume(job);
+    await untilStatus(VodStatus.ready);
+
+    expect(requests, ['/movie.mp4', '/episode.mp4']);
+    expect(gate.activeStreams(stream.providerAccount!.id), 1);
+  });
+
+  test('a saved stream-limit failure stays retryable without the old warning', () async {
+    final film = media('movie');
+    await db.replaceMediaLibrary('source', ContentKind.movie, [], [film]);
+    await queue.setWifiOnly(true);
+    await queue.enqueue(repo, [film]);
+    queue.items.single
+      ..status = VodStatus.failed
+      ..error = 'Stop another stream and retry the download.';
+    await queue.setWifiOnly(false);
+    await queue.close();
+    await start();
+
+    final saved = queue.items.single;
+    expect(saved.status, VodStatus.failed);
+    expect(saved.error, isNull);
+    await queue.resume(saved);
+    await untilStatus(VodStatus.ready);
+    expect(requests, ['/movie.mp4']);
+  });
+
   test('cancelling inspection releases the provider slot for a download', () async {
     hold = Completer<void>();
     firstRequest = Completer<void>();
@@ -293,9 +336,16 @@ void main() {
         );
         final screen =
             route.builder(observer.navigator!.context) as PlayerScreen;
+        final ended = queue.playbackEnded.first;
         observer.navigator!.removeRoute(route);
+        expect(
+          await ended.timeout(const Duration(seconds: 5)),
+          same(queue.items.single),
+        );
         return screen.playback;
       });
+      await tester.pumpAndSettle();
+      expect(find.text('Could not play this download.'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       return playback;
     }

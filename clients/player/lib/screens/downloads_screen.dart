@@ -187,7 +187,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       );
     } finally {
       await playback.close();
-      if (mounted) setState(() => _positions.remove(download));
+      _service.notifyPlaybackEnded(download);
+      if (mounted) {
+        setState(() {
+          _positions.remove(download);
+        });
+      }
     }
   }
 
